@@ -18,5 +18,8 @@ await new Promise<void>((resolve) => {
   });
 });
 
-console.log("mtime:", Deno.statSync("target.txt").mtime!.getTime() !== 0);
+console.log(
+  "mtime unchanged:",
+  Deno.statSync("target.txt").mtime!.getTime() !== 0,
+);
 fs.closeSync(fd);

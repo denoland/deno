@@ -312,15 +312,16 @@ pub struct CheckedPath<'a> {
 }
 
 impl<'a> CheckedPath<'a> {
-  pub fn unsafe_new(path: Cow<'a, Path>) -> Self {
+  fn new(path: PathWithRequested<'a>, canonicalized: bool) -> Self {
     Self {
-      path: PathWithRequested {
-        path,
-        requested: None,
-      },
-      canonicalized: false,
+      path,
+      canonicalized,
       unresolved: None,
     }
+  }
+
+  pub fn unsafe_new(path: Cow<'a, Path>) -> Self {
+    Self::new(PathWithRequested::only_path(path), false)
   }
 
   pub fn canonicalized(&self) -> bool {
@@ -328,11 +329,18 @@ impl<'a> CheckedPath<'a> {
   }
 
   /// The path to use when re-checking permissions later on (ex. for an
-  /// already opened file). Deny and allow rules are matched against paths
-  /// before symlinks and Windows short names are resolved, so re-checking the
-  /// canonicalized path could miss a rule that matched the original query.
+  /// already opened file) with `PermissionsContainer::check_opened_file`.
+  /// Deny and allow rules are matched against paths before symlinks and
+  /// Windows short names are resolved, so re-checking the canonicalized path
+  /// could miss a rule that matched the original query.
   pub fn permission_check_path(&self) -> &Path {
     self.unresolved.as_deref().unwrap_or(&self.path.path)
+  }
+
+  /// The canonicalized path, if it differs from `permission_check_path()`.
+  /// Used to also enforce deny rules that name the resolved target.
+  pub fn resolved_permission_check_path(&self) -> Option<&Path> {
+    self.unresolved.as_ref().map(|_| &*self.path.path)
   }
 
   pub fn display(&self) -> std::path::Display<'_> {
@@ -1040,6 +1048,27 @@ impl<
       }
     }
     result
+  }
+
+  /// Errors only when `desc` is explicitly denied or ignored. Never prompts
+  /// and doesn't require `desc` to be granted.
+  fn check_desc_not_denied(
+    &self,
+    desc: &TAllowDesc::QueryDesc<'_>,
+  ) -> Result<(), PermissionDeniedError> {
+    match self.query_allowed_desc_for_exact_match(
+      Some(desc),
+      AllowPartial::TreatAsGranted,
+    ) {
+      Some(state @ (PermissionState::Denied | PermissionState::Ignored)) => {
+        Err(PermissionState::permission_denied_error(
+          TAllowDesc::QueryDesc::flag_name(),
+          Some(&format_display_name(desc.display_name())),
+          state,
+        ))
+      }
+      _ => Ok(()),
+    }
   }
 
   fn query_desc(
@@ -2966,6 +2995,8 @@ pub struct SpecialFilePathQueryDescriptor<'a> {
   path: Cow<'a, Path>,
   requested: Option<String>,
   canonicalized: bool,
+  /// The path before canonicalization, when canonicalization changed it.
+  unresolved: Option<Cow<'a, Path>>,
 }
 
 impl<'a> SpecialFilePathQueryDescriptor<'a> {
@@ -2985,6 +3016,7 @@ impl<'a> SpecialFilePathQueryDescriptor<'a> {
       path,
       requested,
       canonicalized: false,
+      unresolved: None,
     }
   }
 
@@ -3010,17 +3042,21 @@ impl<'a> SpecialFilePathQueryDescriptor<'a> {
         &original_path,
       )
       .map_err(PathResolveError::Canonicalize)?;
+      let requested = requested
+        .or_else(|| Some(original_path.to_string_lossy().into_owned()));
+      let unresolved = (new_path != original_path).then_some(original_path);
       Ok(Self {
-        requested: requested
-          .or_else(|| Some(original_path.to_string_lossy().into_owned())),
+        requested,
         path: Cow::Owned(new_path),
         canonicalized: true,
+        unresolved,
       })
     } else {
       Ok(Self {
         path,
         requested,
         canonicalized: false,
+        unresolved: None,
       })
     }
   }
@@ -4369,14 +4405,13 @@ impl PermissionsContainer {
       if inner.all_granted() {
         write_audit(ReadQueryDescriptor::flag_name(), &path);
         write_audit(WriteQueryDescriptor::flag_name(), &path);
-        return Ok(CheckedPath {
-          path: PathWithRequested {
+        return Ok(CheckedPath::new(
+          PathWithRequested {
             path,
             requested: None,
           },
-          canonicalized: false,
-          unresolved: None,
-        });
+          false,
+        ));
       }
       let should_check_read =
         access_kind.is_read() && !inner.read.is_allow_all();
@@ -4423,25 +4458,79 @@ impl PermissionsContainer {
       }
     };
 
-    if access_kind.is_no_follow() {
+    let mut special_path = if access_kind.is_no_follow() {
       // Don't canonicalize: lstat/readlink/readdir need to operate on the
       // un-resolved path. The /proc, /dev, /sys prefix guard inside
       // `check_special_file` still fires when the caller-supplied path is
       // itself a kernel-magic location (e.g. `/proc/self/root/...`).
-      let special_path =
-        SpecialFilePathQueryDescriptor::from_path_query_no_canonicalize(path);
-      self.check_special_file(special_path, access_kind, api_name)
+      SpecialFilePathQueryDescriptor::from_path_query_no_canonicalize(path)
     } else {
-      let unresolved = path.path.clone();
-      let special_path =
-        self.descriptor_parser.parse_special_file_descriptor(path)?;
-      let mut checked =
-        self.check_special_file(special_path, access_kind, api_name)?;
-      if checked.canonicalized && checked.path.path != unresolved {
-        checked.unresolved = Some(unresolved);
-      }
-      Ok(checked)
+      self.descriptor_parser.parse_special_file_descriptor(path)?
+    };
+    let unresolved = special_path.unresolved.take();
+    let mut checked =
+      self.check_special_file(special_path, access_kind, api_name)?;
+    checked.unresolved = unresolved;
+    Ok(checked)
+  }
+
+  /// Re-checks permissions for a file that was already opened, using the paths
+  /// from `CheckedPath::permission_check_path()` and
+  /// `CheckedPath::resolved_permission_check_path()` captured at open time.
+  ///
+  /// The original path is checked as in `check_open()`. The resolved path, if
+  /// any, is only checked against deny rules, so that a deny rule naming
+  /// either the symlink or its target applies, while an allow rule that only
+  /// matched the original path keeps working. Neither path is canonicalized
+  /// again, so retargeting a symlink after opening has no effect.
+  pub fn check_opened_file(
+    &self,
+    path: &Path,
+    resolved_path: Option<&Path>,
+    access_kind: OpenAccessKind,
+    api_name: Option<&str>,
+  ) -> Result<(), PermissionCheckError> {
+    let mut inner = self.inner.lock();
+    if inner.all_granted() {
+      write_audit(ReadQueryDescriptor::flag_name(), path);
+      write_audit(WriteQueryDescriptor::flag_name(), path);
+      return Ok(());
     }
+    let should_check_read = access_kind.is_read() && !inner.read.is_allow_all();
+    let should_check_write =
+      access_kind.is_write() && !inner.write.is_allow_all();
+    if !should_check_read && !should_check_write {
+      write_audit(ReadQueryDescriptor::flag_name(), path);
+      write_audit(WriteQueryDescriptor::flag_name(), path);
+      return Ok(());
+    }
+    let desc = self
+      .descriptor_parser
+      .parse_path_query(Cow::Borrowed(path))?;
+    let resolved_desc = resolved_path
+      .map(|p| self.descriptor_parser.parse_path_query(Cow::Borrowed(p)))
+      .transpose()?;
+    if should_check_read {
+      inner
+        .read
+        .check_partial(&desc.clone().into_read(), api_name)
+        .map_err(ignored_to_not_found)?;
+      if let Some(resolved_desc) = &resolved_desc {
+        inner
+          .read
+          .check_desc_not_denied(&resolved_desc.clone().into_read())
+          .map_err(ignored_to_not_found)?;
+      }
+    }
+    if should_check_write {
+      inner.write.check_partial(&desc.into_write(), api_name)?;
+      if let Some(resolved_desc) = resolved_desc {
+        inner
+          .write
+          .check_desc_not_denied(&resolved_desc.into_write())?;
+      }
+    }
+    Ok(())
   }
 
   #[inline(always)]
@@ -4481,28 +4570,26 @@ impl PermissionsContainer {
     let inner = &mut inner.write;
     if inner.is_allow_all() {
       write_audit(WriteQueryDescriptor::flag_name(), &path);
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: None,
         },
-        canonicalized: false,
-        unresolved: None,
-      })
+        false,
+      ))
     } else {
       let desc = self.descriptor_parser.parse_path_query(path)?.into_write();
       inner.check_partial(&desc, Some(api_name))?;
       // skip checking for special permissions because we consider
       // write_partial as WriteNoFollow because it's only used for
       // fs::remove
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path: desc.0.path,
           requested: desc.0.requested.map(Cow::Owned),
         },
-        canonicalized: false,
-        unresolved: None,
-      })
+        false,
+      ))
     }
   }
 
@@ -4521,27 +4608,25 @@ impl PermissionsContainer {
     let inner = &mut inner.write;
     if inner.is_allow_all() {
       write_audit(WriteQueryDescriptor::flag_name(), &path);
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: None,
         },
-        canonicalized: false,
-        unresolved: None,
-      })
+        false,
+      ))
     } else {
       let desc = self.descriptor_parser.parse_path_query(path)?.into_write();
       inner.check(&desc, Some(api_name))?;
       // skip checking for special permissions because this is treated as
       // WriteNoFollow (it's only used for the recursive `fs::remove` path)
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path: desc.0.path,
           requested: desc.0.requested.map(Cow::Owned),
         },
-        canonicalized: false,
-        unresolved: None,
-      })
+        false,
+      ))
     }
   }
 
@@ -4647,27 +4732,25 @@ impl PermissionsContainer {
         || path == OsStr::new("/dev/zero")
         || path == OsStr::new("/dev/null"))
     {
-      return Ok(CheckedPath {
-        path: PathWithRequested {
+      return Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: requested.map(Cow::Owned),
         },
         canonicalized,
-        unresolved: None,
-      });
+      ));
     }
 
     // We allow /dev/tty access specifically for checking isatty() or reading input,
     // but we BLOCK write access to prevent permission prompt spoofing attacks.
     if cfg!(unix) && path == OsStr::new("/dev/tty") && !access_kind.is_write() {
-      return Ok(CheckedPath {
-        path: PathWithRequested {
+      return Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: requested.map(Cow::Owned),
         },
         canonicalized,
-        unresolved: None,
-      });
+      ));
     }
 
     /// We'll allow opening /proc/self/fd/{n} without additional permissions under the following conditions:
@@ -4698,14 +4781,13 @@ impl PermissionsContainer {
     // are pipes.
     #[cfg(unix)]
     if path.starts_with("/dev/fd") && is_fd_file_is_pipe(&path) {
-      return Ok(CheckedPath {
-        path: PathWithRequested {
+      return Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: requested.map(Cow::Owned),
         },
         canonicalized,
-        unresolved: None,
-      });
+      ));
     }
 
     if cfg!(target_os = "linux") {
@@ -4713,14 +4795,13 @@ impl PermissionsContainer {
       // are pipes.
       #[cfg(unix)]
       if path.starts_with("/proc/self/fd") && is_fd_file_is_pipe(&path) {
-        return Ok(CheckedPath {
-          path: PathWithRequested {
+        return Ok(CheckedPath::new(
+          PathWithRequested {
             path,
             requested: requested.map(Cow::Owned),
           },
           canonicalized,
-          unresolved: None,
-        });
+        ));
       }
       if path.starts_with("/dev")
         || path.starts_with("/proc")
@@ -4743,14 +4824,13 @@ impl PermissionsContainer {
       // \\.\nul is allowed
       let s = path.as_os_str().as_encoded_bytes();
       if s.eq_ignore_ascii_case(br#"\\.\nul"#) {
-        return Ok(CheckedPath {
-          path: PathWithRequested {
+        return Ok(CheckedPath::new(
+          PathWithRequested {
             path,
             requested: requested.map(Cow::Owned),
           },
           canonicalized,
-          unresolved: None,
-        });
+        ));
       }
 
       fn is_normalized_windows_drive_path(path: &Path) -> bool {
@@ -4776,14 +4856,13 @@ impl PermissionsContainer {
     } else {
       unimplemented!()
     }
-    Ok(CheckedPath {
-      path: PathWithRequested {
+    Ok(CheckedPath::new(
+      PathWithRequested {
         path,
         requested: requested.map(Cow::Owned),
       },
       canonicalized,
-      unresolved: None,
-    })
+    ))
   }
 
   #[inline(always)]
@@ -5998,6 +6077,7 @@ mod tests {
         path: path.path,
         requested: None,
         canonicalized: false,
+        unresolved: None,
       })
     }
   }

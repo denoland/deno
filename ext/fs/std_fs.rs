@@ -101,10 +101,17 @@ impl FileSystem for RealFs {
     options: OpenOptions,
   ) -> FsResult<Rc<dyn File>> {
     let std_file = open_with_checked_path(options, path)?;
-    Ok(Rc::new(StdFileResourceInner::file(
-      std_file,
-      Some(path.permission_check_path().to_path_buf()),
-    )))
+    Ok(Rc::new(
+      StdFileResourceInner::file(
+        std_file,
+        Some(path.permission_check_path().to_path_buf()),
+      )
+      .with_resolved_path(
+        path
+          .resolved_permission_check_path()
+          .map(|p| p.to_path_buf()),
+      ),
+    ))
   }
   async fn open_async<'a>(
     &'a self,
@@ -120,10 +127,18 @@ impl FileSystem for RealFs {
     })
     .await??;
     let (std_file, path) = std_file;
-    Ok(Rc::new(StdFileResourceInner::file(
-      std_file,
-      Some(path.as_checked_path().permission_check_path().to_path_buf()),
-    )))
+    let path = path.as_checked_path();
+    Ok(Rc::new(
+      StdFileResourceInner::file(
+        std_file,
+        Some(path.permission_check_path().to_path_buf()),
+      )
+      .with_resolved_path(
+        path
+          .resolved_permission_check_path()
+          .map(|p| p.to_path_buf()),
+      ),
+    ))
   }
 
   fn mkdir_sync(

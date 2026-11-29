@@ -156,7 +156,7 @@ fn file_for_fd(
     .ok_or_else(ebadf)
 }
 
-/// Re-check permissions for an fd-based op against the path the fd was
+/// Re-check permissions for an fd-based op against the path(s) the fd was
 /// opened with, mirroring the checks done by `Deno.FsFile` ops. Fds without
 /// a known path (stdio, pipes) are not checked.
 fn check_fd_permission(
@@ -166,8 +166,9 @@ fn check_fd_permission(
   api_name: &'static str,
 ) -> Result<(), FsError> {
   if let Some(path) = file.maybe_path() {
-    _ = state.borrow::<PermissionsContainer>().check_open(
-      Cow::Borrowed(path),
+    state.borrow::<PermissionsContainer>().check_opened_file(
+      path,
+      file.maybe_resolved_path(),
       access_kind,
       Some(api_name),
     )?;
