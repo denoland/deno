@@ -1327,7 +1327,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures 0.3.1",
  "proptest",
  "serde_core",
 ]
@@ -3510,9 +3510,9 @@ dependencies = [
 
 [[package]]
 name = "deno_semver"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff487e9bf55c39bfbc47418a009a0de0988c4fea5e48e8ca787fa7dbff8056cc"
+checksum = "43c201fce156a6a894357cc5c64f235e8e3f58c2ec078d5bcac27ae2d36b42b0"
 dependencies = [
  "capacity_builder",
  "deno_error",
@@ -3520,6 +3520,7 @@ dependencies = [
  "hipstr",
  "monch",
  "once_cell",
+ "percent-encoding",
  "serde",
  "thiserror 2.0.21",
  "url",
@@ -10365,7 +10366,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
