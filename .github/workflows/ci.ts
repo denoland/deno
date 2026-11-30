@@ -1798,7 +1798,7 @@ const lintMatrix = defineMatrix({
     profile: "debug",
     job: "lint",
   }, {
-    ...Runners.macosX86,
+    ...Runners.macosArm,
     profile: "debug",
     job: "lint",
   }, {

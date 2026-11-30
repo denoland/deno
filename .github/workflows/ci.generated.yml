@@ -7040,8 +7040,8 @@ jobs:
             profile: debug
             job: lint
           - os: macos
-            arch: x86_64
-            runner: macos-15-intel
+            arch: aarch64
+            runner: macos-15
             profile: debug
             job: lint
           - os: windows
