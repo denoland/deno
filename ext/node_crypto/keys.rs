@@ -3739,11 +3739,7 @@ fn parse_legacy_encrypted_pem<'a>(
     .decode(&b64_data)
     .map_err(|_| AsymmetricPrivateKeyError::InvalidPemPrivateKey)?;
 
-  if !iv_hex.len().is_multiple_of(2) {
-    return Err(AsymmetricPrivateKeyError::InvalidPemPrivateKey);
-  }
-  let mut iv = vec![0u8; iv_hex.len() / 2];
-  faster_hex::hex_decode(iv_hex.as_bytes(), &mut iv)
+  let iv = faster_hex::hex_decode_vec(iv_hex.as_bytes())
     .map_err(|_| AsymmetricPrivateKeyError::InvalidPemPrivateKey)?;
 
   let (key_len, expected_iv_len) = match cipher_name {
