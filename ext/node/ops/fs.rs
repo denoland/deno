@@ -340,7 +340,7 @@ pub async fn op_node_fs_exists(
   };
 
   match path_or_err {
-    Ok(path) => Ok(fs.exists_async(path.into_owned()).await?),
+    Ok(path) => Ok(fs.exists_async(path.into_owned()).await.unwrap_or(false)),
     // Like existsSync, Node's callback-based exists API reports every
     // filesystem or permission failure as false.
     Err(_) => Ok(false),
