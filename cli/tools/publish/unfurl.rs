@@ -41,6 +41,7 @@ use deno_runtime::deno_node::is_builtin_node_module;
 use deno_semver::Version;
 use deno_semver::VersionReq;
 use deno_semver::jsr::JsrDepPackageReq;
+use deno_semver::jsr::JsrPackageReqReference;
 use deno_semver::npm::NpmPackageReqReference;
 use node_resolver::NodeResolverSys;
 
@@ -1129,6 +1130,19 @@ fn relative_url(
       relative
     } else {
       format!("./{relative}")
+    }
+  } else if resolved.path().starts_with('/') && resolved.as_str().contains('%')
+  {
+    // Url percent-encodes characters like `^` in the version requirement of
+    // `npm:/` and `jsr:/` specifiers, so write the package reference back
+    // out unencoded.
+    if let Ok(req_ref) = NpmPackageReqReference::from_specifier(resolved) {
+      format!("npm:/{}", req_ref.into_inner())
+    } else if let Ok(req_ref) = JsrPackageReqReference::from_specifier(resolved)
+    {
+      format!("jsr:/{}", req_ref.into_inner())
+    } else {
+      resolved.to_string()
     }
   } else {
     resolved.to_string()

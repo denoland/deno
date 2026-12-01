@@ -349,8 +349,8 @@ Deno.test(function urlDriveLetter() {
   // but not the behavior of rust-url.
   // assertEquals(new URL("file:////C:/..").href, "file:///");
 
-  // Drop the hostname if a drive letter is parsed.
-  assertEquals(new URL("file://foo/C:").href, "file:///C:");
+  // Keep the hostname when a drive letter is parsed.
+  assertEquals(new URL("file://foo/C:").href, "file://foo/C:");
 
   // Don't recognise drive letters in non-file protocols.
   // FIXME(nayeemrmn): This is true according to
