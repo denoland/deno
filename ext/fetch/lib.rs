@@ -872,6 +872,7 @@ pub fn op_fetch_custom_client(
   state: &mut OpState,
   #[scoped] mut args: CreateHttpClientArgs,
   #[cppgc] tls_keys: &TlsKeysHolder,
+  use_env_proxy: bool,
 ) -> Result<ResourceId, FetchError> {
   if let Some(proxy) = &mut args.proxy {
     let permissions = state.borrow_mut::<PermissionsContainer>();
@@ -925,7 +926,7 @@ pub fn op_fetch_custom_client(
     .map(|cert| cert.into_bytes())
     .collect::<Vec<_>>();
 
-  let client = create_http_client(
+  let client = create_http_client_with_env_proxy(
     &options.user_agent,
     CreateHttpClientOptions {
       root_cert_store: options
@@ -957,6 +958,7 @@ pub fn op_fetch_custom_client(
       client_builder_hook: options.client_builder_hook,
       http2_max_header_list_size: args.http2_max_header_list_size,
     },
+    use_env_proxy,
   )?;
 
   let rid = state
@@ -1046,6 +1048,14 @@ pub fn create_http_client(
   user_agent: &str,
   options: CreateHttpClientOptions,
 ) -> Result<Client, HttpClientCreateError> {
+  create_http_client_with_env_proxy(user_agent, options, true)
+}
+
+fn create_http_client_with_env_proxy(
+  user_agent: &str,
+  options: CreateHttpClientOptions,
+  use_env_proxy: bool,
+) -> Result<Client, HttpClientCreateError> {
   let mut tls_config =
     deno_tls::create_client_config(deno_tls::TlsClientConfigOptions {
       root_cert_store: options.root_cert_store,
@@ -1113,7 +1123,11 @@ pub fn create_http_client(
     builder = client_builder_hook(builder);
   }
 
-  let mut proxies = proxy::from_env();
+  let mut proxies = if use_env_proxy {
+    proxy::from_env()
+  } else {
+    proxy::Proxies::default()
+  };
   if let Some(proxy) = options.proxy {
     let intercept = match proxy {
       Proxy::Http { url, basic_auth } => {
