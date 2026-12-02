@@ -1,0 +1,12 @@
+{
+  // Regression test: an inline source map must not read a local file without
+  // read permission. The secret file's contents must not leak into the stack
+  // trace under --no-prompt.
+  "tests": {
+    "source_map_no_read": {
+      "args": "run --no-prompt main.ts",
+      "output": "main.out",
+      "exitCode": 1
+    }
+  }
+}

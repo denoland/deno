@@ -74,6 +74,7 @@ use deno_runtime::deno_node::NodeRequireLoader;
 use deno_runtime::deno_node::create_host_defined_options;
 use deno_runtime::deno_node::ops::require::UnableToGetCwdError;
 use deno_runtime::deno_permissions::CheckSpecifierKind;
+use deno_runtime::deno_permissions::PermissionState;
 use deno_runtime::deno_permissions::PermissionsContainer;
 use deno_runtime::deno_web::Blob;
 use deno_runtime::tokio_util::create_basic_runtime;
@@ -1908,6 +1909,10 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
   ) -> Option<Cow<'_, [u8]>> {
     let specifier = resolve_url(source_map_url).ok()?;
 
+    if !source_map_file_read_allowed(&self.0.permissions, &specifier) {
+      return None;
+    }
+
     if let Ok(Some(file)) = self
       .0
       .shared
@@ -1959,7 +1964,13 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
         return None;
       }
       None => {
-        // Not in graph, try to read from file system (for source-mapped original files)
+        // Not in graph, try to read from file system (for source-mapped
+        // original files). Gate the disk read on read permission so a source
+        // map can't be used to read arbitrary files and leak their contents
+        // through a stack trace's source line.
+        if !source_map_file_read_allowed(&self.0.permissions, &specifier) {
+          return None;
+        }
         if let Ok(Some(file)) = self
           .0
           .shared
@@ -2022,6 +2033,32 @@ fn pick_hook_module_type(
     deno_core::RequestedModuleType::Bytes => deno_core::ModuleType::Bytes,
     _ => deno_core::ModuleType::JavaScript,
   }
+}
+
+/// Whether a specifier may be read from disk to resolve source maps / source
+/// lines.
+///
+/// Non-`file:` specifiers are served from the in-memory module cache, so they
+/// are always safe. A `file:` specifier is read only if the program already
+/// holds read permission for it (queried without prompting). This stops a
+/// source map — e.g. an inline one on a `data:` module declaring
+/// `"sources": ["file:///etc/passwd"]` — from being used to read arbitrary
+/// files off disk and leak their contents through a stack trace's source line,
+/// with no `--allow-read` grant.
+fn source_map_file_read_allowed(
+  permissions: &PermissionsContainer,
+  specifier: &ModuleSpecifier,
+) -> bool {
+  if specifier.scheme() != "file" {
+    return true;
+  }
+  let Ok(path) = deno_path_util::url_to_file_path(specifier) else {
+    return false;
+  };
+  matches!(
+    permissions.query_read(Some(&path.to_string_lossy())),
+    Ok(PermissionState::Granted)
+  )
 }
 
 /// Extracts a specific line from source code text.
