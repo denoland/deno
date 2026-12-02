@@ -37,7 +37,7 @@
           "output": ""
         },
         {
-          "args": "run --allow-read --allow-write futimes.ts",
+          "args": "run --allow-read --allow-write futimes.ts r+",
           "output": "futimes_allowed.out"
         }
       ]
