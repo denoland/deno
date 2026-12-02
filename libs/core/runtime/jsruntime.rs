@@ -2879,6 +2879,8 @@ fn create_context<'s, 'i>(
     )
   };
 
+  super::jsrealm::reserve_embedder_data_slots(context);
+
   let scope = &mut v8::ContextScope::new(scope, context);
 
   let global = context.global(scope);

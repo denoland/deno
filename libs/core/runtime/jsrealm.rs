@@ -40,6 +40,23 @@ use crate::web_timeout::UserTimer;
 
 pub const CONTEXT_STATE_SLOT_INDEX: i32 = 1;
 pub const MODULE_MAP_SLOT_INDEX: i32 = 2;
+/// The highest embedder data slot that may be read from any context, by
+/// deno_core or by extensions (`node:vm` uses slots 3 and 4). V8 aborts when
+/// reading a slot past the end of a context's embedder data, so
+/// [`reserve_embedder_data_slots`] makes every slot up to this one exist.
+pub const MAX_EMBEDDER_DATA_SLOT_INDEX: i32 = 4;
+
+/// Initializes the embedder data slots above deno_core's own, up to
+/// [`MAX_EMBEDDER_DATA_SLOT_INDEX`], to null, so that reading them from a
+/// context that doesn't use them yields null instead of aborting.
+pub fn reserve_embedder_data_slots(context: v8::Local<v8::Context>) {
+  for slot in (MODULE_MAP_SLOT_INDEX + 1)..=MAX_EMBEDDER_DATA_SLOT_INDEX {
+    // SAFETY: null is a valid aligned pointer.
+    unsafe {
+      context.set_aligned_pointer_in_embedder_data(slot, std::ptr::null_mut());
+    }
+  }
+}
 
 // Hasher used for `unrefed_ops`. Since these are rolling i32, there's no
 // need to actually hash them.

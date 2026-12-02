@@ -392,6 +392,12 @@ struct ContextifyTag(
 static CONTEXTIFY_TAG: ContextifyTag = ContextifyTag(0);
 const CONTEXTIFY_TAG_SLOT: i32 = 4;
 const CONTEXTIFY_CTX_SLOT: i32 = 3;
+// These slots are read from every context (see `allow_wasm_code_gen`), so
+// deno_core must reserve them in contexts that don't use them.
+const _: () = assert!(
+  CONTEXTIFY_TAG_SLOT <= deno_core::MAX_EMBEDDER_DATA_SLOT_INDEX
+    && CONTEXTIFY_CTX_SLOT <= deno_core::MAX_EMBEDDER_DATA_SLOT_INDEX
+);
 
 extern "C" fn allow_wasm_code_gen(
   context: v8::Local<v8::Context>,
@@ -576,9 +582,9 @@ impl ContextifyContext {
       unsafe {
         ctx.set_aligned_pointer_in_embedder_data(1, std::ptr::null_mut());
         ctx.set_aligned_pointer_in_embedder_data(2, std::ptr::null_mut());
-        ctx.set_aligned_pointer_in_embedder_data(3, std::ptr::null_mut());
-        ctx.clear_all_slots();
       };
+      deno_core::reserve_embedder_data_slots(ctx);
+      ctx.clear_all_slots();
       esc_scope.escape(ctx)
     };
 
