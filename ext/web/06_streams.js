@@ -942,24 +942,24 @@ function extractStringErrorFromError(error) {
 
 // We don't want to leak resources associated with our sink, even if something bad happens
 const READABLE_STREAM_SOURCE_REGISTRY = new SafeFinalizationRegistry(
-  (external) => {
-    op_readable_stream_resource_close(external);
+  (rid) => {
+    op_readable_stream_resource_close(rid);
   },
 );
 
 class ResourceStreamResourceSink {
-  external;
-  constructor(external) {
-    this.external = external;
-    READABLE_STREAM_SOURCE_REGISTRY.register(this, external, this);
+  rid;
+  constructor(rid) {
+    this.rid = rid;
+    READABLE_STREAM_SOURCE_REGISTRY.register(this, rid, this);
   }
   close() {
-    if (this.external === undefined) {
+    if (this.rid === undefined) {
       return;
     }
     READABLE_STREAM_SOURCE_REGISTRY.unregister(this);
-    op_readable_stream_resource_close(this.external);
-    this.external = undefined;
+    op_readable_stream_resource_close(this.rid);
+    this.rid = undefined;
   }
 }
 
@@ -977,7 +977,7 @@ async function readableStreamWriteChunkFn(reader, sink, chunk) {
     return true;
   }
 
-  const res = op_readable_stream_resource_write_sync(sink.external, chunk);
+  const res = op_readable_stream_resource_write_sync(sink.rid, chunk);
   if (res == 0) {
     // Closed
     await reader.cancel("resource closed");
@@ -991,7 +991,7 @@ async function readableStreamWriteChunkFn(reader, sink, chunk) {
     // to a synchronous loop.
     if (
       await op_readable_stream_resource_write_buf(
-        sink.external,
+        sink.rid,
         chunk,
       )
     ) {
@@ -1058,7 +1058,7 @@ async function readableStreamReadFn(reader, sink, onError) {
         onError(error);
       }
       const success = op_readable_stream_resource_write_error(
-        sink.external,
+        sink.rid,
         extractStringErrorFromError(error),
       );
       // We don't cancel the reader if there was an error reading. We'll let the downstream
@@ -1131,16 +1131,17 @@ function resourceForReadableStream(stream, length, onError) {
     () => {},
   );
 
-  // This allocation is freed when readableStreamReadFn is completed
+  // The sink is its own resource (a clone of the channel) with an id
+  // independent of the read side's `rid`.
   const sink = new ResourceStreamResourceSink(
     op_readable_stream_resource_get_sink(rid),
   );
 
   // Trigger the first read
   PromisePrototypeCatch(readableStreamReadFn(reader, sink, onError), (err) => {
-    if (sink.external !== undefined) {
+    if (sink.rid !== undefined) {
       op_readable_stream_resource_write_error(
-        sink.external,
+        sink.rid,
         extractStringErrorFromError(err),
       );
       sink.close();
