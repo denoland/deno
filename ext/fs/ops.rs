@@ -441,6 +441,12 @@ pub fn op_fs_fchmod_sync(
 ) -> Result<(), FsOpsError> {
   let file =
     FileResource::get_file(state, rid).map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chmodSync()",
+  )?;
   file.chmod_sync(mode)?;
   Ok(())
 }
@@ -453,6 +459,12 @@ pub async fn op_fs_fchmod_async(
 ) -> Result<(), FsOpsError> {
   let file = FileResource::get_file(&state.borrow(), rid)
     .map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    &state.borrow(),
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chmod()",
+  )?;
   file.chmod_async(mode).await?;
   Ok(())
 }
@@ -466,6 +478,12 @@ pub fn op_fs_fchown_sync(
 ) -> Result<(), FsOpsError> {
   let file =
     FileResource::get_file(state, rid).map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chownSync()",
+  )?;
   file.chown_sync(uid, gid)?;
   Ok(())
 }
@@ -479,6 +497,12 @@ pub async fn op_fs_fchown_async(
 ) -> Result<(), FsOpsError> {
   let file = FileResource::get_file(&state.borrow(), rid)
     .map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    &state.borrow(),
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chown()",
+  )?;
   file.chown_async(uid, gid).await?;
   Ok(())
 }
