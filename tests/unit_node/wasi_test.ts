@@ -142,6 +142,44 @@ Deno.test("[node/wasi] - WASI constructor with preopens", () => {
   assert(wasi);
 });
 
+Deno.test({
+  name: "[node/wasi] - preopens only need read permission",
+  permissions: { read: true, write: false },
+  fn() {
+    const wasi = new WASI({
+      version: "preview1",
+      preopens: { "/sandbox": Deno.cwd() },
+    });
+    const instance = new WebAssembly.Instance(
+      new WebAssembly.Module(MEMONLY_WASM),
+      {},
+    );
+    (wasi as any).finalizeBindings(instance, {
+      memory: instance.exports.memory as WebAssembly.Memory,
+    });
+    const memory = new Uint8Array(
+      (instance.exports.memory as WebAssembly.Memory).buffer,
+    );
+    const preopenFd = 3;
+
+    // Reading through the preopen works.
+    memory.set(new TextEncoder().encode("."), 0);
+    assertEquals(
+      wasi.wasiImport.path_filestat_get(preopenFd, 1, 0, 1, 64),
+      0,
+    );
+
+    // Writing through the preopen still needs write permission.
+    const name = "wasi_read_only_mkdir";
+    memory.set(new TextEncoder().encode(name), 0);
+    const ERRNO_ACCES = 2;
+    assertEquals(
+      wasi.wasiImport.path_create_directory(preopenFd, 0, name.length),
+      ERRNO_ACCES,
+    );
+  },
+});
+
 Deno.test("[node/wasi] - wasiImport has all expected functions", () => {
   const wasi = new WASI({ version: "preview1" });
   const expectedFunctions = [
