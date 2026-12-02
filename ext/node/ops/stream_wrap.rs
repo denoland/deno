@@ -1415,6 +1415,32 @@ impl LibUvStreamWrap {
       (data, byte_length)
     };
 
+    // `get_contents` copies on-heap typed arrays (<= 64 bytes) into the
+    // stack `buf`, which won't outlive this op - those need an owned
+    // copy. For off-heap stores we can queue a zero-copy iovec pointing
+    // directly at the backing store, but only if we hold a strong
+    // reference to it: JS-side `req.buffer = data` retention keeps the
+    // view alive yet does not stop the `ArrayBuffer` from being detached
+    // (e.g. `structuredClone(ab, { transfer: [ab] })`), which would free
+    // the backing store while this write is still in flight and leak the
+    // reused memory to the peer. Retaining a `SharedRef<BackingStore>`
+    // pins the memory until `after_uv_write`. A user-resizable store's
+    // data pointer is not stable across the async call, so for those (and
+    // for the on-stack copy) we fall back to an owned copy instead.
+    let on_stack = std::ptr::eq(data.as_ptr(), stack_base);
+    let mut retained_backing_stores: smallvec::SmallVec<
+      [v8::SharedRef<v8::BackingStore>; 4],
+    > = smallvec::SmallVec::new();
+    if !on_stack
+      && let Some(backing_store) = buffer
+        .buffer(scope)
+        .map(|ab| ab.get_backing_store())
+        .filter(|bs| !bs.is_resizable_by_user_javascript())
+    {
+      retained_backing_stores.push(backing_store);
+    }
+    let zero_copy = !retained_backing_stores.is_empty();
+
     let stream_handle = self
       .js_handle_global(scope)
       .unwrap_or_else(|| v8::Global::new(scope, v8::Object::new(scope)));
@@ -1428,20 +1454,25 @@ impl LibUvStreamWrap {
         stream_base_state: v8::Global::new(scope, state_array),
         bytes: byte_length,
         owned_buffers: smallvec::SmallVec::new(),
+        retained_backing_stores,
       }),
     );
     let req_ptr = Box::into_raw(req);
 
-    // `get_contents` copies on-heap typed arrays (<= 64 bytes) into the
-    // stack `buf`, which won't outlive this op - those need an owned
-    // copy. Off-heap stores are stable while JS retains the chunk via
-    // `req.buffer = data` (handleWriteReq), the same retention contract
-    // as the writev path, so queue a zero-copy iovec pointing at the
-    // backing store instead of memcpy'ing the tail into an owned Vec
-    // (the old `uv_write` path copied via collect_bufs - up to the
-    // full payload per queued write under backpressure).
-    let on_stack = std::ptr::eq(data.as_ptr(), stack_base);
-    let err = if on_stack {
+    let err = if zero_copy {
+      let iov: smallvec::SmallVec<[uv_buf_t; 4]> =
+        smallvec::smallvec![uv_buf_t {
+          base: write_data.as_ptr() as *mut c_char,
+          len: write_len,
+        }];
+      // SAFETY: req_ptr is a valid uv_write_t, stream is a valid non-null
+      // uv_stream_t, and the iovec memory stays alive until the callback
+      // via the retained backing store on the callback state.
+      unsafe {
+        uv_compat::uv_writev_owned(req_ptr, stream, iov, Some(after_uv_write))
+      }
+    } else {
+      // On-stack copy, or a resizable/absent backing store: own the bytes.
       // SAFETY: req_ptr is a valid uv_write_t and stream is a valid non-null uv_stream_t.
       unsafe {
         uv_compat::uv_write_owned(
@@ -1450,18 +1481,6 @@ impl LibUvStreamWrap {
           write_data.to_vec(),
           Some(after_uv_write),
         )
-      }
-    } else {
-      let iov: smallvec::SmallVec<[uv_buf_t; 4]> =
-        smallvec::smallvec![uv_buf_t {
-          base: write_data.as_ptr() as *mut c_char,
-          len: write_len,
-        }];
-      // SAFETY: req_ptr is a valid uv_write_t, stream is a valid non-null
-      // uv_stream_t, and the iovec memory stays alive until the callback
-      // via the JS-side `req.buffer` retention.
-      unsafe {
-        uv_compat::uv_writev_owned(req_ptr, stream, iov, Some(after_uv_write))
       }
     };
     if err != 0 {
@@ -1579,6 +1598,21 @@ impl LibUvStreamWrap {
       smallvec::SmallVec::new();
     let mut str_offset: usize = 0;
 
+    // Retention for zero-copied Buffer chunks. JS-side `req.buffer = data`
+    // keeps the views alive but does not stop their `ArrayBuffer`s from being
+    // detached (e.g. `structuredClone(ab, { transfer: [ab] })`) while the
+    // async write is in flight, which would free the backing store and leak
+    // reused memory to the peer. Hold a `SharedRef<BackingStore>` per chunk so
+    // the memory is pinned until `after_uv_write`. A user-resizable store's
+    // data pointer is not stable across the async call, so those chunks are
+    // copied into `owned_chunk_copies` and the iovec points at the copy.
+    let mut retained_backing_stores: smallvec::SmallVec<
+      [v8::SharedRef<v8::BackingStore>; 4],
+    > = smallvec::SmallVec::new();
+    let mut owned_chunk_copies: smallvec::SmallVec<
+      [Box<[std::mem::MaybeUninit<u8>]>; 1],
+    > = smallvec::SmallVec::new();
+
     for i in 0..count {
       let Some(chunk) = chunks.get_index(scope, i * stride) else {
         continue;
@@ -1593,18 +1627,42 @@ impl LibUvStreamWrap {
         let Some(data_ptr) = ab.data() else {
           continue;
         };
-        // SAFETY: data_ptr is the ArrayBuffer backing store start;
-        // the Uint8Array view guarantees byte_off + byte_len is
-        // within the allocation. JS retains the chunk via
-        // `req.buffer = data` on the write request — we don't need
-        // our own retention.
-        let base = unsafe {
-          (data_ptr.as_ptr() as *mut u8).add(byte_off) as *mut c_char
-        };
-        iovecs.push(uv_buf_t {
-          base,
-          len: byte_len,
-        });
+        // SAFETY: data_ptr is the ArrayBuffer backing store start; the
+        // Uint8Array view guarantees byte_off + byte_len is within the
+        // allocation.
+        let src = unsafe { (data_ptr.as_ptr() as *const u8).add(byte_off) };
+        let backing_store = ab.get_backing_store();
+        if backing_store.is_resizable_by_user_javascript() {
+          // Unstable data pointer across the async call: copy the bytes now
+          // and point the iovec at the owned copy instead.
+          let mut copy: Box<[std::mem::MaybeUninit<u8>]> =
+            Box::new_uninit_slice(byte_len);
+          let base = copy.as_mut_ptr() as *mut c_char;
+          // SAFETY: `src` is valid for `byte_len` bytes (view invariant) and
+          // `copy` is a fresh `byte_len`-byte allocation; the ranges do not
+          // overlap. `base` stays valid while `copy` is retained below (the
+          // heap buffer does not move when the Box is pushed into the vec).
+          unsafe {
+            std::ptr::copy_nonoverlapping(
+              src,
+              copy.as_mut_ptr() as *mut u8,
+              byte_len,
+            );
+          }
+          owned_chunk_copies.push(copy);
+          iovecs.push(uv_buf_t {
+            base,
+            len: byte_len,
+          });
+        } else {
+          // Zero-copy: point at the backing store and retain it so a later
+          // detach/transfer cannot free it mid-write.
+          retained_backing_stores.push(backing_store);
+          iovecs.push(uv_buf_t {
+            base: src as *mut c_char,
+            len: byte_len,
+          });
+        }
       } else if let Ok(s) = TryInto::<v8::Local<v8::String>>::try_into(chunk) {
         // Only reached in !all_buffers path.
         let enc = chunks
@@ -1723,21 +1781,22 @@ impl LibUvStreamWrap {
       }
     }
 
-    // Own the string concat buffer on the async request's callback
-    // state. Buffer chunks are retained JS-side via `req.buffer =
-    // data`, so `owned_buffers` only holds the string storage (or
-    // nothing at all if this writev was Buffers-only).
+    // Own, on the async request's callback state, the string concat buffer
+    // and any copies made for resizable Buffer chunks. Non-resizable Buffer
+    // chunks are zero-copied and kept alive by `retained_backing_stores`.
     let mut owned: smallvec::SmallVec<[Box<[std::mem::MaybeUninit<u8>]>; 1]> =
       smallvec::SmallVec::new();
     if !string_storage.is_empty() {
       owned.push(string_storage);
     }
+    owned.extend(owned_chunk_copies);
 
     self.do_writev_async(
       scope,
       stream,
       iovecs,
       owned,
+      retained_backing_stores,
       total_bytes,
       req_wrap_obj,
       state_array,
@@ -1927,6 +1986,8 @@ impl LibUvStreamWrap {
         stream_base_state: v8::Global::new(scope, state_array),
         bytes: total_bytes,
         owned_buffers: smallvec::SmallVec::new(),
+        // The payload is a fully-owned `Vec<u8>`; nothing to pin.
+        retained_backing_stores: smallvec::SmallVec::new(),
       }),
     );
     let req_ptr = Box::into_raw(req);
@@ -1990,6 +2051,9 @@ impl LibUvStreamWrap {
     stream: *mut uv_stream_t,
     iovecs: smallvec::SmallVec<[uv_buf_t; 16]>,
     owned_buffers: smallvec::SmallVec<[Box<[std::mem::MaybeUninit<u8>]>; 1]>,
+    retained_backing_stores: smallvec::SmallVec<
+      [v8::SharedRef<v8::BackingStore>; 4],
+    >,
     total_bytes: usize,
     req_wrap_obj: v8::Local<v8::Object>,
     state_array: v8::Local<v8::Int32Array>,
@@ -2007,6 +2071,7 @@ impl LibUvStreamWrap {
         stream_base_state: v8::Global::new(scope, state_array),
         bytes: total_bytes,
         owned_buffers,
+        retained_backing_stores,
       }),
     );
     let req_ptr = Box::into_raw(req);
