@@ -302,15 +302,23 @@ impl ModuleMap {
       return false;
     }
 
-    let pending = self.pending_dyn_mod_evaluations.take();
+    // IMPORTANT: Put the still pending evaluations back before resolving any
+    // import. Resolving runs microtasks, which may `import()` a module with a
+    // pending TLA, and `load_dynamic_import` looks it up in this list.
+    let (still_pending, settled): (Vec<_>, Vec<_>) = self
+      .pending_dyn_mod_evaluations
+      .take()
+      .into_iter()
+      .partition(|eval| {
+        eval.promise.open(scope).state() == v8::PromiseState::Pending
+      });
+    self.pending_dyn_mod_evaluations.set(still_pending);
+
     let mut resolved_any = false;
-    let mut still_pending = vec![];
-    for eval in pending {
+    for eval in settled {
       let promise = eval.promise.open(scope);
       match promise.state() {
-        v8::PromiseState::Pending => {
-          still_pending.push(eval);
-        }
+        v8::PromiseState::Pending => unreachable!(),
         v8::PromiseState::Fulfilled => {
           resolved_any = true;
           self.dynamic_import_resolve(scope, eval.load_id, eval.module_id);
@@ -324,7 +332,6 @@ impl ModuleMap {
         }
       }
     }
-    self.pending_dyn_mod_evaluations.set(still_pending);
     resolved_any
   }
 
