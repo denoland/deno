@@ -950,8 +950,13 @@ const READABLE_STREAM_SOURCE_REGISTRY = new SafeFinalizationRegistry(
 class ResourceStreamResourceSink {
   rid;
   constructor(rid) {
-    this.rid = rid;
-    READABLE_STREAM_SOURCE_REGISTRY.register(this, rid, this);
+    // `op_readable_stream_resource_get_sink` returns null only if the stream
+    // resource vanished between allocate and here, which shouldn't happen.
+    // Normalize to undefined and leave the sink inert in that case.
+    this.rid = rid ?? undefined;
+    if (this.rid !== undefined) {
+      READABLE_STREAM_SOURCE_REGISTRY.register(this, this.rid, this);
+    }
   }
   close() {
     if (this.rid === undefined) {

@@ -525,21 +525,25 @@ impl Resource for ReadableStreamResourceSink {
   }
 }
 
-/// Create the write side ("sink") for a stream resource and return its id.
-#[op2(fast)]
+/// Create the write side ("sink") for a stream resource and return its id, or
+/// `null` if `rid` is not a stream resource (shouldn't happen: the caller holds
+/// a freshly allocated rid).
+#[op2]
 #[smi]
 pub fn op_readable_stream_resource_get_sink(
   state: &mut OpState,
   #[smi] rid: ResourceId,
-) -> ResourceId {
-  let Ok(resource) = state.resource_table.get::<ReadableStreamResource>(rid)
-  else {
-    return 0;
-  };
-  let channel = resource.channel.clone();
-  state
+) -> Option<ResourceId> {
+  let resource = state
     .resource_table
-    .add(ReadableStreamResourceSink { channel })
+    .get::<ReadableStreamResource>(rid)
+    .ok()?;
+  let channel = resource.channel.clone();
+  Some(
+    state
+      .resource_table
+      .add(ReadableStreamResourceSink { channel }),
+  )
 }
 
 fn get_sender(
