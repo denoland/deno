@@ -244,6 +244,20 @@ impl SourceMapper {
           // try to resolve it as a relative path from the module URL.
           match resolve_url(source_file_name) {
             Ok(m) if m.scheme() == "blob" => None,
+            // A source map on a non-`file:` module (e.g. a `data:` or remote
+            // module) must not be able to point a stack frame — and thus a
+            // source-line read — at an arbitrary local file. Relative sources
+            // resolve against the module URL and so stay in its own scheme;
+            // this guards the case where the map hardcodes an absolute
+            // `file:` URL. A `file:` module reaching co-located `file:`
+            // sources is unaffected.
+            Ok(m)
+              if m.scheme() == "file"
+                && !resolve_url(file_name)
+                  .is_ok_and(|base| base.scheme() == "file") =>
+            {
+              None
+            }
             Ok(m) => Some(m.to_string()),
             Err(_) => resolve_url(file_name)
               .ok()

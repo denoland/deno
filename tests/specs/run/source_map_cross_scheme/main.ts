@@ -1,11 +1,13 @@
-// Regression test: an inline source map must not be able to read a local file
-// the program has no read permission for.
+// Regression test: a source map on a non-`file:` module must not be able to
+// point a stack frame at an arbitrary local file and leak its contents through
+// the stack trace's source line.
 //
-// The `data:` module below carries an inline source map whose `sources` points
-// at `./secret.txt`. When the module throws, resolving the source-mapped source
-// line used to read that file off disk with no permission check and print its
-// contents in the stack trace. Run with `--no-prompt` (no `--allow-read`), the
-// file must not be read, so its contents must not appear in the output.
+// The `data:` module below carries an inline source map whose `sources` is an
+// absolute `file://` URL for `./secret.txt`. Resolving the source-mapped frame
+// used to read that file off disk and print its contents as the source line.
+// A `file:` module reaching its own co-located sources is fine; a `data:`
+// (or remote) module reaching a `file:` source is not. The secret's contents
+// must not appear in the output.
 
 const B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const enc = (n: number) => {
