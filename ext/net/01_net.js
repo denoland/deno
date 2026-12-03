@@ -587,7 +587,8 @@ class DatagramConn {
 const listenOptionApiName = Symbol("listenOptionApiName");
 
 function listen(args) {
-  switch (args.transport ?? "tcp") {
+  const transport = args.transport ?? "tcp";
+  switch (transport) {
     case "tcp": {
       const port = validatePort(args.port, true);
       const { 0: rid, 1: addr } = op_net_listen_tcp(
@@ -661,7 +662,8 @@ function validatePort(maybePort, isServer = false) {
 
 function createListenDatagram(udpOpFn, unixOpFn) {
   return function listenDatagram(args) {
-    switch (args.transport) {
+    const transport = args.transport;
+    switch (transport) {
       case "udp": {
         const port = validatePort(args.port, true);
         const { 0: rid, 1: addr } = udpOpFn(
@@ -690,7 +692,8 @@ function createListenDatagram(udpOpFn, unixOpFn) {
 }
 
 async function connect(args) {
-  switch (args.transport ?? "tcp") {
+  const transport = args.transport ?? "tcp";
+  switch (transport) {
     case "tcp": {
       const signal = args?.signal;
       if (signal) {

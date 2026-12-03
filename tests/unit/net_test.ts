@@ -24,6 +24,33 @@ try {
   isCI = true;
 }
 
+Deno.test(function netListenUnsupportedTransport() {
+  assertThrows(
+    // @ts-expect-error Test invalid transport at runtime.
+    () => Deno.listen({ transport: "bogus", port: 0 }),
+    TypeError,
+    "Unsupported transport: 'bogus'",
+  );
+});
+
+Deno.test(async function netConnectUnsupportedTransport() {
+  await assertRejects(
+    // @ts-expect-error Test invalid transport at runtime.
+    () => Deno.connect({ transport: "bogus", port: 1 }),
+    TypeError,
+    "Unsupported transport: 'bogus'",
+  );
+});
+
+Deno.test(function netListenDatagramUnsupportedTransport() {
+  assertThrows(
+    // @ts-expect-error Test invalid transport at runtime.
+    () => Deno.listenDatagram({ transport: "bogus", port: 0 }),
+    TypeError,
+    "Unsupported transport: 'bogus'",
+  );
+});
+
 Deno.test({ permissions: { net: true } }, function netTcpListenClose() {
   const listener = Deno.listen({ hostname: "127.0.0.1", port: listenPort });
   assert(listener.addr.transport === "tcp");
