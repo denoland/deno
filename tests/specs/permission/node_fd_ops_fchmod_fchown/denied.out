@@ -1,0 +1,6 @@
+fchmodSync: Requires write access to "[WILDLINE]target.txt", [WILDLINE]
+fchmod: Requires write access to "[WILDLINE]target.txt", [WILDLINE]
+fchownSync: Requires write access to "[WILDLINE]target.txt", [WILDLINE]
+fchown: Requires write access to "[WILDLINE]target.txt", [WILDLINE]
+FileHandle.chmod: Requires write access to "[WILDLINE]target.txt", [WILDLINE]
+mode: 644
