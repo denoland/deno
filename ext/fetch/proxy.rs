@@ -101,7 +101,7 @@ impl<C> ProxyConnector<C> {
   }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Proxies {
   no: Option<NoProxy>,
   intercepts: Vec<Intercept>,

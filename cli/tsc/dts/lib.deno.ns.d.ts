@@ -6853,8 +6853,10 @@ declare namespace Deno {
      *
      * Must be in PEM format. */
     caCerts?: string[];
-    /** An alternative transport (a proxy) to use for new connections. */
-    proxy?: Proxy;
+    /** An alternative transport (a proxy) to use for new connections.
+     * Use `"inherit"` (the default) to use proxy settings from the environment,
+     * or `"disable"` to connect directly without using a proxy. */
+    proxy?: Proxy | "inherit" | "disable";
     /** Sets the maximum number of idle connections per host allowed in the pool. */
     poolMaxIdlePerHost?: number;
     /** Set an optional timeout for idle sockets being kept-alive.
