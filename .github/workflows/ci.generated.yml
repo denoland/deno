@@ -7040,8 +7040,8 @@ jobs:
             profile: debug
             job: lint
           - os: macos
-            arch: x86_64
-            runner: macos-15-intel
+            arch: aarch64
+            runner: macos-15
             profile: debug
             job: lint
           - os: windows
@@ -7118,6 +7118,15 @@ jobs:
         uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
         with:
           deno-version: v2.x
+      - if: matrix.os == 'macos' && matrix.arch == 'aarch64'
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        run: echo $GITHUB_WORKSPACE/third_party/prebuilt/mac >> $GITHUB_PATH
+      - name: Install macOS aarch64 lld
+        if: matrix.os == 'macos' && matrix.arch == 'aarch64'
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        run: ./tools/install_prebuilt.js ld64.lld
       - name: test_format.js
         if: matrix.os == 'linux'
         run: deno run --allow-write --allow-read --allow-run --allow-net ./tools/format.js --check

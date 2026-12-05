@@ -2,7 +2,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cell::RefMut;
-use std::ffi::c_void;
 use std::future::Future;
 use std::future::poll_fn;
 use std::marker::PhantomData;
@@ -18,14 +17,12 @@ use deno_core::AsyncResult;
 use deno_core::BufView;
 use deno_core::CancelFuture;
 use deno_core::CancelHandle;
-use deno_core::ExternalPointer;
 use deno_core::JsBuffer;
 use deno_core::OpState;
 use deno_core::RcLike;
 use deno_core::RcRef;
 use deno_core::Resource;
 use deno_core::ResourceId;
-use deno_core::external;
 use deno_core::op2;
 use deno_core::serde_v8::V8Slice;
 use deno_core::unsync::TaskQueue;
@@ -507,43 +504,70 @@ pub fn op_readable_stream_resource_allocate_sized(
   state.resource_table.add(resource)
 }
 
-#[op2(fast)]
+/// The write side ("sink") of a stream resource.
+///
+/// This is a thin resource around a clone of the channel. It is addressed by
+/// its own `ResourceId` rather than by a raw pointer handed to JS, which keeps
+/// every access memory-safe: a closed or bogus sink id simply fails the table
+/// lookup and the write becomes a no-op, so untrusted JS can never reference a
+/// freed sink. It is a separate resource from `ReadableStreamResource` because
+/// the read side can be taken out of the resource table by its consumer (e.g.
+/// `op_http_set_response_body_resource` with `auto_close`) while the producer
+/// keeps writing; the sink holds its own channel clone so its lifetime is
+/// independent of the read side's.
+struct ReadableStreamResourceSink {
+  channel: BoundedBufferChannel,
+}
+
+impl Resource for ReadableStreamResourceSink {
+  fn name(&self) -> Cow<'_, str> {
+    Cow::Borrowed("readableStreamSink")
+  }
+}
+
+/// Create the write side ("sink") for a stream resource and return its id, or
+/// `null` if `rid` is not a stream resource (shouldn't happen: the caller holds
+/// a freshly allocated rid).
+#[op2]
+#[smi]
 pub fn op_readable_stream_resource_get_sink(
   state: &mut OpState,
   #[smi] rid: ResourceId,
-) -> *const c_void {
-  let Ok(resource) = state.resource_table.get::<ReadableStreamResource>(rid)
-  else {
-    return std::ptr::null();
-  };
-  ExternalPointer::new(resource.channel.clone()).into_raw()
+) -> Option<ResourceId> {
+  let resource = state
+    .resource_table
+    .get::<ReadableStreamResource>(rid)
+    .ok()?;
+  let channel = resource.channel.clone();
+  Some(
+    state
+      .resource_table
+      .add(ReadableStreamResourceSink { channel }),
+  )
 }
 
-external!(BoundedBufferChannel, "stream resource channel");
-
-fn get_sender(sender: *const c_void) -> BoundedBufferChannel {
-  // SAFETY: We know this is a valid v8::External
-  unsafe {
-    ExternalPointer::<BoundedBufferChannel>::from_raw(sender)
-      .unsafely_deref()
-      .clone()
-  }
-}
-
-fn drop_sender(sender: *const c_void) {
-  // SAFETY: We know this is a valid v8::External
-  unsafe {
-    ExternalPointer::<BoundedBufferChannel>::from_raw(sender).unsafely_take();
-  }
+fn get_sender(
+  state: &mut OpState,
+  sink_rid: ResourceId,
+) -> Option<BoundedBufferChannel> {
+  state
+    .resource_table
+    .get::<ReadableStreamResourceSink>(sink_rid)
+    .ok()
+    .map(|sink| sink.channel.clone())
 }
 
 #[op2]
 pub fn op_readable_stream_resource_write_buf(
-  sender: *const c_void,
+  state: &mut OpState,
+  #[smi] sink_rid: ResourceId,
   #[buffer] buffer: JsBuffer,
-) -> impl Future<Output = bool> {
-  let sender = get_sender(sender);
+) -> impl Future<Output = bool> + use<> {
+  let sender = get_sender(state, sink_rid);
   async move {
+    let Some(sender) = sender else {
+      return false;
+    };
     poll_fn(|cx| sender.poll_write_ready(cx)).await;
     sender.write(buffer.into_parts()).unwrap();
     !sender.closed()
@@ -554,10 +578,13 @@ pub fn op_readable_stream_resource_write_buf(
 /// successfully, 2 if the channel was full and we need to block.
 #[op2]
 pub fn op_readable_stream_resource_write_sync(
-  sender: *const c_void,
+  state: &mut OpState,
+  #[smi] sink_rid: ResourceId,
   #[buffer] buffer: JsBuffer,
 ) -> u32 {
-  let sender = get_sender(sender);
+  let Some(sender) = get_sender(state, sink_rid) else {
+    return 0;
+  };
   if sender.can_write() {
     if sender.closed() {
       0
@@ -572,20 +599,31 @@ pub fn op_readable_stream_resource_write_sync(
 
 #[op2(fast)]
 pub fn op_readable_stream_resource_write_error(
-  sender: *const c_void,
+  state: &mut OpState,
+  #[smi] sink_rid: ResourceId,
   #[string] error: String,
 ) -> bool {
-  let sender = get_sender(sender);
+  let Some(sender) = get_sender(state, sink_rid) else {
+    return false;
+  };
   // We can always write an error, no polling required
   sender.write_error(StreamResourceError::Js(error));
   !sender.closed()
 }
 
 #[op2(fast)]
-#[smi]
-pub fn op_readable_stream_resource_close(sender: *const c_void) {
-  get_sender(sender).close();
-  drop_sender(sender);
+pub fn op_readable_stream_resource_close(
+  state: &mut OpState,
+  #[smi] sink_rid: ResourceId,
+) {
+  // Removing the sink from the table drops this side's channel clone; closing
+  // the channel first wakes the read side so it can finish.
+  if let Ok(sink) = state
+    .resource_table
+    .take::<ReadableStreamResourceSink>(sink_rid)
+  {
+    sink.channel.close();
+  }
 }
 
 #[op2]

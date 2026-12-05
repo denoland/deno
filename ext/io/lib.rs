@@ -597,6 +597,7 @@ pub struct StdFileResourceInner {
   cell_async_task_queue: Rc<TaskQueue>,
   handle: ResourceHandleFd,
   maybe_path: Option<PathBuf>,
+  maybe_resolved_path: Option<PathBuf>,
 }
 
 impl Drop for StdFileResourceInner {
@@ -703,7 +704,14 @@ impl StdFileResourceInner {
       cell: RefCell::new(Some(fs_file)),
       cell_async_task_queue: Default::default(),
       maybe_path,
+      maybe_resolved_path: None,
     }
+  }
+
+  /// Sets the resolved path of the file, see `File::maybe_resolved_path()`.
+  pub fn with_resolved_path(mut self, resolved_path: Option<PathBuf>) -> Self {
+    self.maybe_resolved_path = resolved_path;
+    self
   }
 
   fn with_sync<F, R>(&self, action: F) -> FsResult<R>
@@ -933,6 +941,10 @@ impl StdFileResourceInner {
 impl crate::fs::File for StdFileResourceInner {
   fn maybe_path(&self) -> Option<&Path> {
     self.maybe_path.as_deref()
+  }
+
+  fn maybe_resolved_path(&self) -> Option<&Path> {
+    self.maybe_resolved_path.as_deref()
   }
 
   fn write_sync(self: Rc<Self>, buf: &[u8]) -> FsResult<usize> {
@@ -1456,6 +1468,7 @@ impl crate::fs::File for StdFileResourceInner {
         cell_async_task_queue: Default::default(),
         handle: self.handle,
         maybe_path: self.maybe_path.clone(),
+        maybe_resolved_path: self.maybe_resolved_path.clone(),
       })),
       None => Err(FsError::FileBusy),
     }
