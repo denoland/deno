@@ -40,6 +40,7 @@ const {
   FunctionPrototypeCall,
   BigInt,
   Number,
+  NumberIsNaN,
   ObjectPrototypeIsPrototypeOf,
   Promise,
   PromiseReject,
@@ -52,6 +53,7 @@ const {
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
   TypedArrayPrototypeGetByteOffset,
+  TypedArrayPrototypeGetLength,
   TypeError,
   Uint8Array,
 } = primordials;
@@ -130,7 +132,7 @@ async function readVarint(reader) {
     new Uint8Array(TypedArrayPrototypeGetBuffer(b1), 1, size - 1),
   );
   return decodeVarint(
-    new Uint8Array(TypedArrayPrototypeGetBuffer(bn, 0, size)),
+    new Uint8Array(TypedArrayPrototypeGetBuffer(bn), 0, size),
   );
 }
 
