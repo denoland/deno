@@ -252,6 +252,12 @@ pub trait File {
   /// metadata permission updates.
   fn maybe_path(&self) -> Option<&Path>;
 
+  /// Provides the resolved (canonicalized) path of the file, if it differs
+  /// from `maybe_path()`. Deny rules are checked against it as well.
+  fn maybe_resolved_path(&self) -> Option<&Path> {
+    None
+  }
+
   fn read_sync(self: Rc<Self>, buf: &mut [u8]) -> FsResult<usize>;
   async fn read(self: Rc<Self>, limit: usize) -> FsResult<BufView> {
     let buf = BufMutView::new(limit);

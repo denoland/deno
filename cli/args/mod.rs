@@ -1438,6 +1438,10 @@ impl CliOptions {
     self.flags.type_check_mode
   }
 
+  pub fn unstable_tsgo(&self) -> bool {
+    self.flags.unstable_config.tsgo || self.workspace().has_unstable("tsgo")
+  }
+
   pub fn unsafely_ignore_certificate_errors(&self) -> &Option<Vec<String>> {
     &self.flags.unsafely_ignore_certificate_errors
   }
@@ -1583,6 +1587,11 @@ impl CliOptions {
       denied: self.flags.deny_scripts.clone(),
       initial_cwd: self.initial_cwd.clone(),
       root_dir: self.workspace().root_dir_path(),
+      is_global_install: self.flags.internal.is_global_install
+        || matches!(
+          self.sub_command(),
+          DenoSubcommand::Install(InstallFlags::Global(_))
+        ),
       explicit_install: matches!(
         self.sub_command(),
         DenoSubcommand::Install(_)
@@ -1713,7 +1722,6 @@ pub fn config_to_deno_graph_workspace_member(
 pub fn get_default_v8_flags() -> Vec<String> {
   vec![
     "--stack-size=1024".to_string(),
-    "--inspector-live-edit".to_string(),
     "--external-memory-max-reasonable-size=0".to_string(),
   ]
 }
