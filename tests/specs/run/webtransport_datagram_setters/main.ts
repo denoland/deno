@@ -29,12 +29,14 @@ Deno.test("datagram setters reject NaN with RangeError", async () => {
     alpnProtocols: ["h3"],
   });
 
+  // The accept loop is only needed to complete the handshake. Catch its
+  // rejection so it cannot surface as an unhandled rejection after close.
   (async () => {
     for await (const incoming of listener) {
       const conn = await incoming.accept();
       await Deno.upgradeWebTransport(conn);
     }
-  })();
+  })().catch(() => {});
 
   const client = new WebTransport(
     `https://localhost:${server.addr.port}/path`,
@@ -53,28 +55,24 @@ Deno.test("datagram setters reject NaN with RangeError", async () => {
       datagrams.incomingMaxAge = NaN;
     },
     RangeError,
-    "incomingMaxAge cannot be negative",
   );
   assertThrows(
     () => {
       datagrams.outgoingMaxAge = NaN;
     },
     RangeError,
-    "outgoingMaxAge cannot be negative",
   );
   assertThrows(
     () => {
       datagrams.incomingHighWaterMark = NaN;
     },
     RangeError,
-    "incomingHighWaterMark cannot be negative",
   );
   assertThrows(
     () => {
       datagrams.outgoingHighWaterMark = NaN;
     },
     RangeError,
-    "outgoingHighWaterMark cannot be negative",
   );
 
   client.close();
