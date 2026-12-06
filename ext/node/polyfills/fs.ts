@@ -1167,7 +1167,7 @@ function access(
   const cb = makeCallback(callback);
 
   // deno-lint-ignore deno-internal/prefer-primordials
-  Deno.lstat(path).then(
+  Deno.stat(path).then(
     (info) => {
       if (info.mode === null) {
         cb(null);
@@ -1180,6 +1180,8 @@ function access(
         m &= ~fsConstants.X_OK;
       } else if (info.uid === Deno.uid()) {
         fileMode >>= 6;
+      } else if (info.gid === Deno.gid()) {
+        fileMode >>= 3;
       }
 
       if ((m & fileMode) === m) {
@@ -1219,7 +1221,7 @@ function accessSync(path: string | Buffer | URL, mode?: number) {
   mode = getValidMode(mode, "access");
   try {
     // deno-lint-ignore deno-internal/prefer-primordials
-    const info = Deno.lstatSync(path.toString());
+    const info = Deno.statSync(path.toString());
     if (info.mode === null) {
       return;
     }
@@ -1229,6 +1231,8 @@ function accessSync(path: string | Buffer | URL, mode?: number) {
       m &= ~fsConstants.X_OK;
     } else if (info.uid === Deno.uid()) {
       fileMode >>= 6;
+    } else if (info.gid === Deno.gid()) {
+      fileMode >>= 3;
     }
     if ((m & fileMode) === m) {
       // all required flags exist
