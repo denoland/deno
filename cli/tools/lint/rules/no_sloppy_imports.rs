@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use deno_ast::SourceRange;
+use deno_ast::oxc::span::Span;
 use deno_error::JsErrorBox;
 use deno_graph::Range;
 use deno_graph::source::ResolutionKind;
@@ -19,7 +19,6 @@ use deno_lint::rules::LintRule;
 use deno_lint::tags;
 use deno_resolver::workspace::SloppyImportsResolutionReason;
 use deno_resolver::workspace::WorkspaceResolver;
-use text_lines::LineAndColumnIndex;
 
 use super::ExtendedLintRule;
 use crate::graph_util::CliJsrUrlProvider;
@@ -68,7 +67,7 @@ impl LintRule for NoSloppyImportsRule {
   fn lint_program_with_ast_view<'view>(
     &self,
     context: &mut deno_lint::context::Context<'view>,
-    _program: deno_lint::Program<'view>,
+    _program: &deno_lint::Program<'view>,
   ) {
     let Some(workspace_resolver) = &self.workspace_resolver else {
       return;
@@ -98,17 +97,15 @@ impl LintRule for NoSloppyImportsRule {
     for (referrer, (specifier, sloppy_reason)) in
       resolver.captures.borrow_mut().drain()
     {
-      let start_range =
-        context.text_info().loc_to_source_pos(LineAndColumnIndex {
-          line_index: referrer.range.start.line,
-          column_index: referrer.range.start.character,
-        });
-      let end_range =
-        context.text_info().loc_to_source_pos(LineAndColumnIndex {
-          line_index: referrer.range.end.line,
-          column_index: referrer.range.end.character,
-        });
-      let source_range = SourceRange::new(start_range, end_range);
+      let start_range = crate::tools::unfurl_utils::position_to_byte_index(
+        context.text_info(),
+        &referrer.range.start,
+      );
+      let end_range = crate::tools::unfurl_utils::position_to_byte_index(
+        context.text_info(),
+        &referrer.range.end,
+      );
+      let source_range = Span::new(start_range as u32, end_range as u32);
       context.add_diagnostic_details(
         Some(LintDiagnosticRange {
           range: source_range,
@@ -135,7 +132,7 @@ impl LintRule for NoSloppyImportsRule {
                       format!("./{}", relative)
                     };
                     let current_text =
-                      context.text_info().range_text(&source_range);
+                      context.text_info().span_text(source_range);
                     if current_text.starts_with('"') {
                       format!("\"{}\"", relative)
                     } else if current_text.starts_with('\'') {

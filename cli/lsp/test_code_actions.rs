@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
-use deno_ast::ParsedSource;
-use deno_ast::SourceRange;
-use deno_ast::SourceRangedForSpanned;
-use deno_ast::swc::ast;
-use deno_ast::swc::ecma_visit::Visit;
-use deno_ast::swc::ecma_visit::VisitWith;
+use deno_ast::SourceTextInfo;
+use deno_ast::oxc::ast::ast;
+use deno_ast::oxc::ast_visit::Visit;
+use deno_ast::oxc::ast_visit::walk;
+use deno_ast::oxc::span::GetSpan;
+use deno_ast::oxc::span::Span;
 use tower_lsp::lsp_types as lsp;
 
 use super::analysis::source_range_to_lsp_range;
@@ -44,20 +44,20 @@ impl TestToggleKind {
 struct TestCodeActionCollector<'a> {
   actions: Vec<lsp::CodeAction>,
   uri: &'a lsp::Uri,
-  parsed_source: &'a ParsedSource,
+  text_info: &'a SourceTextInfo,
   range: lsp::Range,
 }
 
 impl<'a> TestCodeActionCollector<'a> {
   fn new(
     uri: &'a lsp::Uri,
-    parsed_source: &'a ParsedSource,
+    text_info: &'a SourceTextInfo,
     range: lsp::Range,
   ) -> Self {
     Self {
       actions: Vec::new(),
       uri,
-      parsed_source,
+      text_info,
       range,
     }
   }
@@ -66,13 +66,10 @@ impl<'a> TestCodeActionCollector<'a> {
     self.actions
   }
 
-  fn add_actions_for_call(&mut self, node: &ast::CallExpr) {
+  fn add_actions_for_call(&mut self, node: &ast::CallExpression) {
     if !ranges_intersect(
       self.range,
-      source_range_to_lsp_range(
-        &node.range(),
-        self.parsed_source.text_info_lazy(),
-      ),
+      source_range_to_lsp_range(&node.span, self.text_info),
     ) {
       return;
     }
@@ -100,8 +97,11 @@ impl<'a> TestCodeActionCollector<'a> {
         );
       }
       None => {
-        if let Some(ast::Expr::Object(obj_lit)) =
-          node.args.first().map(|arg| arg.expr.as_ref())
+        if let Some(ast::Expression::ObjectExpression(obj_lit)) =
+          node.arguments.first().map(|arg| match arg {
+            ast::Argument::SpreadElement(spread) => &spread.argument,
+            arg => arg.to_expression(),
+          })
         {
           for kind in [TestToggleKind::Ignore, TestToggleKind::Only] {
             self.push_object_toggle_action(obj_lit, kind);
@@ -118,19 +118,14 @@ impl<'a> TestCodeActionCollector<'a> {
   fn push_replace_callee_action(
     &mut self,
     title: &str,
-    node: &ast::CallExpr,
+    node: &ast::CallExpression,
     new_text: &str,
   ) {
-    let ast::Callee::Expr(callee) = &node.callee else {
-      return;
-    };
+    let callee = &node.callee;
     self.push_action(
       title,
       lsp::TextEdit {
-        range: source_range_to_lsp_range(
-          &callee.range(),
-          self.parsed_source.text_info_lazy(),
-        ),
+        range: source_range_to_lsp_range(&callee.span(), self.text_info),
         new_text: new_text.to_string(),
       },
     );
@@ -138,36 +133,36 @@ impl<'a> TestCodeActionCollector<'a> {
 
   fn push_convert_call_action(
     &mut self,
-    node: &ast::CallExpr,
+    node: &ast::CallExpression,
     kind: TestToggleKind,
   ) {
-    let Some(name_arg) = node.args.first() else {
+    let Some(name_arg) = node.arguments.first() else {
       return;
     };
-    let Some(fn_arg) = node.args.get(1) else {
+    let Some(fn_arg) = node.arguments.get(1) else {
       return;
     };
-    if name_arg.spread.is_some() || fn_arg.spread.is_some() {
+    let (Some(name_expr), Some(fn_expr)) =
+      (name_arg.as_expression(), fn_arg.as_expression())
+    else {
+      // spread argument
       return;
-    }
+    };
 
-    let text_info = self.parsed_source.text_info_lazy();
-    let name_range = name_arg.expr.range();
-    let fn_range = fn_arg.expr.range();
+    let text_info = self.text_info;
+    let name_range = name_expr.span();
+    let fn_range = fn_expr.span();
     let new_text = format!(
       "{{ name: {}, fn: {}, {}: true }}",
-      text_info.range_text(&name_range),
-      text_info.range_text(&fn_range),
+      text_info.span_text(name_range),
+      text_info.span_text(fn_range),
       kind.property_name(),
     );
     self.push_action(
       kind.enable_title(),
       lsp::TextEdit {
         range: source_range_to_lsp_range(
-          &SourceRange {
-            start: name_range.start,
-            end: fn_range.end,
-          },
+          &Span::new(name_range.start, fn_range.end),
           text_info,
         ),
         new_text,
@@ -177,23 +172,26 @@ impl<'a> TestCodeActionCollector<'a> {
 
   fn push_object_toggle_action(
     &mut self,
-    obj_lit: &ast::ObjectLit,
+    obj_lit: &ast::ObjectExpression,
     kind: TestToggleKind,
   ) {
-    let text_info = self.parsed_source.text_info_lazy();
-    for prop in &obj_lit.props {
-      let ast::PropOrSpread::Prop(prop) = prop else {
+    let text_info = self.text_info;
+    for prop in &obj_lit.properties {
+      let ast::ObjectPropertyKind::ObjectProperty(key_value_prop) = prop else {
         continue;
       };
-      let ast::Prop::KeyValue(key_value_prop) = prop.as_ref() else {
+      if key_value_prop.kind != ast::PropertyKind::Init
+        || key_value_prop.method
+        || key_value_prop.shorthand
+      {
         continue;
-      };
+      }
       if !prop_name_matches(&key_value_prop.key, kind.property_name()) {
         continue;
       }
       let enabled = matches!(
-        key_value_prop.value.as_ref(),
-        ast::Expr::Lit(ast::Lit::Bool(ast::Bool { value: true, .. }))
+        &key_value_prop.value,
+        ast::Expression::BooleanLiteral(lit) if lit.value
       );
       self.push_action(
         if enabled {
@@ -203,7 +201,7 @@ impl<'a> TestCodeActionCollector<'a> {
         },
         lsp::TextEdit {
           range: source_range_to_lsp_range(
-            &key_value_prop.value.range(),
+            &key_value_prop.value.span(),
             text_info,
           ),
           new_text: (!enabled).to_string(),
@@ -212,20 +210,18 @@ impl<'a> TestCodeActionCollector<'a> {
       return;
     }
 
-    let obj_range = obj_lit.range();
-    let obj_text = text_info.range_text(&obj_range);
+    let obj_range = obj_lit.span;
+    let obj_text = text_info.span_text(obj_range);
     let Some(close_brace) = obj_text.rfind('}') else {
       return;
     };
-    let insert_range = SourceRange {
-      start: obj_range.start + close_brace,
-      end: obj_range.start + close_brace,
-    };
+    let close_brace_pos = obj_range.start + close_brace as u32;
+    let insert_range = Span::new(close_brace_pos, close_brace_pos);
     self.push_action(
       kind.enable_title(),
       lsp::TextEdit {
         range: source_range_to_lsp_range(&insert_range, text_info),
-        new_text: if obj_lit.props.is_empty() {
+        new_text: if obj_lit.properties.is_empty() {
           format!("{}: true", kind.property_name())
         } else {
           format!(", {}: true", kind.property_name())
@@ -247,46 +243,43 @@ impl<'a> TestCodeActionCollector<'a> {
   }
 }
 
-impl Visit for TestCodeActionCollector<'_> {
-  fn visit_call_expr(&mut self, node: &ast::CallExpr) {
+impl<'a> Visit<'a> for TestCodeActionCollector<'_> {
+  fn visit_call_expression(&mut self, node: &ast::CallExpression<'a>) {
     self.add_actions_for_call(node);
-    node.visit_children_with(self);
+    walk::walk_call_expression(self, node);
   }
 }
 
 pub fn collect_test_code_actions(
   uri: &lsp::Uri,
-  parsed_source: &ParsedSource,
+  parsed_source: &super::documents::LspParsedSource,
   range: lsp::Range,
 ) -> Vec<lsp::CodeAction> {
-  let mut collector = TestCodeActionCollector::new(uri, parsed_source, range);
-  parsed_source.program().visit_with(&mut collector);
+  let mut collector =
+    TestCodeActionCollector::new(uri, parsed_source.text_info_lazy(), range);
+  parsed_source.with_parsed(|parsed_source| {
+    collector.visit_program(parsed_source.program());
+  });
   collector.take()
 }
 
 fn deno_test_call(
-  node: &ast::CallExpr,
+  node: &ast::CallExpression,
 ) -> Option<(bool, Option<TestToggleKind>)> {
-  let ast::Callee::Expr(callee_expr) = &node.callee else {
-    return None;
-  };
   let mut prop_chain = ["", "", ""];
-  let mut current_segment = callee_expr.as_ref();
+  let mut current_segment = &node.callee;
   for (i, name) in prop_chain.iter_mut().enumerate().rev() {
     match current_segment {
-      ast::Expr::Ident(ident) => {
-        *name = ident.sym.as_str();
+      ast::Expression::Identifier(ident) => {
+        *name = ident.name.as_str();
         break;
       }
-      ast::Expr::Member(member_expr) => {
+      ast::Expression::StaticMemberExpression(member_expr) => {
         if i == 0 {
           return None;
         }
-        let ast::MemberProp::Ident(right) = &member_expr.prop else {
-          return None;
-        };
-        *name = right.sym.as_str();
-        current_segment = &member_expr.obj;
+        *name = member_expr.property.name.as_str();
+        current_segment = &member_expr.object;
       }
       _ => return None,
     }
@@ -300,10 +293,12 @@ fn deno_test_call(
   }
 }
 
-fn prop_name_matches(prop_name: &ast::PropName, name: &str) -> bool {
+fn prop_name_matches(prop_name: &ast::PropertyKey, name: &str) -> bool {
   match prop_name {
-    ast::PropName::Ident(ident) => ident.sym == name,
-    ast::PropName::Str(str_) => str_.value == name,
+    ast::PropertyKey::StaticIdentifier(ident) => ident.name == name,
+    ast::PropertyKey::StaticStringLiteral(str_) => {
+      str_.value.as_str() == Some(name)
+    }
     _ => false,
   }
 }
@@ -326,15 +321,11 @@ mod tests {
 
   fn collect(source: &str, line: u32, character: u32) -> Vec<lsp::CodeAction> {
     let specifier = resolve_url("file:///a/example.ts").unwrap();
-    let parsed_source = deno_ast::parse_module(deno_ast::ParseParams {
+    let parsed_source = crate::lsp::documents::LspParsedSource::new_for_test(
       specifier,
-      text: source.into(),
-      media_type: MediaType::TypeScript,
-      capture_tokens: true,
-      scope_analysis: true,
-      maybe_syntax: None,
-    })
-    .unwrap();
+      MediaType::TypeScript,
+      source,
+    );
     collect_test_code_actions(
       &"file:///a/example.ts".parse().unwrap(),
       &parsed_source,

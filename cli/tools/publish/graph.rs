@@ -4,9 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use deno_ast::ParsedSource;
-use deno_ast::SourceRangedForSpanned;
 use deno_ast::SourceTextInfo;
-use deno_ast::swc::common::comments::CommentKind;
+use deno_ast::oxc::ast::CommentKind;
 use deno_core::error::AnyError;
 use deno_core::url::Url;
 use deno_graph::ModuleEntryRef;
@@ -150,9 +149,10 @@ impl GraphDiagnosticsCollector {
         continue;
       };
 
+      let allocator = deno_ast::oxc::allocator::Allocator::default();
       let parsed_source = self
         .parsed_source_cache
-        .get_parsed_source_from_js_module(module)?;
+        .get_parsed_source_from_js_module(&allocator, module)?;
 
       // surface syntax errors
       for diagnostic in parsed_source.diagnostics() {
@@ -213,15 +213,16 @@ fn check_for_banned_triple_slash_directives(
   // registry rejects these directives wherever they appear in the file, so a
   // directive placed after other code (e.g. after an import) must also be
   // reported during a dry run instead of only failing at publish time.
-  for comment in parsed_source.comments().get_vec() {
+  let text_info = parsed_source.text_info_lazy();
+  for comment in parsed_source.comments() {
     if comment.kind != CommentKind::Line {
       continue;
     }
-    if triple_slash_re.is_match(&comment.text) {
+    if triple_slash_re.is_match(text_info.span_text(comment.content_span())) {
       diagnostics_collector.push(
         PublishDiagnostic::BannedTripleSlashDirectives {
           specifier: parsed_source.specifier().clone(),
-          range: comment.range(),
+          range: comment.span.start as usize..comment.span.end as usize,
           text_info: parsed_source.text_info_lazy().clone(),
         },
       );

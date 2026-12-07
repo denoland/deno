@@ -8,7 +8,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use deno_ast::SourceRange;
+use deno_ast::oxc::span::Span;
 use deno_ast::SourceTextInfo;
 use deno_core::ModuleSpecifier;
 use deno_core::anyhow::anyhow;
@@ -44,7 +44,6 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use tokio_util::sync::CancellationToken;
 use tower_lsp::lsp_types as lsp;
-use tower_lsp::lsp_types::Position;
 use tower_lsp::lsp_types::Range;
 
 use super::diagnostics::DiagnosticSource;
@@ -167,30 +166,33 @@ fn as_lsp_range_from_lint_diagnostic(
   as_lsp_range(diagnostic_range.range, &diagnostic_range.text_info)
 }
 
-fn as_lsp_range(
-  source_range: SourceRange,
+fn as_lsp_range(source_range: Span, text_info: &SourceTextInfo) -> Range {
+  source_range_to_lsp_range(&source_range, text_info)
+}
+
+/// Gets the 0-indexed line and column (in chars) of a byte position.
+pub fn byte_pos_to_line_and_column_index(
   text_info: &SourceTextInfo,
-) -> Range {
-  let start_lc = text_info.line_and_column_index(source_range.start);
-  let end_lc = text_info.line_and_column_index(source_range.end);
-  Range {
-    start: Position {
-      line: start_lc.line_index as u32,
-      character: start_lc.column_index as u32,
-    },
-    end: Position {
-      line: end_lc.line_index as u32,
-      character: end_lc.column_index as u32,
-    },
-  }
+  byte_pos: usize,
+) -> (usize, usize) {
+  let text = text_info.text_str();
+  let byte_pos = byte_pos.min(text.len());
+  let line_index = text_info.line_index(byte_pos);
+  let line_start = text_info.line_start(line_index);
+  let column_index = text
+    .get(line_start..byte_pos)
+    .map(|t| t.chars().count())
+    .unwrap_or(0);
+  (line_index, column_index)
 }
 
 pub fn get_lint_references(
-  parsed_source: &deno_ast::ParsedSource,
+  parsed_source: &crate::lsp::documents::LspParsedSource,
   linter: &CliLinter,
   token: CancellationToken,
 ) -> Result<Vec<Reference>, AnyError> {
-  let lint_diagnostics = linter.lint_with_ast(parsed_source, token)?;
+  let lint_diagnostics = parsed_source
+    .with_parsed(|parsed_source| linter.lint_with_ast(parsed_source, token))?;
 
   Ok(
     lint_diagnostics
@@ -1214,25 +1216,29 @@ pub fn prepend_whitespace(
 }
 
 pub fn source_range_to_lsp_range(
-  range: &SourceRange,
+  range: &Span,
   source_text_info: &SourceTextInfo,
 ) -> lsp::Range {
-  let start = source_text_info.line_and_column_index(range.start);
-  let end = source_text_info.line_and_column_index(range.end);
+  let start =
+    byte_pos_to_line_and_column_index(source_text_info, range.start as usize);
+  let end =
+    byte_pos_to_line_and_column_index(source_text_info, range.end as usize);
   lsp::Range {
     start: lsp::Position {
-      line: start.line_index as u32,
-      character: start.column_index as u32,
+      line: start.0 as u32,
+      character: start.1 as u32,
     },
     end: lsp::Position {
-      line: end.line_index as u32,
-      character: end.column_index as u32,
+      line: end.0 as u32,
+      character: end.1 as u32,
     },
   }
 }
 
 #[cfg(test)]
 mod tests {
+  use tower_lsp::lsp_types::Position;
+
   use super::*;
 
   #[test]

@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use deno_ast::MediaType;
-use deno_ast::TextLines;
-use deno_ast::swc::common::comments::CommentKind;
+use deno_ast::oxc::ast::CommentKind;
+use text_lines::TextLines;
 use deno_core::url::Url;
 
 static COVERAGE_IGNORE_START_DIRECTIVE: &str = "deno-coverage-ignore-start";
@@ -19,7 +19,8 @@ pub struct RangeIgnoreDirective {
 
 pub struct CoverageComment {
   pub kind: CommentKind,
-  pub text: deno_ast::swc::atoms::Atom,
+  /// The comment text without the comment delimiters.
+  pub text: String,
   pub range: std::ops::Range<usize>,
 }
 
@@ -35,12 +36,23 @@ pub fn lex_comments(source: &str, media_type: MediaType) -> CoverageComments {
     match token.inner {
       deno_ast::TokenOrComment::Token(inner) => {
         if first_token.is_none()
-          && !matches!(inner, deno_ast::swc::parser::token::Token::Shebang(..))
+          && inner.kind() != deno_ast::oxc::parser::Kind::HashbangComment
+          && inner.kind() != deno_ast::oxc::parser::Kind::Eof
         {
           first_token = Some(token.range);
         }
       }
       deno_ast::TokenOrComment::Comment { kind, text } => {
+        // the text includes the comment delimiters
+        let text = if kind == CommentKind::Line {
+          text.strip_prefix("//").unwrap_or(&text).to_string()
+        } else {
+          text
+            .strip_prefix("/*")
+            .and_then(|t| t.strip_suffix("*/"))
+            .unwrap_or(&text)
+            .to_string()
+        };
         comments.push(CoverageComment {
           kind,
           text,
@@ -211,7 +223,7 @@ mod tests {
   use std::str::FromStr;
 
   use deno_ast::MediaType;
-  use deno_ast::TextLines;
+  use text_lines::TextLines;
 
   use super::*;
 

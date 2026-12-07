@@ -11,16 +11,10 @@ use deno_ast::ModuleKind;
 use deno_ast::ModuleSpecifier;
 use deno_ast::ParseDiagnosticsError;
 use deno_ast::ParsedSource;
-use deno_ast::SourcePos;
-use deno_ast::SourceRangedForSpanned;
 use deno_ast::SourceTextInfo;
-use deno_ast::diagnostics::Diagnostic;
-use deno_ast::swc::ast as swc_ast;
-use deno_ast::swc::atoms::Wtf8Atom;
-use deno_ast::swc::common::comments::CommentKind;
-use deno_ast::swc::ecma_visit::Visit;
-use deno_ast::swc::ecma_visit::VisitWith;
-use deno_ast::swc::ecma_visit::noop_visit_type;
+use deno_ast::oxc::allocator::Allocator;
+use deno_ast::oxc::ast::ast as oxc_ast;
+use deno_ast::oxc::ast_visit::Visit;
 use deno_core::LocalInspectorSession;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
@@ -67,7 +61,7 @@ use crate::tools::test::run_tests_for_worker;
 use crate::tools::test::worker_has_tests;
 
 fn comment_source_to_position_range(
-  comment_start: SourcePos,
+  comment_start: usize,
   m: &Match,
   text_info: &SourceTextInfo,
   is_jsx_import_source: bool,
@@ -78,14 +72,8 @@ fn comment_source_to_position_range(
   // they don't have quotes
   let padding = if is_jsx_import_source { 0 } else { 1 };
   PositionRange {
-    start: Position::from_source_pos(
-      comment_start + m.start() - padding,
-      text_info,
-    ),
-    end: Position::from_source_pos(
-      comment_start + m.end() + padding,
-      text_info,
-    ),
+    start: Position::from_byte_pos(comment_start + m.start() - padding, text_info),
+    end: Position::from_byte_pos(comment_start + m.end() + padding, text_info),
   }
 }
 
@@ -785,73 +773,81 @@ impl ReplSession {
     &mut self,
     expression: &str,
   ) -> Result<TsEvaluateResponse, AnyError> {
-    let tsx_result =
-      parse_source_as(expression.to_string(), deno_ast::MediaType::Tsx);
-    // Prefer a clean `.tsx` parse. Fall back to parsing as TypeScript when the
-    // `.tsx` parse fails outright, or when it only recovered by inserting an
-    // `Invalid` placeholder node (e.g. a TypeScript type assertion like
-    // `<string>x` is misread as JSX in `.tsx`).
-    let needs_ts_fallback = match &tsx_result {
-      Ok(parsed) => {
-        deno_resolver::emit::invalid_syntax_parse_diagnostics(parsed).is_some()
-      }
-      Err(_) => true,
-    };
-    let parsed_source = match tsx_result {
-      Ok(parsed) if !needs_ts_fallback => parsed,
-      tsx_result => match parse_source_as(
+    // the parsed source borrows from the allocator, so do all the work
+    // with it synchronously before awaiting
+    let (imports, transpiled_src) = {
+      let tsx_allocator = Allocator::default();
+      let ts_allocator = Allocator::default();
+      let tsx_result = parse_source_as(
+        &tsx_allocator,
         expression.to_string(),
-        deno_ast::MediaType::TypeScript,
-      ) {
-        Ok(parsed) => parsed,
-        Err(ts_err) => match tsx_result {
-          // Both parses have errors; report the recovered `.tsx` diagnostics
-          // via the check below.
-          Ok(parsed) => parsed,
-          Err(_) => return Err(ts_err),
+        deno_ast::MediaType::Tsx,
+      );
+      // Prefer a clean `.tsx` parse. Fall back to parsing as TypeScript when
+      // the `.tsx` parse fails outright (e.g. a TypeScript type assertion like
+      // `<string>x` is misread as JSX in `.tsx`).
+      let needs_ts_fallback = match &tsx_result {
+        Ok(parsed) => {
+          deno_resolver::emit::invalid_syntax_parse_diagnostics(parsed)
+            .is_some()
+        }
+        Err(_) => true,
+      };
+      let (mut parsed_source, allocator) = match tsx_result {
+        Ok(parsed) if !needs_ts_fallback => (parsed, &tsx_allocator),
+        tsx_result => match parse_source_as(
+          &ts_allocator,
+          expression.to_string(),
+          deno_ast::MediaType::TypeScript,
+        ) {
+          Ok(parsed) => (parsed, &ts_allocator),
+          Err(ts_err) => match tsx_result {
+            // Both parses have errors; report the recovered `.tsx`
+            // diagnostics via the check below.
+            Ok(parsed) => (parsed, &tsx_allocator),
+            Err(_) => return Err(ts_err),
+          },
         },
-      },
+      };
+
+      if let Some(diagnostics) =
+        deno_resolver::emit::invalid_syntax_parse_diagnostics(&parsed_source)
+      {
+        return Err(diagnostics.into());
+      }
+
+      let imports = collect_imports(parsed_source.program());
+
+      self.analyze_and_handle_jsx(&parsed_source);
+
+      let transpiled_src = parsed_source
+        .transpile(
+          allocator,
+          &deno_ast::TranspileOptions {
+            decorators: self.decorators.clone(),
+            imports_not_used_as_values: ImportsNotUsedAsValues::Preserve,
+            jsx: Some(self.jsx.clone()),
+            var_decl_imports: true,
+            verbatim_module_syntax: false,
+          },
+          &deno_ast::TranspileModuleOptions {
+            module_kind: Some(ModuleKind::Esm),
+          },
+          &deno_ast::EmitOptions {
+            source_map: deno_ast::SourceMapOption::None,
+            source_map_base: None,
+            source_map_file: None,
+            inline_sources: false,
+            remove_comments: false,
+            ascii_only: false,
+          },
+        )
+        .map_err(deno_resolver::emit::dedupe_transpile_error)?
+        .text;
+      (imports, transpiled_src)
     };
 
-    // If `swc` recovered from a syntax error by inserting an `Invalid`
-    // placeholder node, surface the precise parse diagnostic instead of
-    // transpiling to `<invalid>` and letting V8 report a misleading
-    // `Unexpected token '<'`. See denoland/deno#19457.
-    if let Some(diagnostics) =
-      deno_resolver::emit::invalid_syntax_parse_diagnostics(&parsed_source)
-    {
-      return Err(diagnostics.into());
-    }
-
-    self
-      .check_for_npm_or_node_imports(&parsed_source.program())
-      .await?;
-
-    self.analyze_and_handle_jsx(&parsed_source);
-
-    let transpiled_src = parsed_source
-      .transpile(
-        &deno_ast::TranspileOptions {
-          decorators: self.decorators.clone(),
-          imports_not_used_as_values: ImportsNotUsedAsValues::Preserve,
-          jsx: Some(self.jsx.clone()),
-          var_decl_imports: true,
-          verbatim_module_syntax: false,
-        },
-        &deno_ast::TranspileModuleOptions {
-          module_kind: Some(ModuleKind::Esm),
-        },
-        &deno_ast::EmitOptions {
-          source_map: deno_ast::SourceMapOption::None,
-          source_map_base: None,
-          source_map_file: None,
-          inline_sources: false,
-          remove_comments: false,
-        },
-      )
-      .map_err(deno_resolver::emit::dedupe_transpile_error)?
-      .into_source()
-      .text;
+    self.check_for_npm_or_node_imports(imports).await?;
 
     let value = self
       .evaluate_expression(&format!("'use strict'; void 0;{transpiled_src}"))
@@ -918,20 +914,15 @@ impl ReplSession {
 
   async fn check_for_npm_or_node_imports(
     &mut self,
-    program: &swc_ast::Program,
+    imports: Vec<String>,
   ) -> Result<(), AnyError> {
     let Some(npm_installer) = &self.npm_installer else {
       return Ok(());
     };
 
-    let mut collector = ImportCollector::new();
-    program.visit_with(&mut collector);
-
-    let resolved_imports = collector
-      .imports
+    let resolved_imports = imports
       .iter()
-      .flat_map(|i| {
-        let specifier = i.to_string_lossy();
+      .flat_map(|specifier| {
         self
           .resolver
           .resolve(
@@ -991,8 +982,14 @@ impl ReplSession {
 
 /// Walk an AST and get all import specifiers for analysis if any of them is
 /// an npm specifier.
+fn collect_imports(program: &oxc_ast::Program) -> Vec<String> {
+  let mut collector = ImportCollector::new();
+  collector.visit_program(program);
+  collector.imports
+}
+
 struct ImportCollector {
-  pub imports: Vec<Wtf8Atom>,
+  pub imports: Vec<String>,
 }
 
 impl ImportCollector {
@@ -1001,64 +998,73 @@ impl ImportCollector {
   }
 }
 
-impl Visit for ImportCollector {
-  noop_visit_type!();
+fn string_lit_lossy(lit: &oxc_ast::StringLiteral) -> String {
+  use deno_ast::JSStrExt;
+  lit.value.to_string_lossy()
+}
 
-  fn visit_call_expr(&mut self, call_expr: &swc_ast::CallExpr) {
-    if !matches!(call_expr.callee, swc_ast::Callee::Import(_)) {
-      return;
-    }
+impl<'a> Visit<'a> for ImportCollector {
+  // note: like the swc implementation, this intentionally does not visit
+  // inside of call expressions and module declarations
+  fn visit_call_expression(&mut self, _call_expr: &oxc_ast::CallExpression<'a>) {
+  }
 
-    if !call_expr.args.is_empty() {
-      let arg = &call_expr.args[0];
-      if let swc_ast::Expr::Lit(swc_ast::Lit::Str(str_lit)) = &*arg.expr {
-        self.imports.push(str_lit.value.clone());
-      }
+  fn visit_import_expression(
+    &mut self,
+    import_expr: &oxc_ast::ImportExpression<'a>,
+  ) {
+    if let oxc_ast::Expression::StringLiteral(str_lit) = &import_expr.source {
+      self.imports.push(string_lit_lossy(str_lit));
     }
   }
 
-  fn visit_module_decl(&mut self, module_decl: &swc_ast::ModuleDecl) {
-    use deno_ast::swc::ast::*;
+  fn visit_module_declaration(
+    &mut self,
+    module_decl: &oxc_ast::ModuleDeclaration<'a>,
+  ) {
+    use oxc_ast::ModuleDeclaration;
 
     match module_decl {
-      ModuleDecl::Import(import_decl) => {
-        if import_decl.type_only {
+      ModuleDeclaration::ImportDeclaration(import_decl) => {
+        if import_decl.import_kind.is_type() {
           return;
         }
 
-        self.imports.push(import_decl.src.value.clone());
+        self.imports.push(string_lit_lossy(&import_decl.source));
       }
-      ModuleDecl::ExportAll(export_all) => {
-        self.imports.push(export_all.src.value.clone());
+      ModuleDeclaration::ExportAllDeclaration(export_all) => {
+        self.imports.push(string_lit_lossy(&export_all.source));
       }
-      ModuleDecl::ExportNamed(export_named) => {
-        if let Some(src) = &export_named.src {
-          self.imports.push(src.value.clone());
-        }
+      ModuleDeclaration::ExportFromDeclaration(export_named) => {
+        self.imports.push(string_lit_lossy(&export_named.source));
       }
       _ => {}
     }
   }
 }
 
-fn parse_source_as(
+fn parse_source_as<'a>(
+  allocator: &'a Allocator,
   source: String,
   media_type: deno_ast::MediaType,
-) -> Result<deno_ast::ParsedSource, AnyError> {
+) -> Result<deno_ast::ParsedSource<'a>, AnyError> {
   let specifier = if media_type == deno_ast::MediaType::Tsx {
     ModuleSpecifier::parse("file:///repl.tsx").unwrap()
   } else {
     ModuleSpecifier::parse("file:///repl.ts").unwrap()
   };
 
-  let parsed = deno_ast::parse_module(deno_ast::ParseParams {
-    specifier,
-    text: source.into(),
-    media_type,
-    capture_tokens: true,
-    maybe_syntax: None,
-    scope_analysis: false,
-  })?;
+  let parsed = deno_ast::parse_module(
+    allocator,
+    deno_ast::ParseParams {
+      specifier,
+      text: source.into(),
+      media_type,
+      capture_tokens: true,
+      maybe_source_type: None,
+      scope_analysis: false,
+    },
+  )?;
 
   Ok(parsed)
 }
@@ -1108,18 +1114,22 @@ fn analyze_jsx_pragmas(
 
   let mut analyzed_pragmas = AnalyzedJsxPragmas::default();
 
-  for c in parsed_source.get_leading_comments()?.iter() {
-    if c.kind != CommentKind::Block {
+  let text = parsed_source.text();
+  for c in parsed_source.get_leading_comments() {
+    if !c.is_block() {
       continue; // invalid
     }
+    let content_span = c.content_span();
+    let comment_text =
+      &text[content_span.start as usize..content_span.end as usize];
 
-    if let Some(captures) = JSX_IMPORT_SOURCE_RE.captures(&c.text)
+    if let Some(captures) = JSX_IMPORT_SOURCE_RE.captures(comment_text)
       && let Some(m) = captures.get(1)
     {
       analyzed_pragmas.jsx_import_source = Some(SpecifierWithRange {
         text: m.as_str().to_string(),
         range: comment_source_to_position_range(
-          c.start(),
+          c.span.start as usize,
           &m,
           parsed_source.text_info_lazy(),
           true,
@@ -1127,13 +1137,13 @@ fn analyze_jsx_pragmas(
       });
     }
 
-    if let Some(captures) = JSX_RE.captures(&c.text)
+    if let Some(captures) = JSX_RE.captures(comment_text)
       && let Some(m) = captures.get(1)
     {
       analyzed_pragmas.jsx = Some(SpecifierWithRange {
         text: m.as_str().to_string(),
         range: comment_source_to_position_range(
-          c.start(),
+          c.span.start as usize,
           &m,
           parsed_source.text_info_lazy(),
           false,
@@ -1141,13 +1151,13 @@ fn analyze_jsx_pragmas(
       });
     }
 
-    if let Some(captures) = JSX_FRAG_RE.captures(&c.text)
+    if let Some(captures) = JSX_FRAG_RE.captures(comment_text)
       && let Some(m) = captures.get(1)
     {
       analyzed_pragmas.jsx_fragment = Some(SpecifierWithRange {
         text: m.as_str().to_string(),
         range: comment_source_to_position_range(
-          c.start(),
+          c.span.start as usize,
           &m,
           parsed_source.text_info_lazy(),
           false,

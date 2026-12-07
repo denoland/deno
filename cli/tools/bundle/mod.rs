@@ -2395,11 +2395,6 @@ impl DenoPluginHandler {
     source: &Arc<str>,
     is_known_script: Option<bool>,
   ) -> Result<Arc<str>, BundleLoadError> {
-    let parsed_source = self.parsed_source_cache.remove_or_parse_module(
-      specifier,
-      media_type,
-      source.clone(),
-    )?;
     let is_cjs = if let Some(is_known_script) = is_known_script {
       self.cjs_tracker.is_cjs_with_known_is_script(
         specifier,
@@ -2407,13 +2402,21 @@ impl DenoPluginHandler {
         is_known_script,
       )?
     } else {
-      self.cjs_tracker.is_maybe_cjs(specifier, media_type)?
-        && parsed_source.compute_is_script()
+      self.cjs_tracker.is_maybe_cjs(specifier, media_type)? && {
+        let allocator = deno_ast::oxc::allocator::Allocator::default();
+        let parsed_source = self.parsed_source_cache.remove_or_parse_module(
+          &allocator,
+          specifier,
+          media_type,
+          source.clone(),
+        )?;
+        parsed_source.compute_is_script()
+      }
     };
     let module_kind = ModuleKind::from_is_cjs(is_cjs);
     let source = self
       .emitter
-      .maybe_emit_parsed_source(parsed_source, module_kind)
+      .maybe_emit_source(specifier, media_type, module_kind, source)
       .await?;
     Ok(source)
   }
@@ -2426,7 +2429,9 @@ impl DenoPluginHandler {
     code: &str,
   ) -> Result<String, BundleLoadError> {
     let graph = module_graph_container.graph();
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
     let mut transform = transform::BundleImportMetaMainTransform::new(
+      &allocator,
       graph.roots.contains(specifier) || resolved_roots.contains(specifier),
     );
     // A CJS module imported from ESM reaches us as an ESM facade the module
@@ -2440,25 +2445,25 @@ impl DenoPluginHandler {
       deno_ast::MediaType::Cjs => deno_ast::MediaType::JavaScript,
       other => other,
     };
-    let parsed_source = deno_ast::parse_program_with_post_process(
+    let mut parsed_source = deno_ast::parse_program(
+      &allocator,
       deno_ast::ParseParams {
         specifier: specifier.clone(),
         text: code.into(),
         media_type,
         capture_tokens: false,
         scope_analysis: false,
-        maybe_syntax: None,
-      },
-      |mut program, _| {
-        use deno_ast::swc::ecma_visit::VisitMut;
-        transform.visit_mut_program(&mut program);
-        program
+        maybe_source_type: None,
       },
     )?;
+    {
+      use deno_ast::oxc::ast_visit::VisitMut;
+      transform.visit_program(parsed_source.program_mut());
+    }
     let code = deno_ast::emit(
-      parsed_source.program_ref(),
-      &parsed_source.comments().as_single_threaded(),
-      &deno_ast::SourceMap::default(),
+      parsed_source.program(),
+      parsed_source.text(),
+      specifier.as_str(),
       &EmitOptions {
         source_map: deno_ast::SourceMapOption::None,
         ..Default::default()

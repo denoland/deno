@@ -1831,6 +1831,7 @@ fn compiler_options_to_transpile_and_emit_options(
     source_map,
     source_map_base: overrides.source_map_base.clone(),
     source_map_file: None,
+    ascii_only: false,
   };
   let transpile_and_emit_options_hash = {
     use std::hash::Hash;

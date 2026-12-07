@@ -3,9 +3,7 @@
 use deno_ast::MediaType;
 use deno_ast::ModuleSpecifier;
 use deno_ast::ParseDiagnostic;
-use deno_ast::SourceRange;
 use deno_ast::SourceTextInfo;
-use deno_ast::SourceTextProvider;
 use deno_core::FromV8;
 use deno_core::OpState;
 use deno_core::convert::Uint8Array;
@@ -100,10 +98,10 @@ impl LintPluginContainer {
 
     fn utf16_to_utf8_range(
       utf16_map: &Utf16Map,
-      source_text_info: &SourceTextInfo,
+      _source_text_info: &SourceTextInfo,
       start_utf16: usize,
       end_utf16: usize,
-    ) -> Result<SourceRange, LintReportError> {
+    ) -> Result<deno_ast::oxc::span::Span, LintReportError> {
       let Some(start) =
         utf16_map.utf16_to_utf8_offset((start_utf16 as u32).into())
       else {
@@ -113,11 +111,9 @@ impl LintPluginContainer {
       else {
         return Err(out_of_range_err(utf16_map, start_utf16, end_utf16));
       };
-      let start_pos = source_text_info.start_pos();
-      Ok(SourceRange::new(
-        start_pos + start.into(),
-        start_pos + end.into(),
-      ))
+      let start: usize = start.into();
+      let end: usize = end.into();
+      Ok(deno_ast::oxc::span::Span::new(start as u32, end as u32))
     }
 
     let source_text_info = self.source_text_info.as_ref().unwrap();
@@ -160,6 +156,7 @@ impl LintPluginContainer {
     let lint_diagnostic = LintDiagnostic {
       specifier,
       range: Some(range),
+      severity: Default::default(),
       details: LintDiagnosticDetails {
         message,
         code: id,
@@ -206,6 +203,9 @@ pub enum LintErrorKind {
   #[class(type)]
   #[error("Failed to parse path as URL: {0}")]
   PathParse(std::path::PathBuf),
+  #[class(inherit)]
+  #[error(transparent)]
+  JsErrorBox(#[from] deno_error::JsErrorBox),
 }
 
 #[op2]
@@ -219,16 +219,24 @@ fn op_lint_create_serialized_ast(
   let specifier = ModuleSpecifier::from_file_path(&path)
     .map_err(|_| LintErrorKind::PathParse(path))?;
   let media_type = MediaType::from_specifier(&specifier);
-  let parsed_source = deno_ast::parse_program(deno_ast::ParseParams {
-    specifier,
-    text: file_text.into(),
-    media_type,
-    capture_tokens: false,
-    scope_analysis: false,
-    maybe_syntax: None,
-  })?;
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let parsed_source = deno_ast::parse_program(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier,
+      text: file_text.into(),
+      media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )?;
   let utf16_map = Utf16Map::new(parsed_source.text().as_ref());
-  Ok(lint::serialize_ast_to_buffer(&parsed_source, &utf16_map).into())
+  Ok(
+    lint::serialize_ast_to_buffer(&parsed_source, &utf16_map)
+      .map_err(LintErrorKind::JsErrorBox)?
+      .into(),
+  )
 }
 
 #[derive(FromV8)]

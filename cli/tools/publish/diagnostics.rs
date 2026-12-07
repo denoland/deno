@@ -5,9 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use deno_ast::ParseDiagnostic;
-use deno_ast::SourcePos;
-use deno_ast::SourceRange;
-use deno_ast::SourceRanged;
 use deno_ast::SourceTextInfo;
 use deno_ast::diagnostics::Diagnostic;
 use deno_ast::diagnostics::DiagnosticLevel;
@@ -17,7 +14,6 @@ use deno_ast::diagnostics::DiagnosticSnippetHighlight;
 use deno_ast::diagnostics::DiagnosticSnippetHighlightStyle;
 use deno_ast::diagnostics::DiagnosticSourcePos;
 use deno_ast::diagnostics::DiagnosticSourceRange;
-use deno_ast::swc::common::util::take::Take;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
 use deno_core::parking_lot::Mutex;
@@ -36,7 +32,7 @@ impl PublishDiagnosticsCollector {
   pub fn print_and_error(&self) -> Result<(), AnyError> {
     let mut errors = 0;
     let mut has_slow_types_errors = false;
-    let mut diagnostics = self.diagnostics.lock().take();
+    let mut diagnostics = std::mem::take(&mut *self.diagnostics.lock());
 
     diagnostics.sort_by_cached_key(|d| d.sorting_key());
 
@@ -126,7 +122,7 @@ pub enum PublishDiagnostic {
   BannedTripleSlashDirectives {
     specifier: Url,
     text_info: SourceTextInfo,
-    range: SourceRange,
+    range: std::ops::Range<usize>,
   },
   UnstableRawImport {
     text_info: SourceTextInfo,
@@ -144,8 +140,18 @@ pub enum PublishDiagnostic {
   },
 }
 
+/// Converts a deno_graph position (UTF-16 column) to a diagnostic position.
+fn graph_position_to_source_pos(
+  text_info: &SourceTextInfo,
+  position: &deno_graph::Position,
+) -> DiagnosticSourcePos {
+  DiagnosticSourcePos::ByteIndex(
+    crate::tools::unfurl_utils::position_to_byte_index(text_info, position),
+  )
+}
+
 impl PublishDiagnostic {
-  fn sorting_key(&self) -> (String, String, Option<SourcePos>) {
+  fn sorting_key(&self) -> (String, String, Option<usize>) {
     let loc = self.location();
 
     let (specifier, source_pos) = match loc {
@@ -158,10 +164,7 @@ impl PublishDiagnostic {
       } => (
         specifier.to_string(),
         Some(match source_pos {
-          DiagnosticSourcePos::SourcePos(s) => s,
-          DiagnosticSourcePos::ByteIndex(index) => {
-            text_info.range().start() + index
-          }
+          DiagnosticSourcePos::ByteIndex(index) => index,
           DiagnosticSourcePos::LineAndCol { line, column } => {
             text_info.line_start(line) + column
           }
@@ -250,7 +253,7 @@ impl Diagnostic for PublishDiagnostic {
         "invalid relative import from the '{}' package into the '{}' package",
         from_package_name, to_package_name,
       )),
-      SyntaxError(diagnostic) => diagnostic.message(),
+      SyntaxError(diagnostic) => Diagnostic::message(diagnostic),
       MissingLicense { .. } => Cow::Borrowed("missing license field or file"),
       UnstableRawImport { .. } => {
         Cow::Borrowed("bytes imports have not been stabilized")
@@ -266,10 +269,10 @@ impl Diagnostic for PublishDiagnostic {
       DiagnosticLocation::ModulePosition {
         specifier: Cow::Borrowed(&referrer.specifier),
         text_info: Cow::Borrowed(text_info),
-        source_pos: DiagnosticSourcePos::LineAndCol {
-          line: referrer.range.start.line,
-          column: referrer.range.start.character,
-        },
+        source_pos: graph_position_to_source_pos(
+          text_info,
+          &referrer.range.start,
+        ),
       }
     }
 
@@ -309,7 +312,7 @@ impl Diagnostic for PublishDiagnostic {
         text_info,
       } => DiagnosticLocation::ModulePosition {
         specifier: Cow::Borrowed(specifier),
-        source_pos: DiagnosticSourcePos::SourcePos(range.start),
+        source_pos: DiagnosticSourcePos::ByteIndex(range.start),
         text_info: Cow::Borrowed(text_info),
       },
       RelativePackageImport {
@@ -345,14 +348,11 @@ impl Diagnostic for PublishDiagnostic {
         highlights: vec![DiagnosticSnippetHighlight {
           style: DiagnosticSnippetHighlightStyle::Error,
           range: DiagnosticSourceRange {
-            start: DiagnosticSourcePos::LineAndCol {
-              line: referrer.range.start.line,
-              column: referrer.range.start.character,
-            },
-            end: DiagnosticSourcePos::LineAndCol {
-              line: referrer.range.end.line,
-              column: referrer.range.end.character,
-            },
+            start: graph_position_to_source_pos(
+              text_info,
+              &referrer.range.start,
+            ),
+            end: graph_position_to_source_pos(text_info, &referrer.range.end),
           },
           description: Some("the specifier".into()),
         }],
@@ -389,8 +389,8 @@ impl Diagnostic for PublishDiagnostic {
         highlights: vec![DiagnosticSnippetHighlight {
           style: DiagnosticSnippetHighlightStyle::Error,
           range: DiagnosticSourceRange {
-            start: DiagnosticSourcePos::SourcePos(range.start),
-            end: DiagnosticSourcePos::SourcePos(range.end),
+            start: DiagnosticSourcePos::ByteIndex(range.start),
+            end: DiagnosticSourcePos::ByteIndex(range.end),
           },
           description: Some("the triple slash directive".into()),
         }],
@@ -465,8 +465,8 @@ impl Diagnostic for PublishDiagnostic {
               highlights: vec![DiagnosticSnippetHighlight {
                 style: DiagnosticSnippetHighlightStyle::Hint,
                 range: DiagnosticSourceRange {
-                  start: DiagnosticSourcePos::SourcePos(start),
-                  end: DiagnosticSourcePos::SourcePos(end),
+                  start: DiagnosticSourcePos::ByteIndex(start),
+                  end: DiagnosticSourcePos::ByteIndex(end),
                 },
                 description: Some("try this specifier".into()),
               }],

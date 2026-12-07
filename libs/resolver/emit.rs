@@ -8,21 +8,16 @@ use deno_ast::EmittedSourceText;
 use deno_ast::ModuleKind;
 use deno_ast::ParsedSource;
 use deno_ast::SourceMapOption;
-use deno_ast::SourceRange;
-use deno_ast::SourceRanged;
-use deno_ast::SourceRangedForSpanned;
 use deno_ast::TranspileModuleOptions;
-use deno_ast::TranspileResult;
-use deno_ast::swc::ast::Decorator;
-use deno_ast::swc::ecma_visit::Visit;
-use deno_ast::swc::ecma_visit::VisitWith;
-use deno_ast::swc::ecma_visit::noop_visit_type;
+use deno_ast::oxc::allocator::Allocator;
+use deno_ast::oxc::ast::ast::Decorator;
+use deno_ast::oxc::ast_visit::Visit;
+use deno_ast::oxc::span::GetSpan;
+use deno_ast::oxc::span::Span;
 use deno_error::JsErrorBox;
 use deno_graph::MediaType;
 use deno_graph::Module;
 use deno_graph::ModuleGraph;
-use deno_maybe_sync::MaybeSend;
-use deno_maybe_sync::MaybeSync;
 use futures::FutureExt;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
@@ -149,22 +144,9 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
       .await
   }
 
-  pub async fn maybe_emit_parsed_source(
+  async fn maybe_emit_parsed_source_provider(
     &self,
-    parsed_source: deno_ast::ParsedSource,
-    module_kind: ModuleKind,
-  ) -> Result<ArcStr, EmitParsedSourceHelperError> {
-    // note: this method is used in deno-js-loader
-    self
-      .maybe_emit_parsed_source_provider(parsed_source, module_kind)
-      .await
-  }
-
-  async fn maybe_emit_parsed_source_provider<
-    TProvider: ParsedSourceProvider,
-  >(
-    &self,
-    provider: TProvider,
+    provider: ParsedSourceCacheParsedSourceProvider,
     module_kind: ModuleKind,
   ) -> Result<ArcStr, EmitParsedSourceHelperError> {
     // Note: keep this in sync with the sync version below
@@ -198,8 +180,10 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
         let emit = {
           let transpile_and_emit_options = transpile_and_emit_options.clone();
           move || {
-            let parsed_source = provider.parsed_source()?;
+            let allocator = Allocator::default();
+            let parsed_source = provider.parsed_source(&allocator)?;
             transpile(
+              &allocator,
               parsed_source,
               module_kind,
               &transpile_and_emit_options.transpile,
@@ -259,12 +243,15 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
     ) {
       PreEmitResult::Cached(emitted_text) => Ok(emitted_text.into()),
       PreEmitResult::NotCached { source_hash } => {
+        let allocator = Allocator::default();
         let parsed_source = self.parsed_source_cache.remove_or_parse_module(
+          &allocator,
           specifier,
           media_type,
           source.clone(),
         )?;
         let transpiled_source = transpile(
+          &allocator,
           parsed_source,
           module_kind,
           &transpile_and_emit_options.transpile,
@@ -298,12 +285,15 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
     // strip off the path to have more deterministic builds as we don't care
     // about the source name because we manually provide the source map to v8
     emit_options.source_map_base = Some(deno_path_util::url_parent(specifier));
+    let allocator = Allocator::default();
     let parsed_source = self.parsed_source_cache.remove_or_parse_module(
+      &allocator,
       specifier,
       media_type,
       source.clone(),
     )?;
     let source = transpile(
+      &allocator,
       parsed_source,
       module_kind,
       &transpile_and_emit_options.transpile,
@@ -326,9 +316,10 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
       | MediaType::Jsx
       | MediaType::Tsx => {
         let source_arc: ArcStr = source_code.into();
-        let parsed_source = self
+        let allocator = Allocator::default();
+        let mut parsed_source = self
           .parsed_source_cache
-          .remove_or_parse_module(specifier, media_type, source_arc)
+          .remove_or_parse_module(&allocator, specifier, media_type, source_arc)
           .map_err(JsErrorBox::from_err)?;
         // HMR doesn't work with embedded source maps for some reason, so set
         // the option to not use them (though you should test this out because
@@ -350,6 +341,7 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
           .map_err(JsErrorBox::from_err)?;
         let transpiled_source = parsed_source
           .transpile(
+            &allocator,
             &transpile_and_emit_options.transpile,
             &deno_ast::TranspileModuleOptions {
               module_kind: Some(ModuleKind::from_is_cjs(is_cjs)),
@@ -357,8 +349,7 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
             &options,
           )
           .map_err(dedupe_transpile_error)
-          .map_err(JsErrorBox::from_err)?
-          .into_source();
+          .map_err(JsErrorBox::from_err)?;
         Ok(transpiled_source.text)
       }
       MediaType::JavaScript
@@ -401,18 +392,6 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
   }
 }
 
-#[allow(
-  clippy::result_large_err,
-  reason = "EmitParsedSourceHelperError is intentionally large"
-)]
-trait ParsedSourceProvider: MaybeSend + MaybeSync + Clone + 'static {
-  fn specifier(&self) -> &Url;
-  fn media_type(&self) -> MediaType;
-  fn source(&self) -> &ArcStr;
-  fn into_source(self) -> ArcStr;
-  fn parsed_source(self) -> Result<ParsedSource, deno_ast::ParseDiagnostic>;
-}
-
 #[derive(Clone)]
 struct ParsedSourceCacheParsedSourceProvider {
   parsed_source_cache: ParsedSourceCacheRc,
@@ -421,7 +400,7 @@ struct ParsedSourceCacheParsedSourceProvider {
   source: ArcStr,
 }
 
-impl ParsedSourceProvider for ParsedSourceCacheParsedSourceProvider {
+impl ParsedSourceCacheParsedSourceProvider {
   fn specifier(&self) -> &Url {
     &self.specifier
   }
@@ -434,30 +413,20 @@ impl ParsedSourceProvider for ParsedSourceCacheParsedSourceProvider {
   fn into_source(self) -> ArcStr {
     self.source
   }
-  fn parsed_source(self) -> Result<ParsedSource, deno_ast::ParseDiagnostic> {
+  #[allow(
+    clippy::result_large_err,
+    reason = "ParseDiagnostic is intentionally large"
+  )]
+  fn parsed_source<'a>(
+    self,
+    allocator: &'a Allocator,
+  ) -> Result<ParsedSource<'a>, deno_ast::ParseDiagnostic> {
     self.parsed_source_cache.remove_or_parse_module(
+      allocator,
       &self.specifier,
       self.media_type,
       self.source.clone(),
     )
-  }
-}
-
-impl ParsedSourceProvider for ParsedSource {
-  fn specifier(&self) -> &Url {
-    ParsedSource::specifier(self)
-  }
-  fn media_type(&self) -> MediaType {
-    ParsedSource::media_type(self)
-  }
-  fn source(&self) -> &ArcStr {
-    self.text()
-  }
-  fn into_source(self) -> ArcStr {
-    self.text().clone()
-  }
-  fn parsed_source(self) -> Result<ParsedSource, deno_ast::ParseDiagnostic> {
-    Ok(self)
   }
 }
 
@@ -531,8 +500,9 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
   clippy::result_large_err,
   reason = "EmitParsedSourceHelperError is intentionally large"
 )]
-fn transpile(
-  parsed_source: ParsedSource,
+fn transpile<'a>(
+  allocator: &'a Allocator,
+  mut parsed_source: ParsedSource<'a>,
   module_kind: deno_ast::ModuleKind,
   transpile_options: &deno_ast::TranspileOptions,
   emit_options: &deno_ast::EmitOptions,
@@ -550,9 +520,8 @@ fn transpile(
   let transpile_options = if !matches!(
     transpile_options.decorators,
     deno_ast::DecoratorsTranspileOption::None
-  ) && !program_has_decorators(
-    parsed_source.program_ref(),
-  ) {
+  ) && !program_has_decorators(parsed_source.program())
+  {
     owned_options = deno_ast::TranspileOptions {
       decorators: deno_ast::DecoratorsTranspileOption::None,
       ..transpile_options.clone()
@@ -561,8 +530,9 @@ fn transpile(
   } else {
     transpile_options
   };
-  let transpile_result = parsed_source
+  let mut transpiled_source = parsed_source
     .transpile(
+      allocator,
       transpile_options,
       &TranspileModuleOptions {
         module_kind: Some(module_kind),
@@ -570,13 +540,6 @@ fn transpile(
       emit_options,
     )
     .map_err(dedupe_transpile_error)?;
-  let mut transpiled_source = match transpile_result {
-    TranspileResult::Owned(source) => source,
-    TranspileResult::Cloned(source) => {
-      debug_assert!(false, "Transpile owned failed.");
-      source
-    }
-  };
   patch_public_decorator_access_has(&mut transpiled_source.text);
   Ok(transpiled_source)
 }
@@ -610,63 +573,34 @@ pub fn patch_public_decorator_access_has(source: &mut String) {
     source.replace(OLD_EMITTED_ACCESS_OBJECT, NEW_EMITTED_ACCESS_OBJECT);
 }
 
-fn program_has_decorators(program: deno_ast::ProgramRef<'_>) -> bool {
+fn program_has_decorators(
+  program: &deno_ast::oxc::ast::ast::Program<'_>,
+) -> bool {
   #[derive(Default)]
   struct DecoratorDetector {
     found: bool,
   }
 
-  impl Visit for DecoratorDetector {
-    noop_visit_type!();
-
-    fn visit_decorator(&mut self, _: &Decorator) {
+  impl<'a> Visit<'a> for DecoratorDetector {
+    fn visit_decorator(&mut self, _: &Decorator<'a>) {
       self.found = true;
     }
   }
 
   let mut detector = DecoratorDetector::default();
-  program.visit_with(&mut detector);
+  detector.visit_program(program);
   detector.found
 }
 
-/// When `swc` recovers from a syntax error it leaves an `Invalid` placeholder
-/// node in the AST. The code generator emits these as the literal text
-/// `<invalid>`, which then surfaces downstream as a misleading
-/// `Uncaught SyntaxError: Unexpected token '<'` once the emitted output is
-/// executed. If any such node is present, return the (otherwise non-fatal)
-/// parse diagnostics so a precise syntax error can be reported instead of
-/// emitting broken JavaScript. See denoland/deno#19457.
+/// When `swc` recovered from a syntax error it left an `Invalid` placeholder
+/// node in the AST which the code generator emitted as `<invalid>`. oxc does
+/// not have such placeholder nodes and deno_ast treats all parse diagnostics
+/// as fatal when transpiling, so there is nothing to detect here anymore.
+/// See denoland/deno#19457.
 pub fn invalid_syntax_parse_diagnostics(
-  parsed_source: &ParsedSource,
+  _parsed_source: &ParsedSource,
 ) -> Option<deno_ast::ParseDiagnosticsError> {
-  let diagnostics = parsed_source.diagnostics();
-  // Fast path: well-formed sources have no recovered-from diagnostics, and
-  // `swc` only ever inserts an `Invalid` node alongside one, so there's no
-  // need to walk the AST.
-  if diagnostics.is_empty() {
-    return None;
-  }
-
-  #[derive(Default)]
-  struct InvalidNodeDetector {
-    found: bool,
-  }
-
-  impl Visit for InvalidNodeDetector {
-    noop_visit_type!();
-
-    fn visit_invalid(&mut self, _: &deno_ast::swc::ast::Invalid) {
-      self.found = true;
-    }
-  }
-
-  let mut detector = InvalidNodeDetector::default();
-  parsed_source.program_ref().visit_with(&mut detector);
-  if !detector.found {
-    return None;
-  }
-
-  Some(deno_ast::ParseDiagnosticsError(diagnostics.clone()))
+  None
 }
 
 /// `swc` sometimes reports the exact same fatal parse diagnostic more than
@@ -692,10 +626,10 @@ pub fn dedupe_transpile_error(
     deno_ast::TranspileError::ParseErrors(diagnostics) => {
       deno_ast::TranspileError::ParseErrors(dedupe(diagnostics))
     }
-    deno_ast::TranspileError::FoldProgram(
-      deno_ast::FoldProgramError::ParseDiagnostics(diagnostics),
-    ) => deno_ast::TranspileError::FoldProgram(
-      deno_ast::FoldProgramError::ParseDiagnostics(dedupe(diagnostics)),
+    deno_ast::TranspileError::TransformProgram(
+      deno_ast::TransformProgramError::ParseDiagnostics(diagnostics),
+    ) => deno_ast::TranspileError::TransformProgram(
+      deno_ast::TransformProgramError::ParseDiagnostics(dedupe(diagnostics)),
     ),
     err => err,
   }
@@ -710,15 +644,12 @@ fn ensure_no_import_assertion(
     text.contains(" assert ") && !text.contains(" with ")
   }
 
-  fn create_err(
-    parsed_source: &deno_ast::ParsedSource,
-    range: SourceRange,
-  ) -> JsErrorBox {
+  fn create_err(parsed_source: &deno_ast::ParsedSource, span: Span) -> JsErrorBox {
     let text_info = parsed_source.text_info_lazy();
-    let loc = text_info.line_and_column_display(range.start);
+    let loc = text_info.line_and_column_display(span.start as usize);
     let mut msg = "Import assertions are deprecated. Use `with` keyword, instead of 'assert' keyword.".to_string();
     msg.push_str("\n\n");
-    msg.push_str(range.text_fast(text_info));
+    msg.push_str(text_info.span_text(span));
     msg.push_str("\n\n");
     msg.push_str(&format!(
       "  at {}:{}:{}\n",
@@ -729,42 +660,20 @@ fn ensure_no_import_assertion(
     JsErrorBox::generic(msg)
   }
 
-  let deno_ast::ProgramRef::Module(module) = parsed_source.program_ref() else {
-    return Ok(());
-  };
-
-  for item in &module.body {
-    match item {
-      deno_ast::swc::ast::ModuleItem::ModuleDecl(decl) => match decl {
-        deno_ast::swc::ast::ModuleDecl::Import(n) => {
-          if n.with.is_some()
-            && has_import_assertion(n.text_fast(parsed_source.text_info_lazy()))
-          {
-            return Err(create_err(parsed_source, n.range()));
-          }
-        }
-        deno_ast::swc::ast::ModuleDecl::ExportAll(n) => {
-          if n.with.is_some()
-            && has_import_assertion(n.text_fast(parsed_source.text_info_lazy()))
-          {
-            return Err(create_err(parsed_source, n.range()));
-          }
-        }
-        deno_ast::swc::ast::ModuleDecl::ExportNamed(n) => {
-          if n.with.is_some()
-            && has_import_assertion(n.text_fast(parsed_source.text_info_lazy()))
-          {
-            return Err(create_err(parsed_source, n.range()));
-          }
-        }
-        deno_ast::swc::ast::ModuleDecl::ExportDecl(_)
-        | deno_ast::swc::ast::ModuleDecl::ExportDefaultDecl(_)
-        | deno_ast::swc::ast::ModuleDecl::ExportDefaultExpr(_)
-        | deno_ast::swc::ast::ModuleDecl::TsImportEquals(_)
-        | deno_ast::swc::ast::ModuleDecl::TsExportAssignment(_)
-        | deno_ast::swc::ast::ModuleDecl::TsNamespaceExport(_) => {}
-      },
-      deno_ast::swc::ast::ModuleItem::Stmt(_) => {}
+  use deno_ast::oxc::ast::ast::Statement;
+  let text = parsed_source.text();
+  for stmt in parsed_source.body() {
+    let has_with = match stmt {
+      Statement::ImportDeclaration(n) => n.with_clause.is_some(),
+      Statement::ExportAllDeclaration(n) => n.with_clause.is_some(),
+      Statement::ExportFromDeclaration(n) => n.with_clause.is_some(),
+      _ => false,
+    };
+    if has_with {
+      let span = stmt.span();
+      if has_import_assertion(&text[span.start as usize..span.end as usize]) {
+        return Err(create_err(parsed_source, span));
+      }
     }
   }
 

@@ -1,18 +1,44 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-use deno_ast::SourcePos;
-use deno_ast::SourceRange;
-use deno_ast::SourceRangedForSpanned;
 use deno_ast::SourceTextInfo;
 use deno_ast::TextChange;
-use deno_ast::swc::ast::CallExpr;
-use deno_ast::swc::ast::Callee;
-use deno_ast::swc::ast::Expr;
-use deno_ast::swc::ast::Lit;
-use deno_ast::swc::ast::MemberProp;
-use deno_ast::swc::ast::MetaPropKind;
-use deno_ast::swc::ecma_visit::Visit;
-use deno_ast::swc::ecma_visit::noop_visit_type;
+use deno_ast::oxc::ast::ast::Argument;
+use deno_ast::oxc::ast::ast::CallExpression;
+use deno_ast::oxc::ast::ast::Expression;
+use deno_ast::oxc::ast_visit::Visit;
+use deno_ast::oxc::span::GetSpan;
+
+/// Converts a `deno_graph::Position` (0-indexed line and UTF-16 column) to a
+/// byte index in the text.
+pub fn position_to_byte_index(
+  text_info: &SourceTextInfo,
+  position: &deno_graph::Position,
+) -> usize {
+  let line_count = text_info.lines_count();
+  if position.line >= line_count {
+    return text_info.text_str().len();
+  }
+  let line_start = text_info.line_start(position.line);
+  let line_end = text_info.line_end(position.line);
+  let line_text = &text_info.text_str()[line_start..line_end];
+  let mut utf16_offset = 0;
+  for (byte_index, c) in line_text.char_indices() {
+    if utf16_offset >= position.character {
+      return line_start + byte_index;
+    }
+    utf16_offset += c.len_utf16();
+  }
+  line_end
+}
+
+/// Converts a `deno_graph::PositionRange` to a byte range in the text.
+pub fn position_range_to_byte_range(
+  text_info: &SourceTextInfo,
+  range: &deno_graph::PositionRange,
+) -> std::ops::Range<usize> {
+  position_to_byte_index(text_info, &range.start)
+    ..position_to_byte_index(text_info, &range.end)
+}
 
 #[derive(Clone, Copy)]
 pub enum SpecifierTextContext {
@@ -110,9 +136,7 @@ pub fn dynamic_argument_prefix_range(
   range: &deno_graph::PositionRange,
   prefix: &str,
 ) -> Option<std::ops::Range<usize>> {
-  let range = range
-    .as_source_range(text_info)
-    .as_byte_range(text_info.range().start);
+  let range = position_range_to_byte_range(text_info, range);
   let text = &text_info.text_str()[range.clone()];
   let delimiter = match text.as_bytes().first() {
     Some(delimiter @ (b'\'' | b'"' | b'`')) => *delimiter,
@@ -137,37 +161,40 @@ pub fn dynamic_argument_prefix_range(
 ///
 /// Used by both publish and pack unfurlers to find specifiers passed to
 /// `import.meta.resolve()`.
+///
+/// The ranges are byte ranges in the source text.
 #[derive(Default)]
 pub struct ImportMetaResolveCollector {
-  pub specifiers: Vec<(SourceRange<SourcePos>, String)>,
-  pub diagnostic_ranges: Vec<SourceRange<SourcePos>>,
+  pub specifiers: Vec<(std::ops::Range<usize>, String)>,
+  pub diagnostic_ranges: Vec<std::ops::Range<usize>>,
 }
 
-impl Visit for ImportMetaResolveCollector {
-  noop_visit_type!();
-
-  fn visit_call_expr(&mut self, node: &CallExpr) {
-    if node.args.len() == 1
-      && let Some(first_arg) = node.args.first()
-      && let Callee::Expr(callee) = &node.callee
-      && let Expr::Member(member) = &**callee
-      && let Expr::MetaProp(prop) = &*member.obj
-      && prop.kind == MetaPropKind::ImportMeta
-      && let MemberProp::Ident(ident) = &member.prop
-      && ident.sym == "resolve"
-      && first_arg.spread.is_none()
+impl<'a> Visit<'a> for ImportMetaResolveCollector {
+  fn visit_call_expression(&mut self, node: &CallExpression<'a>) {
+    if node.arguments.len() == 1
+      && let Some(first_arg) = node.arguments.first()
+      && let Expression::StaticMemberExpression(member) = &node.callee
+      && matches!(member.object, Expression::ImportMeta(_))
+      && member.property.name == "resolve"
+      && !matches!(first_arg, Argument::SpreadElement(_))
     {
-      if let Expr::Lit(Lit::Str(arg)) = &*first_arg.expr {
-        let range = arg.range();
+      if let Argument::StringLiteral(arg) = first_arg {
+        use deno_ast::JSStrExt;
+        let range = arg.span;
         self.specifiers.push((
           // remove quotes
-          SourceRange::new(range.start + 1, range.end - 1),
-          arg.value.to_string_lossy().into_owned(),
+          (range.start + 1) as usize..(range.end - 1) as usize,
+          arg.value.to_string_lossy(),
         ));
       } else {
-        self.diagnostic_ranges.push(first_arg.expr.range());
+        let span = first_arg.span();
+        self
+          .diagnostic_ranges
+          .push(span.start as usize..span.end as usize);
       }
     }
+    // note: like the swc implementation, this intentionally does not
+    // visit the children of call expressions
   }
 }
 
@@ -177,9 +204,7 @@ pub fn to_range(
   text_info: &SourceTextInfo,
   range: &deno_graph::PositionRange,
 ) -> std::ops::Range<usize> {
-  let mut range = range
-    .as_source_range(text_info)
-    .as_byte_range(text_info.range().start);
+  let mut range = position_range_to_byte_range(text_info, range);
   let text = &text_info.text_str()[range.clone()];
   if text.starts_with('"') || text.starts_with('\'') {
     range.start += 1;
@@ -215,14 +240,18 @@ mod tests {
       .unwrap();
       let output = deno_ast::apply_text_changes(source, vec![change]);
       let specifier = ModuleSpecifier::parse("file:///mod.ts").unwrap();
-      let parsed_source = deno_ast::parse_module(deno_ast::ParseParams {
-        specifier,
-        text: output.into(),
-        media_type: MediaType::TypeScript,
-        capture_tokens: false,
-        scope_analysis: false,
-        maybe_syntax: None,
-      })
+      let allocator = deno_ast::oxc::allocator::Allocator::default();
+      let parsed_source = deno_ast::parse_module(
+        &allocator,
+        deno_ast::ParseParams {
+          specifier,
+          text: output.into(),
+          media_type: MediaType::TypeScript,
+          capture_tokens: false,
+          scope_analysis: false,
+          maybe_source_type: None,
+        },
+      )
       .unwrap();
       let module_info = ParserModuleAnalyzer::module_info(&parsed_source);
       let DependencyDescriptor::Dynamic(dependency) =

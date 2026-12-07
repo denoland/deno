@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use deno_ast::SourceRangedForSpanned;
 use deno_config::glob::FilePatterns;
 use deno_config::workspace::WorkspaceDirLintConfig;
 use deno_core::error::AnyError;
@@ -326,8 +325,14 @@ pub fn get_deno_lint_code_actions(
   let next_leading_comment_range = {
     let line = parsed_source
       .and_then(|ps| {
-        let last_comment = ps.get_leading_comments()?.iter().last()?;
-        Some(module.text_info().line_index(last_comment.end()) as u32 + 1)
+        ps.with_parsed(|ps| {
+          let last_comment = ps.get_leading_comments().last()?;
+          Some(
+            module.text_info().line_index(last_comment.span.end as usize)
+              as u32
+              + 1,
+          )
+        })
       })
       .unwrap_or(0);
     let position = lsp::Position { line, character: 0 };
@@ -338,17 +343,19 @@ pub fn get_deno_lint_code_actions(
   };
 
   // Disable a lint error for the entire file.
-  let maybe_ignore_comment = parsed_source.and_then(|ps| {
+  let maybe_ignore_comment_end = parsed_source.and_then(|ps| {
     // Note: we can use ps.get_leading_comments() but it doesn't
     // work when shebang is present at the top of the file.
-    ps.comments().get_vec().iter().find_map(|c| {
-      let comment_text = c.text.trim();
-      comment_text.split_whitespace().next().and_then(|prefix| {
-        if prefix == "deno-lint-ignore-file" {
-          Some(c.clone())
-        } else {
-          None
-        }
+    ps.with_parsed(|ps| {
+      ps.comments().iter().find_map(|c| {
+        let comment_text = text_info.span_text(c.content_span()).trim();
+        comment_text.split_whitespace().next().and_then(|prefix| {
+          if prefix == "deno-lint-ignore-file" {
+            Some(c.span.end as usize)
+          } else {
+            None
+          }
+        })
       })
     })
   });
@@ -357,13 +364,17 @@ pub fn get_deno_lint_code_actions(
   let range;
   // If ignore file comment already exists, append the lint code
   // to the existing comment.
-  if let Some(ignore_comment) = maybe_ignore_comment {
+  if let Some(ignore_comment_end) = maybe_ignore_comment_end {
     new_text = format!(" {code}");
     // Get the end position of the comment.
-    let index = text_info.line_and_column_index(ignore_comment.end());
+    let (line_index, column_index) =
+      crate::lsp::analysis::byte_pos_to_line_and_column_index(
+        text_info,
+        ignore_comment_end,
+      );
     let position = lsp::Position {
-      line: index.line_index as u32,
-      character: index.column_index as u32,
+      line: line_index as u32,
+      character: column_index as u32,
     };
     range = lsp::Range {
       start: position,

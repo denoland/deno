@@ -720,7 +720,9 @@ fn process_single_module(
   // scripts still work after `deno pack`.
   let (shebang, source_text) = split_shebang(raw_source);
 
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
   let parsed = parsed_source_cache.remove_or_parse_module(
+    &allocator,
     &path.specifier,
     media_type,
     source_text.into(),
@@ -753,16 +755,21 @@ fn process_single_module(
       deno_ast::SourceMapOption::Inline
     };
 
-    let modified_parsed = deno_ast::parse_module(deno_ast::ParseParams {
-      specifier: path.specifier.clone(),
-      text: source_to_transpile.into(),
-      media_type,
-      capture_tokens: false,
-      scope_analysis: false,
-      maybe_syntax: None,
-    })?;
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    let mut modified_parsed = deno_ast::parse_module(
+      &allocator,
+      deno_ast::ParseParams {
+        specifier: path.specifier.clone(),
+        text: source_to_transpile.into(),
+        media_type,
+        capture_tokens: false,
+        scope_analysis: false,
+        maybe_source_type: None,
+      },
+    )?;
 
     let transpiled = modified_parsed.transpile(
+      &allocator,
       transpile_options,
       &deno_ast::TranspileModuleOptions::default(),
       &deno_ast::EmitOptions {
@@ -771,7 +778,7 @@ fn process_single_module(
         ..Default::default()
       },
     )?;
-    let text = transpiled.into_source().text;
+    let text = transpiled.text;
     let ext = match media_type {
       MediaType::Mts => ".mjs",
       MediaType::Cts => ".cjs",
@@ -816,14 +823,18 @@ fn unfurl_dts_content(
   specifier: &ModuleSpecifier,
   graph: &ModuleGraph,
 ) -> String {
-  let dts_parsed = deno_ast::parse_module(deno_ast::ParseParams {
-    specifier: specifier.clone(),
-    text: dts_text.clone().into(),
-    media_type: MediaType::Dts,
-    capture_tokens: false,
-    scope_analysis: false,
-    maybe_syntax: None,
-  });
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let dts_parsed = deno_ast::parse_module(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: specifier.clone(),
+      text: dts_text.clone().into(),
+      media_type: MediaType::Dts,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  );
   match dts_parsed {
     Ok(dts_parsed) => {
       let dts_unfurl = unfurl_specifiers(&dts_parsed, specifier, graph);
@@ -857,39 +868,8 @@ fn extract_dts(
   if let Some(fast_check) = js_module.fast_check_module() {
     // Check if we have a separate DTS module
     if let Some(ref dts_module) = fast_check.dts {
-      // Emit the DTS program to a string
-      let emit_options = deno_ast::EmitOptions {
-        source_map: deno_ast::SourceMapOption::None,
-        ..Default::default()
-      };
-
-      // Convert program to ProgramRef and comments to single-threaded
-      let program_ref = (&dts_module.program).into();
-      let comments = dts_module.comments.as_single_threaded();
-
-      match deno_ast::emit(
-        program_ref,
-        &comments,
-        &Default::default(),
-        &emit_options,
-      ) {
-        Ok(emitted) => return Some(emitted.text),
-        Err(e) => {
-          // No fall-through to fast_check.source: it's simplified
-          // TypeScript, not valid .d.ts. We return None so the .d.ts
-          // file is omitted from the tarball entirely and the
-          // generated package.json drops its `types` field for this
-          // entry, rather than pointing at an empty `export {};` stub
-          // that would make TypeScript conclude the module exports
-          // nothing.
-          log::warn!(
-            "Failed to emit .d.ts for '{}': {}. Types will not be included for this module.",
-            js_module.specifier,
-            e
-          );
-          return None;
-        }
-      }
+      // the DTS program is already emitted by deno_graph
+      return Some(dts_module.program_text.clone());
     }
 
     log::warn!(

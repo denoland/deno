@@ -131,12 +131,12 @@ pub fn unfurl_specifiers(
 
   // Process import.meta.resolve() calls
   {
-    use deno_ast::swc::ecma_visit::VisitWith;
+    use deno_ast::oxc::ast_visit::Visit;
 
     use crate::tools::unfurl_utils::ImportMetaResolveCollector;
 
     let mut collector = ImportMetaResolveCollector::default();
-    parsed_source.program_ref().visit_with(&mut collector);
+    collector.visit_program(parsed_source.program());
 
     for (range, spec) in collector.specifiers {
       if let Some(rewritten) = rewrite_specifier(&spec) {
@@ -145,7 +145,7 @@ pub fn unfurl_specifiers(
           dependencies.insert(name, version);
         }
 
-        let byte_range = range.as_byte_range(text_info.range().start);
+        let byte_range = range;
         if let Some(text_change) = specifier_text_change(
           text_info,
           byte_range,
@@ -488,13 +488,13 @@ const validTemplate = import(`npm:express@4/lib/${name}`);
 const validConcatenation = import("npm:express@4/lib/" + name);
 const laterUnrelatedText = "npm:express@4/lib/";
 "#;
-    let parsed_source = deno_ast::parse_module(deno_ast::ParseParams {
+    let parsed_source = deno_ast::parse_module(Box::leak(Box::<deno_ast::oxc::allocator::Allocator>::default()), deno_ast::ParseParams {
       specifier: specifier.clone(),
       text: source.into(),
       media_type: deno_ast::MediaType::TypeScript,
       capture_tokens: false,
       scope_analysis: false,
-      maybe_syntax: None,
+      maybe_source_type: None,
     })
     .unwrap();
     let result = unfurl_specifiers(
@@ -527,13 +527,13 @@ const laterUnrelatedText = "npm:express@4/lib/";
 export * from 'npm:package/path\'single';
 import.meta.resolve("npm:package/path\"double");
 "#;
-    let parsed_source = deno_ast::parse_module(deno_ast::ParseParams {
+    let parsed_source = deno_ast::parse_module(Box::leak(Box::<deno_ast::oxc::allocator::Allocator>::default()), deno_ast::ParseParams {
       specifier: specifier.clone(),
       text: source.into(),
       media_type: deno_ast::MediaType::TypeScript,
       capture_tokens: false,
       scope_analysis: false,
-      maybe_syntax: None,
+      maybe_source_type: None,
     })
     .unwrap();
     let result = unfurl_specifiers(
@@ -550,13 +550,13 @@ export * from 'package/path\'single';
 import.meta.resolve("package/path\"double");
 "#
     );
-    deno_ast::parse_module(deno_ast::ParseParams {
+    deno_ast::parse_module(Box::leak(Box::<deno_ast::oxc::allocator::Allocator>::default()), deno_ast::ParseParams {
       specifier,
       text: output.into(),
       media_type: deno_ast::MediaType::TypeScript,
       capture_tokens: false,
       scope_analysis: false,
-      maybe_syntax: None,
+      maybe_source_type: None,
     })
     .unwrap();
   }

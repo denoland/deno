@@ -674,21 +674,26 @@ impl EmbeddedModuleLoader {
             _ => (ModuleType::JavaScript, false),
           };
           let code = if should_transpile {
-            match deno_ast::parse_module(deno_ast::ParseParams {
-              specifier: original_specifier.clone(),
-              text: source.into(),
-              media_type,
-              capture_tokens: false,
-              scope_analysis: false,
-              maybe_syntax: None,
-            }) {
-              Ok(parsed) => match parsed.transpile(
+            let allocator = deno_ast::oxc::allocator::Allocator::default();
+            match deno_ast::parse_module(
+              &allocator,
+              deno_ast::ParseParams {
+                specifier: original_specifier.clone(),
+                text: source.into(),
+                media_type,
+                capture_tokens: false,
+                scope_analysis: false,
+                maybe_source_type: None,
+              },
+            ) {
+              Ok(mut parsed) => match parsed.transpile(
+                &allocator,
                 &deno_ast::TranspileOptions::default(),
                 &deno_ast::TranspileModuleOptions::default(),
                 &deno_ast::EmitOptions::default(),
               ) {
                 Ok(transpiled) => {
-                  ModuleSourceCode::String(transpiled.into_source().text.into())
+                  ModuleSourceCode::String(transpiled.text.into())
                 }
                 Err(e) => {
                   return deno_core::ModuleLoadResponse::Sync(Err(

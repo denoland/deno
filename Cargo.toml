@@ -94,7 +94,7 @@ repository = "https://github.com/denoland/deno"
 [workspace.dependencies]
 deno_ast = { version = "=0.53.3", features = ["transpiling"] }
 deno_core_icudata = "0.77.0"
-deno_doc = "=0.207.0"
+deno_doc = "=0.210.0"
 deno_error = "=0.7.1"
 deno_graph = { version = "=0.111.1", default-features = false }
 deno_lint = "=0.84.1"
@@ -370,7 +370,7 @@ dprint-core = "=0.67.4"
 dprint-plugin-json = "=0.21.3"
 dprint-plugin-jupyter = "=0.2.2"
 dprint-plugin-markdown = "=0.20.0"
-dprint-plugin-typescript = "=0.96.1"
+dprint-plugin-typescript = "=0.104.1"
 dunce = "1.0.5"
 env_logger = { version = "=0.11.6", default-features = false, features = ["regex"] }
 imara-diff = "=0.2.0"
@@ -636,3 +636,16 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.twox-hash]
 opt-level = 3
+
+# --- oxc end-to-end testing: use local PR checkouts ---
+[patch.crates-io]
+deno_ast = { path = "../deno_ast" }
+deno_graph = { path = "../deno_graph" }
+deno_doc = { path = "../deno_doc" }
+deno_lint = { path = "../deno_lint" }
+
+[patch."https://github.com/nathanwhit/deno_ast"]
+deno_ast = { path = "../deno_ast" }
+
+[patch."https://github.com/nathanwhit/deno_graph"]
+deno_graph = { path = "../deno_graph" }

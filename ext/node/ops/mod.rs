@@ -28,6 +28,7 @@ pub mod tcp_wrap;
 pub mod tls;
 pub mod tls_wrap;
 pub mod tty_wrap;
+pub mod type_strip;
 pub mod udp;
 pub mod util;
 pub mod v8;
