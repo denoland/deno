@@ -18,7 +18,7 @@ import {
 // Bump this number when you want to purge the cache.
 // Note: the tools/release/01_bump_crate_versions.ts script will update this version
 // automatically via regex, so ensure that this line maintains this format.
-const cacheVersion = 126;
+const cacheVersion = 127;
 
 const ubuntuX86Runner = "ubuntu-24.04";
 const ubuntuARMRunner = "ubuntu-24.04-arm";
@@ -27,7 +27,7 @@ const windowsX86Runner = "windows-2022";
 const windowsX86XlRunner = "windows-2022-xl";
 const windowsArmRunner = "windows-11-arm";
 const macosX86Runner = "macos-15-intel";
-const macosArmRunner = "macos-14";
+const macosArmRunner = "macos-15";
 
 // shared conditions
 const isDenoland = conditions.isRepository("denoland/deno");
@@ -1443,38 +1443,6 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             },
           },
           {
-            name: "Set up native tsc cache",
-            if: testCrateNameExpr.equals("integration").or(
-              testCrateNameExpr.equals("specs"),
-            ),
-            uses: "actions/cache@v5",
-            with: {
-              // Keyed on native.rs so a pinned-version bump re-downloads.
-              path: "./target/.native_tsc",
-              key:
-                "tsc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cli/tsc/native.rs') }}",
-            },
-          },
-          {
-            // Warm the cache with the compiler `deno check` uses (into the
-            // default target/.native_tsc/deno_dir) so the test step doesn't
-            // re-download it for every test's fresh DENO_DIR. The harness
-            // resolves that path and injects DENO_TSC_BIN per-test itself (see
-            // test_util::native_tsc_bin_path); no env export needed. Run it with
-            // the built deno binary (the test job has no system `deno` on PATH).
-            name: "Pre-download native tsc",
-            if: testCrateNameExpr.equals("integration").or(
-              testCrateNameExpr.equals("specs"),
-            ),
-            run: [
-              'DENO_BIN=""',
-              "for c in ./target/release/deno ./target/release/deno.exe ./target/debug/deno ./target/debug/deno.exe; do",
-              '  [ -f "$c" ] && DENO_BIN="$c" && break',
-              "done",
-              '"$DENO_BIN" run -A ./tools/download_tsc.ts',
-            ].join("\n"),
-          },
-          {
             if: buildItem.os.equals("linux").and(
               buildItem.arch.equals("aarch64"),
             ),
@@ -1830,7 +1798,7 @@ const lintMatrix = defineMatrix({
     profile: "debug",
     job: "lint",
   }, {
-    ...Runners.macosX86,
+    ...Runners.macosArm,
     profile: "debug",
     job: "lint",
   }, {
@@ -1862,12 +1830,18 @@ const lintJob = job("lint", {
       ...lintMatrix,
       cachePrefix: "lint",
     });
+    const { installLldStep } = getOsSpecificSteps({
+      isWindows: lintMatrix.os.equals("windows"),
+      isMacos: lintMatrix.os.equals("macos"),
+      isAarch64: lintMatrix.arch.equals("aarch64"),
+    });
     return step(
       cloneRepoStep,
       cloneStdSubmoduleStep,
       restoreCacheStep,
       installRustStep,
       installDenoStep,
+      installLldStep,
       step.if(lintMatrix.os.equals("linux"))(
         {
           name: "test_format.js",
