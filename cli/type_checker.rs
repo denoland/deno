@@ -109,6 +109,7 @@ pub struct CheckOptions {
   pub reload: bool,
   /// Mode to type check with.
   pub type_check_mode: TypeCheckMode,
+  pub log_roots: bool,
 }
 
 pub struct TypeChecker {
@@ -632,7 +633,7 @@ impl DiagnosticsByFolderRealIterator<'_> {
     missing_diagnostics.apply_fast_check_source_maps(&self.graph);
 
     if root_names.is_empty() {
-      if missing_diagnostics.has_diagnostic() {
+      if missing_diagnostics.has_diagnostic() && self.options.log_roots {
         log_provided_roots(&check_group.roots, &self.current_dir);
       }
       return Ok(missing_diagnostics);
@@ -649,7 +650,9 @@ impl DiagnosticsByFolderRealIterator<'_> {
     }
 
     // log out the roots that we're checking
-    log_provided_roots(&check_group.roots, &self.current_dir);
+    if self.options.log_roots {
+      log_provided_roots(&check_group.roots, &self.current_dir);
+    }
 
     // the first root will always either be the specifier that the user provided
     // or the first specifier in a directory

@@ -186,6 +186,7 @@ async fn type_check_packages(
         lib: cli_options.ts_type_lib_window(),
         reload: cli_options.reload_flag(),
         type_check_mode: cli_options.type_check_mode(),
+        log_roots: false,
       },
     )?;
   // ignore unused (type) parameter diagnostics that may occur due to fast

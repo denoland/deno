@@ -1,5 +1,4 @@
 Check [WILDCARD]mod.ts
-Check [WILDCARD]mod.ts
 Checking for slow types in the public API...
 warning[unanalyzable-dynamic-import]: unable to analyze dynamic import
  --> [WILDCARD]mod.ts:2:14

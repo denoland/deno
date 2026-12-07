@@ -3,11 +3,6 @@ Check [WILDLINE]
 Check [WILDLINE]
 Check [WILDLINE]
 [UNORDERED_END]
-[UNORDERED_START]
-Check [WILDLINE]
-Check [WILDLINE]
-Check [WILDLINE]
-[UNORDERED_END]
 Publishing a workspace...
 Checking for slow types in the public API...
 [UNORDERED_START]

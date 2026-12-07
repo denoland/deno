@@ -1,4 +1,3 @@
-Check [WILDCARD]mod.ts
 Checking for slow types in the public API...
 error[invalid-external-import]: invalid import to a non-JSR 'https' specifier
  --> [WILDLINE]deps.ts:1:15
