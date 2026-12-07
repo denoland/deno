@@ -1309,6 +1309,12 @@ pub fn op_node_fs_fchmod_sync(
   #[smi] mode: u32,
 ) -> Result<(), FsError> {
   let file = file_for_fd(state, fd)?;
+  check_fd_permission(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "node:fs.fchmodSync()",
+  )?;
   file.chmod_sync(mode)?;
   Ok(())
 }
@@ -1319,7 +1325,17 @@ pub async fn op_node_fs_fchmod(
   fd: i32,
   #[smi] mode: u32,
 ) -> Result<(), FsError> {
-  let file = file_for_fd(&state.borrow(), fd)?;
+  let file = {
+    let state = state.borrow();
+    let file = file_for_fd(&state, fd)?;
+    check_fd_permission(
+      &state,
+      &*file,
+      OpenAccessKind::WriteNoFollow,
+      "node:fs.fchmod()",
+    )?;
+    file
+  };
   file.chmod_async(mode).await?;
   Ok(())
 }
@@ -1332,6 +1348,12 @@ pub fn op_node_fs_fchown_sync(
   #[smi] gid: u32,
 ) -> Result<(), FsError> {
   let file = file_for_fd(state, fd)?;
+  check_fd_permission(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "node:fs.fchownSync()",
+  )?;
   file.chown_sync(Some(uid), Some(gid))?;
   Ok(())
 }
@@ -1343,7 +1365,17 @@ pub async fn op_node_fs_fchown(
   #[smi] uid: u32,
   #[smi] gid: u32,
 ) -> Result<(), FsError> {
-  let file = file_for_fd(&state.borrow(), fd)?;
+  let file = {
+    let state = state.borrow();
+    let file = file_for_fd(&state, fd)?;
+    check_fd_permission(
+      &state,
+      &*file,
+      OpenAccessKind::WriteNoFollow,
+      "node:fs.fchown()",
+    )?;
+    file
+  };
   file.chown_async(Some(uid), Some(gid)).await?;
   Ok(())
 }

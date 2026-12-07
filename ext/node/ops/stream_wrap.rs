@@ -64,7 +64,7 @@ pub(crate) struct StreamHandleData {
   /// User-supplied static read buffer (Node's `onread.buffer` option).
   /// When set, `on_uv_alloc` directs libuv to read into this buffer and
   /// `on_uv_read` skips ArrayBuffer wrapping / freeing — the buffer's
-  /// backing store is owned by V8 via the held `Global<Uint8Array>`.
+  /// backing store is pinned by the held `SharedRef<BackingStore>`.
   pub user_buffer: RefCell<Option<UserBuffer>>,
 }
 
@@ -72,24 +72,33 @@ pub(crate) struct StreamHandleData {
 /// `LibUvStreamWrap::useUserBuffer(buf)` so subsequent reads land in
 /// `buf` instead of a freshly-allocated pool slab.
 ///
-/// `handle` retains the `Uint8Array` (and therefore its backing store)
-/// for the lifetime of this slot, so `ptr`/`len` stay valid.
+/// `ptr` is a raw pointer into the view's `ArrayBuffer` backing store that
+/// `on_uv_alloc` hands to libuv. A retained `Global<Uint8Array>` is not enough
+/// to keep it valid: it keeps the *view* alive but does not stop the
+/// `ArrayBuffer` from being detached (e.g. `structuredClone(ab, { transfer:
+/// [ab] })`), which would free the backing store and leave libuv reading *into*
+/// freed memory — a use-after-free write. So we also hold a
+/// `SharedRef<BackingStore>` to pin the memory for this slot's lifetime.
+/// User-resizable stores are rejected in `from_view` because a resize can move
+/// the data pointer, which the cached `ptr` can't track.
 pub(crate) struct UserBuffer {
-  /// Strong retention of the JS Uint8Array; keeps the backing store
-  /// alive so `ptr` is safe to hand to libuv.
-  #[allow(
-    dead_code,
-    reason = "retention only — handle keeps the backing store alive"
-  )]
+  /// Strong retention of the JS Uint8Array; keeps the view object alive.
+  #[allow(dead_code, reason = "retention only — keeps the view alive")]
   pub(crate) handle: v8::Global<v8::Uint8Array>,
+  /// Pins the backing store memory so `ptr` stays valid even if the
+  /// `ArrayBuffer` is detached/transferred away from JS.
+  #[allow(dead_code, reason = "retention anchor — keeps `ptr` valid")]
+  pub(crate) backing_store: v8::SharedRef<v8::BackingStore>,
   pub(crate) ptr: *mut u8,
   pub(crate) len: usize,
 }
 
 impl UserBuffer {
-  /// Capture pointer + length from a `Uint8Array` view and retain the
-  /// view so the backing store stays alive. Returns `None` when the
-  /// view's `ArrayBuffer` has no data pointer (detached / shared).
+  /// Capture pointer + length from a `Uint8Array` view and pin its backing
+  /// store. Returns `None` (so the caller falls back to a pooled buffer) when
+  /// the view's `ArrayBuffer` is detached, or is user-resizable — in that case
+  /// a later resize could move the data pointer out from under the cached
+  /// `ptr`, which `on_uv_alloc` has no cheap way to re-derive.
   pub(crate) fn from_view(
     scope: &mut v8::PinScope,
     buffer: v8::Local<v8::Uint8Array>,
@@ -97,6 +106,10 @@ impl UserBuffer {
     let byte_length = buffer.byte_length();
     let byte_offset = buffer.byte_offset();
     let ab = buffer.buffer(scope)?;
+    let backing_store = ab.get_backing_store();
+    if backing_store.is_resizable_by_user_javascript() {
+      return None;
+    }
     let data_ptr = ab.data()?;
     // SAFETY: `data_ptr` is the ArrayBuffer's backing store and
     // `byte_offset + byte_length` is within the allocation per the
@@ -104,6 +117,7 @@ impl UserBuffer {
     let ptr = unsafe { (data_ptr.as_ptr() as *mut u8).add(byte_offset) };
     Some(Self {
       handle: v8::Global::new(scope, buffer),
+      backing_store,
       ptr,
       len: byte_length,
     })
@@ -808,8 +822,8 @@ unsafe extern "C" fn on_uv_read(
 }
 
 /// Detect whether `buf.base` points into a registered user buffer for
-/// `handle_data`. When true, the buffer's memory is owned by V8 (via the
-/// retained `Global<Uint8Array>`) and `free_uv_buf` must NOT be called.
+/// `handle_data`. When true, the buffer's memory is owned by V8 (pinned via the
+/// retained `SharedRef<BackingStore>`) and `free_uv_buf` must NOT be called.
 ///
 /// Matches by pointer equality rather than borrowing the `RefCell` so
 /// the check can be made cheaply during interceptor / error paths

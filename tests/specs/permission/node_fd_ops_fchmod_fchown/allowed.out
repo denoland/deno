@@ -1,0 +1,6 @@
+fchmodSync: ok
+fchmod: ok
+fchownSync: ok
+fchown: ok
+FileHandle.chmod: ok
+mode: 600

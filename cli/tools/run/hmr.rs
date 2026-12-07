@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
+use std::sync::atomic::Ordering;
 
 use deno_core::LocalInspectorSession;
 use deno_core::error::CoreError;
@@ -26,6 +28,11 @@ use crate::util::file_watcher::WatcherRestartMode;
 use crate::util::fs::canonicalize_path;
 
 static NEXT_MSG_ID: AtomicI32 = AtomicI32::new(0);
+
+/// Set once V8 reports that `Debugger.setScriptSource` is unavailable (V8
+/// removed live edit in 15.8). Changes then fall back to a full restart.
+static LIVE_EDIT_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+
 fn next_id() -> i32 {
   NEXT_MSG_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -246,7 +253,17 @@ impl HmrRunner {
             continue;
           }
 
+          if LIVE_EDIT_UNAVAILABLE.load(Ordering::Relaxed) {
+            let _ = self.watcher().force_restart();
+            continue;
+          }
+
           for path in filtered_paths {
+            // A restart was already forced once live edit turned out to be
+            // unavailable, so there is nothing left to do for other paths.
+            if LIVE_EDIT_UNAVAILABLE.load(Ordering::Relaxed) {
+              break;
+            }
             let Some(path_str) = path.to_str() else {
               let _ = self.watcher().force_restart();
               continue;
@@ -270,7 +287,18 @@ impl HmrRunner {
             let mut tries = 1;
             loop {
               let msg_id = self.set_script_source(&id, source_code.as_str());
-              let value = self.wait_for_response(msg_id).await;
+              let response = self.wait_for_response(msg_id).await;
+              if response.get("error").is_some() {
+                if !LIVE_EDIT_UNAVAILABLE.swap(true, Ordering::Relaxed) {
+                  self.watcher().print(format!(
+                    "Hot module replacement is not supported by this version of V8; restarting on changes instead. {}",
+                    colors::gray("Use --watch to skip this message."),
+                  ));
+                }
+                let _ = self.watcher().force_restart();
+                break;
+              }
+              let value = Self::extract_result(response);
               let result: cdp::SetScriptSourceResponse = serde_json::from_value(value).map_err(|e| {
                 JsErrorBox::from_err(e)
               })?;
@@ -305,7 +333,7 @@ impl HmrRunner {
         let InspectorMessageState::Ready(value) = message_state else {
           unreachable!();
         };
-        return Self::extract_result(value);
+        return value;
       }
       let (tx, rx) = oneshot::channel();
       state
@@ -314,8 +342,7 @@ impl HmrRunner {
       rx
     };
 
-    let value = rx.await.unwrap();
-    Self::extract_result(value)
+    rx.await.unwrap()
   }
 
   #[allow(clippy::print_stderr, reason = "diagnostic for flaky CDP responses")]
