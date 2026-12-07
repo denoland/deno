@@ -242,6 +242,13 @@ pub fn jsr_registry_unset_url() -> String {
   "http://JSR_URL.is.unset".to_string()
 }
 
+pub fn jsr_cli_path() -> PathRef {
+  root_path()
+    .join("target")
+    .join("jsr-cli")
+    .join(if cfg!(windows) { "jsr.exe" } else { "jsr" })
+}
+
 pub fn std_path() -> PathRef {
   root_path().join("tests").join("util").join("std")
 }

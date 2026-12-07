@@ -1,0 +1,3 @@
+Check [WILDCARD]mod.ts
+Check [WILDCARD]mod.ts
+error: Cannot use --set-version when publishing a workspace. Change your cwd to an individual package instead.

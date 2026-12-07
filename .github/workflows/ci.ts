@@ -1450,6 +1450,13 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             run: "sudo modprobe vsock_loopback",
           },
           {
+            name: "Install jsr CLI",
+            if: testCrateNameExpr.equals("integration")
+              .or(testCrateNameExpr.equals("specs")),
+            run:
+              `target/${buildItem.profile}/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts`,
+          },
+          {
             name: "Build ffi (debug)",
             if: isDebug.and(testCrateNameExpr.equals("specs")),
             run: "cargo build -p test_ffi",
