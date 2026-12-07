@@ -36,7 +36,7 @@ use crate::util::progress_bar::ProgressBarStyle;
 
 /// The jsr CLI versions this Deno runs. Every version in the range must
 /// accept the arguments built below.
-const JSR_CLI_VERSION_REQ: &str = ">=0.15.0 <1.0.0";
+const JSR_CLI_VERSION_REQ: &str = ">=0.16.0 <1.0.0";
 const JSR_CLI_RELEASES_URL: &str = "https://github.com/jsr-io/cli/releases";
 
 pub async fn publish(
@@ -44,9 +44,6 @@ pub async fn publish(
   publish_flags: PublishFlags,
 ) -> Result<i32, AnyError> {
   let mut args = vec!["publish".to_string()];
-  if let Some(token) = &publish_flags.token {
-    args.extend(["--token".to_string(), token.clone()]);
-  }
   push_flag(&mut args, "--dry-run", publish_flags.dry_run);
   push_flag(
     &mut args,
@@ -59,7 +56,10 @@ pub async fn publish(
     args.extend(["--set-version".to_string(), version.clone()]);
   }
   push_shared_args(&mut args, &flags);
-  let envs = jsr_cli_envs(&flags);
+  let mut envs = jsr_cli_envs(&flags);
+  if let Some(token) = publish_flags.token {
+    envs.push(("JSR_TOKEN", token));
+  }
 
   let factory = CliFactory::from_flags(flags);
   type_check_packages(&factory, publish_flags.allow_slow_types, true).await?;
