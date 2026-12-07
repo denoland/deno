@@ -1,0 +1,2 @@
+jsr publish --dry-run
+DENO_CERT=../../testdata/tls/RootCA.pem

@@ -8,12 +8,15 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use deno_config::workspace::JsrPackageConfig;
 use deno_core::anyhow::Context;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
 use deno_core::serde_json;
 use deno_core::url::Url;
+use deno_lib::args::CaData;
 use deno_semver::Version;
 use deno_semver::VersionReq;
 use sha2::Digest;
@@ -56,10 +59,11 @@ pub async fn publish(
     args.extend(["--set-version".to_string(), version.clone()]);
   }
   push_shared_args(&mut args, &flags);
+  let envs = jsr_cli_envs(&flags);
 
   let factory = CliFactory::from_flags(flags);
   type_check_packages(&factory, publish_flags.allow_slow_types, true).await?;
-  run_jsr_cli(&factory, args).await
+  run_jsr_cli(&factory, args, envs).await
 }
 
 pub async fn pack(
@@ -86,9 +90,11 @@ pub async fn pack(
     args.extend(pack_flags.files.include.iter().cloned());
   }
 
+  let envs = jsr_cli_envs(&flags);
+
   let factory = CliFactory::from_flags(flags);
   type_check_packages(&factory, pack_flags.allow_slow_types, false).await?;
-  run_jsr_cli(&factory, args).await
+  run_jsr_cli(&factory, args, envs).await
 }
 
 fn push_flag(args: &mut Vec<String>, flag: &str, enabled: bool) {
@@ -122,6 +128,19 @@ fn push_shared_args(args: &mut Vec<String>, flags: &Flags) {
     Some(log::Level::Trace) => args.push("--log-level=trace".into()),
     Some(log::Level::Info) | None => {}
   }
+}
+
+fn jsr_cli_envs(flags: &Flags) -> Vec<(&'static str, String)> {
+  let mut envs = Vec::new();
+  match &flags.ca_data {
+    Some(CaData::File(path)) => envs.push(("DENO_CERT", path.clone())),
+    Some(CaData::Bytes(bytes)) => envs.push((
+      "DENO_CERT",
+      format!("base64:{}", BASE64_STANDARD.encode(bytes)),
+    )),
+    None => {}
+  }
+  envs
 }
 
 /// Type checks the packages like `deno publish` and `deno pack` always did,
@@ -204,6 +223,7 @@ fn has_slow_types(
 async fn run_jsr_cli(
   factory: &CliFactory,
   args: Vec<String>,
+  envs: Vec<(&'static str, String)>,
 ) -> Result<i32, AnyError> {
   let bin_path = match std::env::var_os("JSR_BIN_PATH") {
     Some(path) => PathBuf::from(path),
@@ -212,6 +232,7 @@ async fn run_jsr_cli(
   log::debug!("Running {} {}", bin_path.display(), args.join(" "));
   let status = tokio::process::Command::new(&bin_path)
     .args(&args)
+    .envs(envs)
     .status()
     .await
     .with_context(|| format!("Failed running {}", bin_path.display()))?;

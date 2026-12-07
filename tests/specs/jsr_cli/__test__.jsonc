@@ -90,6 +90,26 @@
         }
       ]
     },
+    "publish_cert": {
+      "steps": [
+        {
+          "if": "unix",
+          "args": "publish --dry-run --no-check --cert ../../testdata/tls/RootCA.pem",
+          "envs": {
+            "JSR_BIN_PATH": "./fake_jsr.sh"
+          },
+          "output": "publish_cert.out"
+        },
+        {
+          "if": "windows",
+          "args": "publish --dry-run --no-check --cert ../../testdata/tls/RootCA.pem",
+          "envs": {
+            "JSR_BIN_PATH": "./fake_jsr.cmd"
+          },
+          "output": "publish_cert.out"
+        }
+      ]
+    },
     "pack_args": {
       "steps": [
         {
