@@ -1,6 +1,8 @@
 #!/usr/bin/env -S deno run --allow-read --allow-write --allow-net
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+// deno-lint-ignore-file no-console
+
 const VERSION = "0.16.1";
 const CHECKSUMS: Record<string, string> = {
   "aarch64-apple-darwin":

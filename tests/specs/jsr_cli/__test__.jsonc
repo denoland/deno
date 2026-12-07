@@ -38,7 +38,7 @@
           "envs": {
             "JSR_BIN_PATH": "./fake_jsr.cmd"
           },
-          "output": "jsr publish --dry-run\n"
+          "output": "jsr publish --dry-run[WILDLINE]\n"
         }
       ]
     },
@@ -61,7 +61,7 @@
             "JSR_BIN_PATH": "./fake_jsr.cmd",
             "FAKE_JSR_EXIT_CODE": "3"
           },
-          "output": "jsr publish --dry-run\n",
+          "output": "jsr publish --dry-run[WILDLINE]\n",
           "exitCode": 3
         }
       ]
@@ -126,7 +126,7 @@
           "envs": {
             "JSR_BIN_PATH": "./fake_jsr.cmd"
           },
-          "output": "pack_args.out"
+          "output": "pack_args_windows.out"
         }
       ]
     }

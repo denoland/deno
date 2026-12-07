@@ -1,2 +1,2 @@
-jsr publish --dry-run
+jsr publish --dry-run[WILDLINE]
 DENO_CERT=../../testdata/tls/RootCA.pem
