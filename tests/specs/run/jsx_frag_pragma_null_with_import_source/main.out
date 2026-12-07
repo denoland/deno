@@ -1,1 +1,5 @@
-error: pragmaFrag cannot be set when runtime is automatic at [WILDLINE]/main.tsx:2:1
+error: SyntaxError: pragmaFrag cannot be set when runtime is automatic
+  |
+2 | /** @jsxFrag null */
+  | ~~~~~~~~~~~~~~~~~~~~
+    at file:///[WILDCARD]main.tsx:2:1

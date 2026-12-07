@@ -1,4 +1,4 @@
-warn: SyntaxError: Unterminated string constant
+warn: SyntaxError: Unterminated string
   |
 1 | const foo = 'bar
   |             ~~~~
