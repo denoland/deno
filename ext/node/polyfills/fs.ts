@@ -1151,6 +1151,27 @@ function statfsSync(
   }
 }
 
+// Approximates POSIX access(2) for an already-stat'd file: returns whether
+// `mode` (an R_OK/W_OK/X_OK mask) is permitted given `info`.
+//
+// This consults the process's effective uid/gid (via `Deno.uid()`/`Deno.gid()`)
+// and only the file's owner, primary-group and other bits. Real access(2) uses
+// the real ids and every supplementary group, so a file reachable only through
+// a supplementary group is reported here as inaccessible; the common
+// owner/group/other cases are covered.
+function fileModeAllowsAccess(info: Deno.FileInfo, mode: number): boolean {
+  let m = +mode || 0;
+  let fileMode = +(info.mode ?? 0);
+  if (Deno.build.os === "windows") {
+    m &= ~fsConstants.X_OK;
+  } else if (info.uid === Deno.uid()) {
+    fileMode >>= 6;
+  } else if (info.gid === Deno.gid()) {
+    fileMode >>= 3;
+  }
+  return (m & fileMode) === m;
+}
+
 function access(
   path: string | Buffer | URL,
   mode: number | CallbackWithError,
@@ -1164,6 +1185,7 @@ function access(
   // deno-lint-ignore deno-internal/prefer-primordials
   path = getValidatedPath(path).toString();
   mode = getValidMode(mode, "access");
+  const accessMode = mode as number;
   const cb = makeCallback(callback);
 
   // deno-lint-ignore deno-internal/prefer-primordials
@@ -1173,18 +1195,8 @@ function access(
         cb(null);
         return;
       }
-      let m = +mode || 0;
-      let fileMode = +info.mode || 0;
 
-      if (Deno.build.os === "windows") {
-        m &= ~fsConstants.X_OK;
-      } else if (info.uid === Deno.uid()) {
-        fileMode >>= 6;
-      } else if (info.gid === Deno.gid()) {
-        fileMode >>= 3;
-      }
-
-      if ((m & fileMode) === m) {
+      if (fileModeAllowsAccess(info, accessMode)) {
         cb(null);
       } else {
         const e: any = new Error(
@@ -1225,16 +1237,7 @@ function accessSync(path: string | Buffer | URL, mode?: number) {
     if (info.mode === null) {
       return;
     }
-    let m = +mode! || 0;
-    let fileMode = +info.mode! || 0;
-    if (Deno.build.os === "windows") {
-      m &= ~fsConstants.X_OK;
-    } else if (info.uid === Deno.uid()) {
-      fileMode >>= 6;
-    } else if (info.gid === Deno.gid()) {
-      fileMode >>= 3;
-    }
-    if ((m & fileMode) === m) {
+    if (fileModeAllowsAccess(info, mode as number)) {
       // all required flags exist
     } else {
       const e: any = new Error(`EACCES: permission denied, access '${path}'`);
