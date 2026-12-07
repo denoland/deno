@@ -641,7 +641,7 @@ opt-level = 3
 [patch.crates-io]
 deno_ast = { path = "../deno_ast" }
 deno_graph = { path = "../deno_graph" }
-deno_doc = { path = "../deno_doc" }
+deno_doc = { path = "../oxc-e2e/deno_doc" }
 deno_lint = { path = "../deno_lint" }
 
 [patch."https://github.com/nathanwhit/deno_ast"]
