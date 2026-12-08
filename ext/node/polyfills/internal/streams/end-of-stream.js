@@ -15,8 +15,6 @@ const {
   validateObject,
 } = core.loadExtScript("ext:deno_node/internal/validators.mjs");
 
-const { Symbol, ReflectApply } = primordials;
-
 const {
   isClosed,
   isNodeStream,
@@ -53,6 +51,8 @@ const {
 "use strict";
 
 const {
+  Symbol,
+  ReflectApply,
   Promise,
   PromisePrototypeThen,
   SymbolDispose,
@@ -372,7 +372,7 @@ function eos(stream, options, callback) {
     const originalCallback = callback;
     callback = once((...args) => {
       disposable[SymbolDispose]();
-      originalCallback.apply(stream, args);
+      ReflectApply(originalCallback, stream, args);
     });
   }
 
