@@ -6,6 +6,7 @@ use std::hash::Hasher;
 use anyhow::Error as AnyError;
 use deno_ast::EmittedSourceText;
 use deno_ast::ModuleKind;
+use deno_ast::OwnedParsedSource;
 use deno_ast::ParsedSource;
 use deno_ast::SourceMapOption;
 use deno_ast::TranspileModuleOptions;
@@ -180,16 +181,18 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
         let emit = {
           let transpile_and_emit_options = transpile_and_emit_options.clone();
           move || {
-            let allocator = Allocator::default();
-            let parsed_source = provider.parsed_source(&allocator)?;
-            transpile(
-              &allocator,
-              parsed_source,
-              module_kind,
-              &transpile_and_emit_options.transpile,
-              &transpile_and_emit_options.emit,
+            provider.parsed_source()?.into_parsed_source(
+              |allocator, parsed_source| {
+                transpile(
+                  allocator,
+                  parsed_source,
+                  module_kind,
+                  &transpile_and_emit_options.transpile,
+                  &transpile_and_emit_options.emit,
+                )
+                .map(|r| r.text)
+              },
             )
-            .map(|r| r.text)
           }
         };
         #[cfg(feature = "sync")]
@@ -243,21 +246,19 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
     ) {
       PreEmitResult::Cached(emitted_text) => Ok(emitted_text.into()),
       PreEmitResult::NotCached { source_hash } => {
-        let allocator = Allocator::default();
-        let parsed_source = self.parsed_source_cache.remove_or_parse_module(
-          &allocator,
-          specifier,
-          media_type,
-          source.clone(),
-        )?;
-        let transpiled_source = transpile(
-          &allocator,
-          parsed_source,
-          module_kind,
-          &transpile_and_emit_options.transpile,
-          &transpile_and_emit_options.emit,
-        )?
-        .text;
+        let transpiled_source = self
+          .parsed_source_cache
+          .remove_or_parse_module(specifier, media_type, source.clone())?
+          .into_parsed_source(|allocator, parsed_source| {
+            transpile(
+              allocator,
+              parsed_source,
+              module_kind,
+              &transpile_and_emit_options.transpile,
+              &transpile_and_emit_options.emit,
+            )
+          })?
+          .text;
         helper.post_emit_parsed_source(
           specifier,
           &transpiled_source,
@@ -285,20 +286,18 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
     // strip off the path to have more deterministic builds as we don't care
     // about the source name because we manually provide the source map to v8
     emit_options.source_map_base = Some(deno_path_util::url_parent(specifier));
-    let allocator = Allocator::default();
-    let parsed_source = self.parsed_source_cache.remove_or_parse_module(
-      &allocator,
-      specifier,
-      media_type,
-      source.clone(),
-    )?;
-    let source = transpile(
-      &allocator,
-      parsed_source,
-      module_kind,
-      &transpile_and_emit_options.transpile,
-      &emit_options,
-    )?;
+    let source = self
+      .parsed_source_cache
+      .remove_or_parse_module(specifier, media_type, source.clone())?
+      .into_parsed_source(|allocator, parsed_source| {
+        transpile(
+          allocator,
+          parsed_source,
+          module_kind,
+          &transpile_and_emit_options.transpile,
+          &emit_options,
+        )
+      })?;
     Ok((source.text, source.source_map.unwrap()))
   }
 
@@ -316,10 +315,9 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
       | MediaType::Jsx
       | MediaType::Tsx => {
         let source_arc: ArcStr = source_code.into();
-        let allocator = Allocator::default();
-        let mut parsed_source = self
+        let parsed_source = self
           .parsed_source_cache
-          .remove_or_parse_module(&allocator, specifier, media_type, source_arc)
+          .remove_or_parse_module(specifier, media_type, source_arc)
           .map_err(JsErrorBox::from_err)?;
         // HMR doesn't work with embedded source maps for some reason, so set
         // the option to not use them (though you should test this out because
@@ -331,23 +329,23 @@ impl<TInNpmPackageChecker: InNpmPackageChecker, TSys: EmitterSys>
           .map_err(JsErrorBox::from_err)?;
         let mut options = transpile_and_emit_options.emit.clone();
         options.source_map = SourceMapOption::None;
+        let is_script =
+          parsed_source.with_parsed_source(|p| p.compute_is_script());
         let is_cjs = self
           .cjs_tracker
-          .is_cjs_with_known_is_script(
-            specifier,
-            media_type,
-            parsed_source.compute_is_script(),
-          )
+          .is_cjs_with_known_is_script(specifier, media_type, is_script)
           .map_err(JsErrorBox::from_err)?;
         let transpiled_source = parsed_source
-          .transpile(
-            &allocator,
-            &transpile_and_emit_options.transpile,
-            &deno_ast::TranspileModuleOptions {
-              module_kind: Some(ModuleKind::from_is_cjs(is_cjs)),
-            },
-            &options,
-          )
+          .into_parsed_source(|allocator, mut parsed_source| {
+            parsed_source.transpile(
+              allocator,
+              &transpile_and_emit_options.transpile,
+              &deno_ast::TranspileModuleOptions {
+                module_kind: Some(ModuleKind::from_is_cjs(is_cjs)),
+              },
+              &options,
+            )
+          })
           .map_err(dedupe_transpile_error)
           .map_err(JsErrorBox::from_err)?;
         Ok(transpiled_source.text)
@@ -417,12 +415,10 @@ impl ParsedSourceCacheParsedSourceProvider {
     clippy::result_large_err,
     reason = "ParseDiagnostic is intentionally large"
   )]
-  fn parsed_source<'a>(
+  fn parsed_source(
     self,
-    allocator: &'a Allocator,
-  ) -> Result<ParsedSource<'a>, deno_ast::ParseDiagnostic> {
+  ) -> Result<OwnedParsedSource, deno_ast::ParseDiagnostic> {
     self.parsed_source_cache.remove_or_parse_module(
-      allocator,
       &self.specifier,
       self.media_type,
       self.source.clone(),
@@ -520,8 +516,9 @@ fn transpile<'a>(
   let transpile_options = if !matches!(
     transpile_options.decorators,
     deno_ast::DecoratorsTranspileOption::None
-  ) && !program_has_decorators(parsed_source.program())
-  {
+  ) && !program_has_decorators(
+    parsed_source.program(),
+  ) {
     owned_options = deno_ast::TranspileOptions {
       decorators: deno_ast::DecoratorsTranspileOption::None,
       ..transpile_options.clone()
@@ -644,7 +641,10 @@ fn ensure_no_import_assertion(
     text.contains(" assert ") && !text.contains(" with ")
   }
 
-  fn create_err(parsed_source: &deno_ast::ParsedSource, span: Span) -> JsErrorBox {
+  fn create_err(
+    parsed_source: &deno_ast::ParsedSource,
+    span: Span,
+  ) -> JsErrorBox {
     let text_info = parsed_source.text_info_lazy();
     let loc = text_info.line_and_column_display(span.start as usize);
     let mut msg = "Import assertions are deprecated. Use `with` keyword, instead of 'assert' keyword.".to_string();

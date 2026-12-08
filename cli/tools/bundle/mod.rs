@@ -2403,14 +2403,12 @@ impl DenoPluginHandler {
       )?
     } else {
       self.cjs_tracker.is_maybe_cjs(specifier, media_type)? && {
-        let allocator = deno_ast::oxc::allocator::Allocator::default();
         let parsed_source = self.parsed_source_cache.remove_or_parse_module(
-          &allocator,
           specifier,
           media_type,
           source.clone(),
         )?;
-        parsed_source.compute_is_script()
+        parsed_source.with_parsed_source(|p| p.compute_is_script())
       }
     };
     let module_kind = ModuleKind::from_is_cjs(is_cjs);

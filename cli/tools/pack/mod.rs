@@ -720,9 +720,7 @@ fn process_single_module(
   // scripts still work after `deno pack`.
   let (shebang, source_text) = split_shebang(raw_source);
 
-  let allocator = deno_ast::oxc::allocator::Allocator::default();
   let parsed = parsed_source_cache.remove_or_parse_module(
-    &allocator,
     &path.specifier,
     media_type,
     source_text.into(),
@@ -732,17 +730,19 @@ fn process_single_module(
   // This happens BEFORE transpilation so source maps stay accurate.
   let (source_to_transpile, dependencies) =
     if media_type.is_emittable() || media_type == MediaType::JavaScript {
-      let unfurl_result = unfurl_specifiers(&parsed, &path.specifier, graph);
-      let text_changes = unfurl_result.text_changes;
+      parsed.with_parsed_source(|parsed| {
+        let unfurl_result = unfurl_specifiers(parsed, &path.specifier, graph);
+        let text_changes = unfurl_result.text_changes;
 
-      if text_changes.is_empty() {
-        (source_text.to_string(), unfurl_result.dependencies)
-      } else {
-        let text_info = parsed.text_info_lazy();
-        let modified =
-          deno_ast::apply_text_changes(text_info.text_str(), text_changes);
-        (modified, unfurl_result.dependencies)
-      }
+        if text_changes.is_empty() {
+          (source_text.to_string(), unfurl_result.dependencies)
+        } else {
+          let text_info = parsed.text_info_lazy();
+          let modified =
+            deno_ast::apply_text_changes(text_info.text_str(), text_changes);
+          (modified, unfurl_result.dependencies)
+        }
+      })
     } else {
       (source_text.to_string(), BTreeMap::new())
     };

@@ -1,10 +1,15 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+use std::collections::HashMap;
+
+use deno_ast::OwnedParsedSource;
 use deno_ast::ParsedSource;
 use deno_ast::oxc::allocator::Allocator;
+use deno_graph::analysis::ModuleInfo;
 use deno_graph::ast::CapturingEsParser;
 use deno_graph::ast::DefaultEsParser;
 use deno_graph::ast::EsParser;
+use deno_graph::ast::ParserModuleAnalyzer;
 use deno_media_type::MediaType;
 use url::Url;
 
@@ -53,13 +58,18 @@ type ArcStr = std::sync::Arc<str>;
 #[allow(clippy::disallowed_types, reason = "definition")]
 pub type ParsedSourceCacheRc = deno_maybe_sync::MaybeArc<ParsedSourceCache>;
 
+/// Stores parsed sources so that a module that was parsed for module
+/// analysis while building the graph doesn't need to be parsed again
+/// in order to be transpiled.
+///
 /// With the oxc based deno_ast, a `ParsedSource` borrows from an arena
-/// allocator, so parsed sources can no longer be stored across calls.
-/// This type is kept as the single entry point for parsing modules, but
-/// it always parses into the provided allocator.
+/// allocator, so this stores `OwnedParsedSource`s, which own their allocator.
+/// Those can't be cloned, so a stored parsed source can only be taken out of
+/// the cache (see `remove_or_parse_module`). Other methods always parse into
+/// the provided allocator.
 #[derive(Debug, Default)]
 pub struct ParsedSourceCache {
-  _private: (),
+  sources: parking_lot::Mutex<HashMap<Url, OwnedParsedSource>>,
 }
 
 impl ParsedSourceCache {
@@ -102,26 +112,59 @@ impl ParsedSourceCache {
     )
   }
 
+  /// Parses the module, analyzes it, then stores the parsed source in
+  /// the cache so it can be reused for transpiling.
+  #[allow(
+    clippy::result_large_err,
+    reason = "ParseDiagnostic is intentionally large"
+  )]
+  pub fn parse_and_analyze_module(
+    &self,
+    specifier: &Url,
+    media_type: MediaType,
+    source: ArcStr,
+  ) -> Result<ModuleInfo, deno_ast::ParseDiagnostic> {
+    let parsed_source = parse_owned(specifier, media_type, source)?;
+    let module_info =
+      parsed_source.with_parsed_source(ParserModuleAnalyzer::module_info);
+    self.sources.lock().insert(specifier.clone(), parsed_source);
+    Ok(module_info)
+  }
+
+  /// Takes the parsed source out of the cache if it matches the provided
+  /// source, or otherwise parses it.
   #[allow(
     clippy::result_large_err,
     clippy::disallowed_types,
     reason = "ParseDiagnostic is intentionally large, ArcStr type alias"
   )]
-  pub fn remove_or_parse_module<'a>(
+  pub fn remove_or_parse_module(
     &self,
-    allocator: &'a Allocator,
     specifier: &Url,
     media_type: MediaType,
     source: ArcStr,
-  ) -> Result<ParsedSource<'a>, deno_ast::ParseDiagnostic> {
-    self.get_matching_parsed_source(allocator, specifier, media_type, source)
+  ) -> Result<OwnedParsedSource, deno_ast::ParseDiagnostic> {
+    let maybe_parsed_source = self.sources.lock().remove(specifier);
+    if let Some(parsed_source) = maybe_parsed_source
+      && parsed_source.media_type() == media_type
+      && parsed_source.text().as_ref() == source.as_ref()
+    {
+      // note: message used tests
+      log::debug!("Removed parsed source: {}", specifier);
+      return Ok(parsed_source);
+    }
+    parse_owned(specifier, media_type, source)
   }
 
-  /// Frees the parsed source from memory (no-op).
-  pub fn free(&self, _specifier: &Url) {}
+  /// Frees the parsed source from memory.
+  pub fn free(&self, specifier: &Url) {
+    self.sources.lock().remove(specifier);
+  }
 
-  /// Frees all parsed sources from memory (no-op).
-  pub fn free_all(&self) {}
+  /// Frees all parsed sources from memory.
+  pub fn free_all(&self) {
+    self.sources.lock().clear();
+  }
 
   /// Creates a parser for use with deno_graph.
   pub fn as_capturing_parser(&self) -> CapturingEsParser<'_> {
@@ -133,6 +176,26 @@ impl ParsedSourceCache {
     reason = "is_empty is not needed for this type"
   )]
   pub fn len(&self) -> usize {
-    0
+    self.sources.lock().len()
   }
+}
+
+#[allow(
+  clippy::result_large_err,
+  reason = "ParseDiagnostic is intentionally large"
+)]
+fn parse_owned(
+  specifier: &Url,
+  media_type: MediaType,
+  source: ArcStr,
+) -> Result<OwnedParsedSource, deno_ast::ParseDiagnostic> {
+  // keep in sync with DefaultEsParser
+  OwnedParsedSource::parse_program(deno_ast::ParseParams {
+    specifier: specifier.clone(),
+    text: source,
+    media_type,
+    capture_tokens: false,
+    scope_analysis: false,
+    maybe_source_type: None,
+  })
 }
