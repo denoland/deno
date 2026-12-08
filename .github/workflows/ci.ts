@@ -1047,10 +1047,12 @@ const buildJobs = buildItems.map((rawBuildItem) => {
                 // dlopen'd on first use instead of loaded at launch, cutting dyld
                 // startup cost. lzld needs an absolute -fuse-ld path (Apple clang
                 // rejects relative ones), so patch it in here rather than in the
-                // committed .cargo/config.toml. See tools/lzld.
+                // committed .cargo/config.toml. See tools/lzld. `make -B` because
+                // lzld commits a prebuilt liblzld_arm64.a that a fresh checkout
+                // treats as up to date even when it's older than lzld.m.
                 'if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then',
                 "  git submodule update --init tools/lzld",
-                "  make -C tools/lzld",
+                "  make -B -C tools/lzld",
                 "  sed -i '' \"s#-fuse-ld=lld #-fuse-ld=$GITHUB_WORKSPACE/tools/lzld/lzld -L$GITHUB_WORKSPACE/tools/lzld -llzld_arm64 #\" .cargo/config.toml",
                 "  grep -n fuse-ld .cargo/config.toml",
                 "fi",
