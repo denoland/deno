@@ -2174,6 +2174,7 @@ dependencies = [
 [[package]]
 name = "deno_ast"
 version = "0.53.3"
+source = "git+https://github.com/nathanwhit/deno_ast?branch=oxc-port#7fe3f9b2a19251eabec1e1602dc22e2a4f7f4ec3"
 dependencies = [
  "base64 0.22.1",
  "capacity_builder",
@@ -2181,7 +2182,9 @@ dependencies = [
  "deno_media_type",
  "deno_terminal",
  "oxc",
+ "oxc_sourcemap",
  "percent-encoding",
+ "self_cell",
  "serde",
  "thiserror 2.0.21",
  "unicode-width 0.2.3",
@@ -2464,6 +2467,7 @@ dependencies = [
 [[package]]
 name = "deno_doc"
 version = "0.210.0"
+source = "git+https://github.com/nathanwhit/deno_doc?branch=oxc-port#7fa6fd614f81f2121464d23f2ec4d004293b4f85"
 dependencies = [
  "anyhow",
  "cfg-if",
@@ -2624,6 +2628,7 @@ dependencies = [
 [[package]]
 name = "deno_graph"
 version = "0.111.1"
+source = "git+https://github.com/nathanwhit/deno_graph?branch=oxc-port#f432bbc65705e00fe1fb8a0e41b87840d9449d26"
 dependencies = [
  "async-trait",
  "boxed_error",
@@ -2830,8 +2835,8 @@ dependencies = [
 [[package]]
 name = "deno_lint"
 version = "0.84.1"
+source = "git+https://github.com/nathanwhit/deno_lint?branch=oxc-port#99b330945a24673cc84c71d2a9183ccd7ba4ed2e"
 dependencies = [
- "anyhow",
  "deno_ast",
  "deno_semver",
  "derive_more",
