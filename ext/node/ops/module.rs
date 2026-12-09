@@ -7,6 +7,7 @@ use deno_ast::ParseParams;
 use deno_ast::SourceMapOption;
 use deno_ast::TranspileModuleOptions;
 use deno_ast::TranspileOptions;
+use deno_ast::TypeStripOptions;
 use deno_core::op2;
 use deno_core::url::Url;
 use deno_error::JsErrorBox;
@@ -14,6 +15,11 @@ use deno_error::JsErrorBox;
 deno_error::js_error_wrapper!(
   deno_ast::ParseDiagnostic,
   JsParseDiagnostic,
+  "SyntaxError"
+);
+deno_error::js_error_wrapper!(
+  deno_ast::TypeStripError,
+  JsTypeStripError,
   "SyntaxError"
 );
 deno_error::js_error_wrapper!(
@@ -31,7 +37,12 @@ pub fn op_node_strip_typescript_types(
 ) -> Result<String, JsErrorBox> {
   let specifier = Url::parse("file:///stripTypeScriptTypes.ts").unwrap();
   if mode == "strip" {
-    return super::type_strip::type_strip(&specifier, &code);
+    return deno_ast::type_strip(
+      &specifier,
+      code,
+      TypeStripOptions { module: None },
+    )
+    .map_err(|e| JsErrorBox::from_err(JsTypeStripError(e)));
   }
 
   let allocator = deno_ast::oxc::allocator::Allocator::default();
