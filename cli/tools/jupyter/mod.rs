@@ -1,6 +1,7 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use deno_core::anyhow::Context;
 use deno_core::anyhow::anyhow;
@@ -10,6 +11,7 @@ use deno_core::located_script_name;
 use deno_core::serde_json;
 use deno_core::url::Url;
 use deno_core::v8;
+use deno_error::JsErrorBox;
 use deno_path_util::resolve_url_or_path;
 use deno_runtime::WorkerExecutionMode;
 use deno_runtime::deno_io::Stdio;
@@ -32,6 +34,7 @@ use crate::ops::jupyter::KernelIopubReceiver;
 use crate::ops::jupyter::KernelIsolateHandle;
 use crate::ops::jupyter::KernelReplSender;
 use crate::ops::jupyter::PendingInputRequest;
+use crate::ops::jupyter::ReplInterrupt;
 use crate::tools::repl;
 use crate::tools::test::TestEventWorkerSender;
 use crate::tools::test::create_single_test_event_channel;
@@ -102,6 +105,9 @@ pub async fn kernel(
   // REPL isolate handle: REPL thread → main thread
   let (isolate_handle_tx, isolate_handle_rx) =
     oneshot::channel::<v8::IsolateHandle>();
+  // Interrupt signal: ZMQ kernel → REPL thread
+  let interrupt = Arc::new(ReplInterrupt::default());
+  let repl_interrupt = Arc::clone(&interrupt);
 
   // --- Spawn the REPL on a background OS thread ---------------------
   let repl_worker_factory = Arc::clone(&worker_factory);
@@ -174,6 +180,7 @@ pub async fn kernel(
       let mut session = JupyterReplSession {
         repl_session,
         rx: repl_req_rx,
+        interrupt: repl_interrupt,
       };
       session.start().await;
 
@@ -241,6 +248,7 @@ pub async fn kernel(
     });
     op_state.put(KernelIsolateHandle {
       handle: isolate_handle,
+      interrupt,
     });
     op_state.put(KernelConnectionInfo { json: conn_file });
   }
@@ -270,6 +278,7 @@ pub async fn kernel(
 struct JupyterReplSession {
   repl_session: repl::ReplSession,
   rx: mpsc::UnboundedReceiver<JupyterReplRequest>,
+  interrupt: Arc<ReplInterrupt>,
 }
 
 impl JupyterReplSession {
@@ -299,19 +308,48 @@ impl JupyterReplSession {
   ) -> Result<(), AnyError> {
     match req {
       JupyterReplRequest::Evaluate { line, resp_tx } => {
-        // Clear any pending terminate flag from a previous interrupt.
+        // Clear any pending interrupt from a previous cell.
         self
           .repl_session
           .worker
           .js_runtime
           .v8_isolate()
           .cancel_terminate_execution();
-        let result = self
-          .repl_session
-          .evaluate_line_with_object_wrapping(&line)
-          .await;
-        let json = result.ok().and_then(|r| serde_json::to_value(r.value).ok());
-        let _ = resp_tx.send(Ok(json));
+        self.interrupt.requested.store(false, Ordering::SeqCst);
+        let interrupted = self.interrupt.notify.notified();
+        // An interrupt terminates a cell that runs JavaScript. A cell that
+        // awaits a pending promise runs no JavaScript, so the interrupt must
+        // also stop the wait. Otherwise the cell never ends and the kernel
+        // handles no more requests. See denoland/deno#37285.
+        let result = tokio::select! {
+          biased;
+          result = self
+            .repl_session
+            .evaluate_line_with_object_wrapping(&line) => Some(result),
+          _ = interrupted => None,
+        };
+        let response = if self.interrupt.requested.swap(false, Ordering::SeqCst)
+        {
+          // JavaScript cannot cancel a suspended async function. If a later
+          // cell settles the promise, the old cell continues as background
+          // work, as a timer callback does. Its result goes to the dropped
+          // receiver of its inspector message, so the kernel sends no reply
+          // or result for the old cell.
+          self
+            .repl_session
+            .worker
+            .js_runtime
+            .v8_isolate()
+            .cancel_terminate_execution();
+          Err(JsErrorBox::new("Interrupted", "Execution interrupted"))
+        } else {
+          Ok(
+            result
+              .and_then(|r| r.ok())
+              .and_then(|r| serde_json::to_value(r.value).ok()),
+          )
+        };
+        let _ = resp_tx.send(response);
       }
       JupyterReplRequest::GetProperties { object_id, resp_tx } => {
         let result = self

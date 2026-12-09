@@ -2,6 +2,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use deno_core::OpState;
 use deno_core::error::AnyError;
@@ -68,6 +71,21 @@ pub struct KernelIopubReceiver {
 
 pub struct KernelIsolateHandle {
   pub handle: deno_core::v8::IsolateHandle,
+  pub interrupt: Arc<ReplInterrupt>,
+}
+
+/// Tells the REPL thread that the frontend sent an `interrupt_request`.
+///
+/// `terminate_execution()` stops only JavaScript that runs at that moment.
+/// A cell that awaits a pending promise runs no JavaScript, so the REPL
+/// thread must also stop its wait for the result of that cell.
+#[derive(Default)]
+pub struct ReplInterrupt {
+  /// Set by the kernel thread. The REPL thread clears it at the start of
+  /// each evaluation.
+  pub requested: AtomicBool,
+  /// Wakes the REPL thread while it waits for the result of a cell.
+  pub notify: tokio::sync::Notify,
 }
 
 pub struct KernelConnectionInfo {
@@ -290,10 +308,14 @@ pub async fn op_jupyter_repl_call_function_on(
 
 #[op2(fast)]
 pub fn op_jupyter_repl_interrupt(state: &mut OpState) {
-  state
-    .borrow::<KernelIsolateHandle>()
-    .handle
-    .terminate_execution();
+  let isolate = state.borrow::<KernelIsolateHandle>();
+  // Set the flag before the termination, so that the REPL thread sees it
+  // when the terminated evaluation returns.
+  isolate.interrupt.requested.store(true, Ordering::SeqCst);
+  isolate.handle.terminate_execution();
+  // `notify_waiters()` stores no permit. An interrupt that comes when no
+  // cell runs thus does not stop the next cell.
+  isolate.interrupt.notify.notify_waiters();
 }
 
 #[op2(fast)]
