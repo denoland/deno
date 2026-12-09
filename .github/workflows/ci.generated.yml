@@ -2932,6 +2932,7 @@ jobs:
           exclude-visual-studio-credential: true
           exclude-visual-studio-code-credential: true
           exclude-azure-cli-credential: false
+          cache-dependencies: false
       - name: Verify signature (windows)
         if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
         shell: pwsh
@@ -3811,6 +3812,7 @@ jobs:
           exclude-visual-studio-credential: true
           exclude-visual-studio-code-credential: true
           exclude-azure-cli-credential: false
+          cache-dependencies: false
       - name: Verify signature (windows)
         if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
         shell: pwsh

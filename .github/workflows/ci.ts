@@ -881,6 +881,12 @@ const buildJobs = buildItems.map((rawBuildItem) => {
               "exclude-visual-studio-credential": true,
               "exclude-visual-studio-code-credential": true,
               "exclude-azure-cli-credential": false,
+              // The action's cache keys only include the dependency versions, so
+              // windows-x86_64 (workspace on C:) and windows-aarch64 (workspace
+              // on D:) share entries. An entry saved on C: stores relative paths
+              // that restore onto D: on arm64, where PowerShell can't find the
+              // module ("Invoke-TrustedSigning is not recognized").
+              "cache-dependencies": false,
             },
           },
           {
