@@ -237,6 +237,10 @@ const testNpmGlobalIgnoreScripts = step.dependsOn(testNpmGlobalInstall)({
   ],
 });
 
+// The pnpm steps install `deno@npm:deno@<version>` rather than
+// `deno@<version>`: pnpm 12 treats a bare `deno` dependency as a runtime
+// (`engines.runtime`) and downloads the native binary itself, so the npm
+// package under test would never be installed.
 const testPnpmLocalNoScripts = step.dependsOn(testNpmGlobalIgnoreScripts)({
   name: "Test pnpm local install deno (without postinstall)",
   run: [
@@ -245,7 +249,7 @@ const testPnpmLocalNoScripts = step.dependsOn(testNpmGlobalIgnoreScripts)({
     'cd "$TEST_DIR"',
     "npm init -y",
     'EXPECTED_VERSION="deno ${{ steps.publish-verdaccio.outputs.version }}"',
-    "pnpm install --ignore-scripts deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
+    "pnpm install --ignore-scripts deno@npm:deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
     'ACTUAL="$(node node_modules/deno/bin.cjs -v)"',
     'echo "$ACTUAL"',
     '[ "$ACTUAL" = "$EXPECTED_VERSION" ] || { echo "Version mismatch: expected \'$EXPECTED_VERSION\', got \'$ACTUAL\'"; exit 1; }',
@@ -256,7 +260,7 @@ const testPnpmGlobalNoScripts = step.dependsOn(testPnpmLocalNoScripts)({
   name: "Test pnpm global install deno (without postinstall)",
   run: [
     'EXPECTED_VERSION="deno ${{ steps.publish-verdaccio.outputs.version }}"',
-    "pnpm install -g --ignore-scripts deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
+    "pnpm install -g --ignore-scripts deno@npm:deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
     'ACTUAL="$(deno -v)"',
     'echo "$ACTUAL"',
     '[ "$ACTUAL" = "$EXPECTED_VERSION" ] || { echo "Version mismatch: expected \'$EXPECTED_VERSION\', got \'$ACTUAL\'"; exit 1; }',
@@ -273,7 +277,7 @@ const testPnpmLocalWithScripts = step.dependsOn(testPnpmGlobalNoScripts)({
     "npm init -y",
     "printf 'allowBuilds:\\n  deno: true\\n' > pnpm-workspace.yaml",
     'EXPECTED_VERSION="deno ${{ steps.publish-verdaccio.outputs.version }}"',
-    "pnpm install deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
+    "pnpm install deno@npm:deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
     "# `pnpm exec` may print lockfile verification messages to stdout before",
     "# the command output, so only compare against the last line",
     'ACTUAL="$(pnpm exec deno -v | tail -n 1)"',
@@ -289,7 +293,7 @@ const testPnpmGlobalWithScripts = step.dependsOn(testPnpmLocalWithScripts)({
     'mkdir -p "$GLOBAL_DIR"',
     "printf 'allowBuilds:\\n  deno: true\\n' > \"$GLOBAL_DIR/pnpm-workspace.yaml\"",
     'EXPECTED_VERSION="deno ${{ steps.publish-verdaccio.outputs.version }}"',
-    "pnpm install -g deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
+    "pnpm install -g deno@npm:deno@${{ steps.publish-verdaccio.outputs.version }} --registry http://localhost:4873/",
     'ACTUAL="$(deno -v)"',
     'echo "$ACTUAL"',
     '[ "$ACTUAL" = "$EXPECTED_VERSION" ] || { echo "Version mismatch: expected \'$EXPECTED_VERSION\', got \'$ACTUAL\'"; exit 1; }',
