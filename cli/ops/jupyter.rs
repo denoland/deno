@@ -33,7 +33,7 @@ pub struct IopubMessage {
 pub enum JupyterReplRequest {
   Evaluate {
     line: String,
-    resp_tx: oneshot::Sender<Option<serde_json::Value>>,
+    resp_tx: oneshot::Sender<Result<Option<serde_json::Value>, JsErrorBox>>,
   },
   GetProperties {
     object_id: String,
@@ -198,7 +198,7 @@ pub async fn op_jupyter_repl_evaluate(
   }
   resp_rx
     .await
-    .map_err(|_| JsErrorBox::generic("repl response channel closed"))
+    .map_err(|_| JsErrorBox::generic("repl response channel closed"))?
 }
 
 #[op2]
