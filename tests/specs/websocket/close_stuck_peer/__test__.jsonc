@@ -1,0 +1,19 @@
+{
+  "envs": {
+    "DENO_WEBSOCKET_CLOSE_TIMEOUT_MS": "500"
+  },
+  "tests": {
+    "client_close": {
+      "args": "run -A client_close.ts",
+      "output": "close 1006 false 3\n"
+    },
+    "server_close": {
+      "args": "run -A server_close.ts",
+      "output": "close 1006 false 3\nserver finished\n"
+    },
+    "server_shutdown": {
+      "args": "run -A server_shutdown.ts",
+      "output": "close\nserver finished\n"
+    }
+  }
+}
