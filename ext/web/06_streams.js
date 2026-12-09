@@ -565,8 +565,8 @@ const _defaultWriteAlgorithm = noopAsync;
 const _defaultCloseAlgorithm = noopAsync;
 const _defaultAbortAlgorithm = noopAsync;
 // Pull algorithms may return undefined instead of a promise to signal
-// synchronous completion; callPullIfNeeded then runs its "upon
-// fulfillment" steps synchronously with no promise or microtask hop.
+// synchronous completion; callPullIfNeeded then attaches its "upon
+// fulfillment" steps to a shared resolved promise instead of a new one.
 const _defaultPullAlgorithm = noop;
 const _defaultFlushAlgorithm = noopAsync;
 const _defaultCancelAlgorithm = noopAsync;
@@ -1665,17 +1665,6 @@ function readableByteStreamControllerCallPullIfNeeded(controller) {
   controller[_pulling] = true;
   /** @type {Promise<void>} */
   const pullPromise = controller[_pullAlgorithm](controller);
-  if (pullPromise === undefined) {
-    // See readableStreamDefaultControllerCallPullIfNeeded: synchronous
-    // internal pull algorithms return undefined and run the "upon
-    // fulfillment" steps synchronously.
-    controller[_pulling] = false;
-    if (controller[_pullAgain]) {
-      controller[_pullAgain] = false;
-      readableByteStreamControllerCallPullIfNeeded(controller);
-    }
-    return;
-  }
   // See readableStreamDefaultControllerCallPullIfNeeded: reaction handlers
   // are created once per controller instead of per pull.
   if (controller[_onPullFulfilled] === undefined) {
@@ -1697,6 +1686,12 @@ function readableByteStreamControllerCallPullIfNeeded(controller) {
         rethrowAssertionErrorRejection(err);
       }
     };
+  }
+  if (pullPromise === undefined) {
+    // See readableStreamDefaultControllerCallPullIfNeeded: a synchronous
+    // pull still runs its "upon fulfillment" steps in a microtask.
+    PromisePrototypeThen(resolvedPromise(), controller[_onPullFulfilled]);
+    return;
   }
   PromisePrototypeThen(
     pullPromise,

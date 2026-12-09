@@ -324,6 +324,39 @@ Deno.test(async function readableStreamTeeDoesNotReadChunkDiscardedByError() {
   ]);
 });
 
+// The same as the test above, for a tee of a byte stream.
+Deno.test(
+  async function readableByteStreamTeeDoesNotReadChunkDiscardedByError() {
+    function makeSource() {
+      let pulled = false;
+      return new ReadableStream({
+        type: "bytes",
+        start(c) {
+          c.enqueue(new Uint8Array([1]));
+        },
+        pull(c) {
+          if (pulled) return;
+          pulled = true;
+          c.enqueue(new Uint8Array([2]));
+          c.enqueue(new Uint8Array([3]));
+          throw "T";
+        },
+      }, { highWaterMark: 0 });
+    }
+
+    assertEquals(await readThreeSettled(makeSource()), [
+      "ok:1",
+      "ok:2",
+      "ok:3",
+    ]);
+    assertEquals(await readThreeSettled(makeSource().tee()[1]), [
+      "ok:1",
+      "ok:2",
+      "err:T",
+    ]);
+  },
+);
+
 Deno.test(async function readableStreamPartial() {
   const rid = resourceForReadableStream(helloWorldStream());
   const buffer = new Uint8Array(5);
