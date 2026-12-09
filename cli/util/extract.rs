@@ -7,16 +7,11 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use deno_ast::MediaType;
-use deno_ast::SourceRangedForSpanned as _;
-use deno_ast::swc::ast;
-use deno_ast::swc::atoms::Atom;
-use deno_ast::swc::common::DUMMY_SP;
-use deno_ast::swc::common::comments::CommentKind;
-use deno_ast::swc::ecma_visit::Visit;
-use deno_ast::swc::ecma_visit::VisitMut;
-use deno_ast::swc::ecma_visit::VisitWith as _;
-use deno_ast::swc::ecma_visit::visit_mut_pass;
-use deno_ast::swc::utils as swc_utils;
+use deno_ast::oxc::allocator::Allocator;
+use deno_ast::oxc::ast::ast;
+use deno_ast::oxc::ast_visit::Visit;
+use deno_ast::oxc::ast_visit::walk;
+use deno_ast::oxc::span::GetSpan;
 use deno_cache_dir::file_fetcher::File;
 use deno_core::ModuleSpecifier;
 use deno_core::error::AnyError;
@@ -64,17 +59,21 @@ fn extract_inner(
 ) -> Result<Vec<File>, AnyError> {
   let file = TextDecodedFile::decode(file)?;
 
-  let exports = match deno_ast::parse_program(deno_ast::ParseParams {
-    specifier: file.specifier.clone(),
-    text: file.source.clone(),
-    media_type: file.media_type,
-    capture_tokens: false,
-    scope_analysis: false,
-    maybe_syntax: None,
-  }) {
+  let allocator = Allocator::default();
+  let exports = match deno_ast::parse_program(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: file.specifier.clone(),
+      text: file.source.clone(),
+      media_type: file.media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  ) {
     Ok(parsed) => {
       let mut c = ExportCollector::default();
-      c.visit_program(parsed.program().as_ref());
+      c.visit_program(parsed.program());
       c
     }
     Err(_) => ExportCollector::default(),
@@ -267,15 +266,20 @@ fn extract_files_from_source_comments(
   source: Arc<str>,
   media_type: MediaType,
 ) -> Result<Vec<TestOrSnippet>, AnyError> {
-  let parsed_source = deno_ast::parse_module(deno_ast::ParseParams {
-    specifier: specifier.clone(),
-    text: source,
-    media_type,
-    capture_tokens: false,
-    maybe_syntax: None,
-    scope_analysis: false,
-  })?;
-  let comments = parsed_source.comments().get_vec();
+  let allocator = Allocator::default();
+  let parsed_source = deno_ast::parse_module(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: specifier.clone(),
+      text: source,
+      media_type,
+      capture_tokens: false,
+      maybe_source_type: None,
+      scope_analysis: false,
+    },
+  )?;
+  let comments = parsed_source.comments();
+  let text = parsed_source.text();
   let blocks_regex = lazy_regex::regex!(
     r"```(?P<attributes>[^\r\n]*)\r?\n(?P<body>[\S\s]*?)```"
   );
@@ -285,7 +289,7 @@ fn extract_files_from_source_comments(
   let files = comments
     .iter()
     .filter(|comment| {
-      if comment.kind != CommentKind::Block || !comment.text.starts_with('*') {
+      if !comment.is_block() || !comment_text(text, comment).starts_with('*') {
         return false;
       }
 
@@ -294,9 +298,11 @@ fn extract_files_from_source_comments(
     .flat_map(|comment| {
       extract_files_from_regex_blocks(
         specifier,
-        &comment.text,
+        comment_text(text, comment),
         media_type,
-        parsed_source.text_info_lazy().line_index(comment.start()),
+        parsed_source
+          .text_info_lazy()
+          .line_index(comment.span.start as usize),
         blocks_regex,
         lines_regex,
       )
@@ -305,6 +311,11 @@ fn extract_files_from_source_comments(
     .collect();
 
   Ok(files)
+}
+
+fn comment_text<'a>(text: &'a str, comment: &ast::Comment) -> &'a str {
+  let span = comment.content_span();
+  &text[span.start as usize..span.end as usize]
 }
 
 fn extract_files_from_regex_blocks(
@@ -598,15 +609,15 @@ fn has_scoped_deny(permissions: &PermissionFlags) -> bool {
 
 #[derive(Default)]
 struct ExportCollector {
-  named_exports: BTreeSet<Atom>,
+  named_exports: BTreeSet<String>,
   /// Subset of `named_exports` whose declaration was a TypeScript-only
   /// construct (`type` alias, `interface`, or an explicit `export type {}`
   /// re-export). When generating injected imports for doc tests we emit
   /// these with the per-specifier `type` modifier so projects with
   /// `verbatimModuleSyntax: true` don't fail type-checking
   /// (denoland/deno#31385).
-  named_type_only_exports: BTreeSet<Atom>,
-  default_export: Option<Atom>,
+  named_type_only_exports: BTreeSet<String>,
+  default_export: Option<String>,
 }
 
 impl ExportCollector {
@@ -614,14 +625,14 @@ impl ExportCollector {
   /// type-only export of the same identifier (e.g. a `const` and an
   /// `interface` sharing a name via declaration merging), so this clears any
   /// prior type-only marking to keep the injected import a value import.
-  fn add_value_export(&mut self, name: Atom) {
+  fn add_value_export(&mut self, name: String) {
     self.named_type_only_exports.remove(&name);
     self.named_exports.insert(name);
   }
 
   /// Record `name` as a type-only export, unless it is already known to be a
   /// value export (in which case the value import must be preserved).
-  fn add_type_only_export(&mut self, name: Atom) {
+  fn add_type_only_export(&mut self, name: String) {
     let already_value = self.named_exports.contains(&name)
       && !self.named_type_only_exports.contains(&name);
     if !already_value {
@@ -630,11 +641,13 @@ impl ExportCollector {
     self.named_exports.insert(name);
   }
 
-  fn to_import_specifiers(
+  /// Returns the text of the import specifiers (ex. `Default, { a, type B }`)
+  /// or `None` when there is nothing to import.
+  fn to_import_specifiers_text(
     &self,
-    symbols_to_exclude: &rustc_hash::FxHashSet<Atom>,
-  ) -> Vec<ast::ImportSpecifier> {
-    let mut import_specifiers = vec![];
+    symbols_to_exclude: &rustc_hash::FxHashSet<String>,
+  ) -> Option<String> {
+    let mut default_specifier = None;
 
     if let Some(default_export) = &self.default_export {
       // If the default export conflicts with a named export, a named one
@@ -642,20 +655,11 @@ impl ExportCollector {
       if !symbols_to_exclude.contains(default_export)
         && !self.named_exports.contains(default_export)
       {
-        import_specifiers.push(ast::ImportSpecifier::Default(
-          ast::ImportDefaultSpecifier {
-            span: DUMMY_SP,
-            local: ast::Ident {
-              span: DUMMY_SP,
-              ctxt: Default::default(),
-              sym: default_export.clone(),
-              optional: false,
-            },
-          },
-        ));
+        default_specifier = Some(default_export.clone());
       }
     }
 
+    let mut named_specifiers = vec![];
     for named_export in &self.named_exports {
       if symbols_to_exclude.contains(named_export) {
         continue;
@@ -664,142 +668,68 @@ impl ExportCollector {
         continue;
       }
 
-      import_specifiers.push(ast::ImportSpecifier::Named(
-        ast::ImportNamedSpecifier {
-          span: DUMMY_SP,
-          local: ast::Ident {
-            span: DUMMY_SP,
-            ctxt: Default::default(),
-            sym: named_export.clone(),
-            optional: false,
-          },
-          imported: None,
-          is_type_only: self.named_type_only_exports.contains(named_export),
-        },
-      ));
+      if self.named_type_only_exports.contains(named_export) {
+        named_specifiers.push(format!("type {}", named_export));
+      } else {
+        named_specifiers.push(named_export.clone());
+      }
     }
 
-    import_specifiers
+    let named_text = if named_specifiers.is_empty() {
+      None
+    } else {
+      Some(format!("{{ {} }}", named_specifiers.join(", ")))
+    };
+    match (default_specifier, named_text) {
+      (None, None) => None,
+      (Some(default), None) => Some(default),
+      (None, Some(named)) => Some(named),
+      (Some(default), Some(named)) => Some(format!("{}, {}", default, named)),
+    }
   }
 }
 
-fn is_importable_binding_identifier(name: &Atom) -> bool {
-  swc_utils::is_valid_ident(name.as_ref())
+fn is_importable_binding_identifier(name: &str) -> bool {
+  use deno_ast::oxc::syntax::identifier::is_identifier_name;
+  use deno_ast::oxc::syntax::keyword::is_reserved_keyword;
+  is_identifier_name(name) && !is_reserved_keyword(name)
 }
 
-impl Visit for ExportCollector {
-  fn visit_ts_module_decl(&mut self, ts_module_decl: &ast::TsModuleDecl) {
-    if ts_module_decl.declare {
-      return;
+fn module_export_name_text(name: &ast::ModuleExportName) -> String {
+  match name {
+    ast::ModuleExportName::IdentifierName(ident) => ident.name.to_string(),
+    ast::ModuleExportName::IdentifierReference(ident) => {
+      ident.name.to_string()
     }
-
-    ts_module_decl.visit_children_with(self);
-  }
-
-  fn visit_export_decl(&mut self, export_decl: &ast::ExportDecl) {
-    match &export_decl.decl {
-      ast::Decl::Class(class) => {
-        self.add_value_export(class.ident.sym.clone());
-      }
-      ast::Decl::Fn(func) => {
-        self.add_value_export(func.ident.sym.clone());
-      }
-      ast::Decl::Var(var) => {
-        for var_decl in &var.decls {
-          for atom in extract_sym_from_pat(&var_decl.name) {
-            self.add_value_export(atom);
-          }
-        }
-      }
-      ast::Decl::TsEnum(ts_enum) => {
-        self.add_value_export(ts_enum.id.sym.clone());
-      }
-      ast::Decl::TsModule(ts_module) => {
-        if ts_module.declare {
-          return;
-        }
-
-        match &ts_module.id {
-          ast::TsModuleName::Ident(ident) => {
-            self.add_value_export(ident.sym.clone());
-          }
-          ast::TsModuleName::Str(s) => {
-            self.add_value_export(s.value.to_atom_lossy().into_owned());
-          }
-        }
-      }
-      ast::Decl::TsTypeAlias(ts_type_alias) => {
-        self.add_type_only_export(ts_type_alias.id.sym.clone());
-      }
-      ast::Decl::TsInterface(ts_interface) => {
-        self.add_type_only_export(ts_interface.id.sym.clone());
-      }
-      ast::Decl::Using(_) => {}
+    ast::ModuleExportName::StringLiteral(s) => {
+      use deno_ast::JSStrExt;
+      s.value.to_string_lossy()
     }
   }
+}
 
-  fn visit_export_default_decl(
+impl<'a> ExportCollector {
+  fn visit_export_specifiers(
     &mut self,
-    export_default_decl: &ast::ExportDefaultDecl,
+    specifiers: &[ast::ExportSpecifier<'a>],
+    is_reexport: bool,
+    is_type_only_decl: bool,
   ) {
-    match &export_default_decl.decl {
-      ast::DefaultDecl::Class(class) => {
-        if let Some(ident) = &class.ident {
-          self.default_export = Some(ident.sym.clone());
-        }
-      }
-      ast::DefaultDecl::Fn(func) => {
-        if let Some(ident) = &func.ident {
-          self.default_export = Some(ident.sym.clone());
-        }
-      }
-      ast::DefaultDecl::TsInterfaceDecl(iface_decl) => {
-        self.default_export = Some(iface_decl.id.sym.clone());
-      }
-    }
-  }
-
-  fn visit_export_default_expr(
-    &mut self,
-    export_default_expr: &ast::ExportDefaultExpr,
-  ) {
-    if let ast::Expr::Ident(ident) = &*export_default_expr.expr {
-      self.default_export = Some(ident.sym.clone());
-    }
-  }
-
-  fn visit_named_export(&mut self, named_export: &ast::NamedExport) {
-    fn get_atom(export_name: &ast::ModuleExportName) -> Atom {
-      match export_name {
-        ast::ModuleExportName::Ident(ident) => ident.sym.clone(),
-        ast::ModuleExportName::Str(s) => s.value.to_atom_lossy().into_owned(),
-      }
-    }
-
     // For re-exports of the form `export { foo } from "./other.ts"` the names
     // listed in the specifiers are still part of *this* module's export
     // surface, so doc-test snippets should be able to use them without an
     // explicit import (denoland/deno#30550). Namespace re-exports are
-    // `ExportSpecifier::Namespace` and skipped below.
-    let is_reexport = named_export.src.is_some();
-
-    for specifier in &named_export.specifiers {
-      let ast::ExportSpecifier::Named(named) = specifier else {
-        continue;
-      };
-      let name = match &named.exported {
-        Some(exported) => get_atom(exported),
-        None => get_atom(&named.orig),
-      };
+    // `ExportAllDeclaration`s and are skipped.
+    for named in specifiers {
+      let name = module_export_name_text(&named.exported);
       // `export { default } from "./other.ts"` re-exports the default through
       // this module — there's no new *named* export surface to inject.
-      if is_reexport && name.as_ref() == "default" {
+      if is_reexport && name == "default" {
         continue;
       }
-      // `export type { Foo }` (`named_export.type_only`) and
-      // `export { type Foo }` (`named.is_type_only`) both make the binding
+      // `export type { Foo }` and `export { type Foo }` both make the binding
       // type-only.
-      let is_type_only = named_export.type_only || named.is_type_only;
+      let is_type_only = is_type_only_decl || named.export_kind.is_type();
       if is_type_only {
         self.add_type_only_export(name);
       } else {
@@ -809,39 +739,163 @@ impl Visit for ExportCollector {
   }
 }
 
-fn extract_sym_from_pat(pat: &ast::Pat) -> Vec<Atom> {
-  fn rec(pat: &ast::Pat, atoms: &mut Vec<Atom>) {
-    match pat {
-      ast::Pat::Ident(binding_ident) => {
-        atoms.push(binding_ident.sym.clone());
-      }
-      ast::Pat::Array(array_pat) => {
-        for elem in array_pat.elems.iter().flatten() {
-          rec(elem, atoms);
+impl<'a> Visit<'a> for ExportCollector {
+  fn visit_ts_namespace_declaration(
+    &mut self,
+    decl: &ast::TSNamespaceDeclaration<'a>,
+  ) {
+    if decl.declare {
+      return;
+    }
+
+    walk::walk_ts_namespace_declaration(self, decl);
+  }
+
+  fn visit_ts_external_module_declaration(
+    &mut self,
+    decl: &ast::TSExternalModuleDeclaration<'a>,
+  ) {
+    if decl.declare {
+      return;
+    }
+
+    walk::walk_ts_external_module_declaration(self, decl);
+  }
+
+  fn visit_ts_global_declaration(
+    &mut self,
+    decl: &ast::TSGlobalDeclaration<'a>,
+  ) {
+    if decl.declare {
+      return;
+    }
+
+    walk::walk_ts_global_declaration(self, decl);
+  }
+
+  fn visit_export_declaration(&mut self, export_decl: &ast::ExportDeclaration<'a>) {
+    match &export_decl.declaration {
+      ast::Declaration::ClassDeclaration(class) => {
+        if let Some(id) = &class.id {
+          self.add_value_export(id.name.to_string());
         }
       }
-      ast::Pat::Rest(rest_pat) => {
-        rec(&rest_pat.arg, atoms);
+      ast::Declaration::FunctionDeclaration(func) => {
+        if let Some(id) = &func.id {
+          self.add_value_export(id.name.to_string());
+        }
       }
-      ast::Pat::Object(object_pat) => {
-        for prop in &object_pat.props {
-          match prop {
-            ast::ObjectPatProp::Assign(assign_pat_prop) => {
-              atoms.push(assign_pat_prop.key.sym.clone());
-            }
-            ast::ObjectPatProp::KeyValue(key_value_pat_prop) => {
-              rec(&key_value_pat_prop.value, atoms);
-            }
-            ast::ObjectPatProp::Rest(rest_pat) => {
-              rec(&rest_pat.arg, atoms);
-            }
+      ast::Declaration::VariableDeclaration(var) => {
+        if var.kind.is_using() {
+          return;
+        }
+        for var_decl in &var.declarations {
+          for atom in extract_sym_from_pat(&var_decl.id) {
+            self.add_value_export(atom);
           }
         }
       }
-      ast::Pat::Assign(assign_pat) => {
+      ast::Declaration::TSEnumDeclaration(ts_enum) => {
+        self.add_value_export(ts_enum.id.name.to_string());
+      }
+      ast::Declaration::TSNamespaceDeclaration(ts_module) => {
+        if ts_module.declare {
+          return;
+        }
+        self.add_value_export(ts_module.id.name.to_string());
+      }
+      ast::Declaration::TSExternalModuleDeclaration(ts_module) => {
+        if ts_module.declare {
+          return;
+        }
+        use deno_ast::JSStrExt;
+        self.add_value_export(ts_module.id.value.to_string_lossy());
+      }
+      ast::Declaration::TSTypeAliasDeclaration(ts_type_alias) => {
+        self.add_type_only_export(ts_type_alias.id.name.to_string());
+      }
+      ast::Declaration::TSInterfaceDeclaration(ts_interface) => {
+        self.add_type_only_export(ts_interface.id.name.to_string());
+      }
+      ast::Declaration::TSGlobalDeclaration(_)
+      | ast::Declaration::TSImportEqualsDeclaration(_) => {}
+    }
+    // note: like the swc implementation, this doesn't visit the children
+  }
+
+  fn visit_export_default_declaration(
+    &mut self,
+    export_default_decl: &ast::ExportDefaultDeclaration<'a>,
+  ) {
+    match &export_default_decl.declaration {
+      ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+        if let Some(ident) = &class.id {
+          self.default_export = Some(ident.name.to_string());
+        }
+      }
+      ast::ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
+        if let Some(ident) = &func.id {
+          self.default_export = Some(ident.name.to_string());
+        }
+      }
+      ast::ExportDefaultDeclarationKind::TSInterfaceDeclaration(iface_decl) => {
+        self.default_export = Some(iface_decl.id.name.to_string());
+      }
+      ast::ExportDefaultDeclarationKind::Identifier(ident) => {
+        self.default_export = Some(ident.name.to_string());
+      }
+      _ => {}
+    }
+  }
+
+  fn visit_export_named_declaration(
+    &mut self,
+    named_export: &ast::ExportNamedDeclaration<'a>,
+  ) {
+    self.visit_export_specifiers(
+      &named_export.specifiers,
+      false,
+      named_export.export_kind.is_type(),
+    );
+  }
+
+  fn visit_export_from_declaration(
+    &mut self,
+    named_export: &ast::ExportFromDeclaration<'a>,
+  ) {
+    self.visit_export_specifiers(
+      &named_export.specifiers,
+      true,
+      named_export.export_kind.is_type(),
+    );
+  }
+}
+
+fn extract_sym_from_pat(pat: &ast::BindingPattern) -> Vec<String> {
+  fn rec(pat: &ast::BindingPattern, atoms: &mut Vec<String>) {
+    match pat {
+      ast::BindingPattern::BindingIdentifier(binding_ident) => {
+        atoms.push(binding_ident.name.to_string());
+      }
+      ast::BindingPattern::ArrayPattern(array_pat) => {
+        for elem in array_pat.elements.iter().flatten() {
+          rec(elem, atoms);
+        }
+        if let Some(rest) = &array_pat.rest {
+          rec(&rest.argument, atoms);
+        }
+      }
+      ast::BindingPattern::ObjectPattern(object_pat) => {
+        for prop in &object_pat.properties {
+          rec(&prop.value, atoms);
+        }
+        if let Some(rest) = &object_pat.rest {
+          rec(&rest.argument, atoms);
+        }
+      }
+      ast::BindingPattern::AssignmentPattern(assign_pat) => {
         rec(&assign_pat.left, atoms);
       }
-      ast::Pat::Invalid(_) | ast::Pat::Expr(_) => {}
     }
   }
 
@@ -895,62 +949,17 @@ fn extract_sym_from_pat(pat: &ast::Pat) -> Vec<Atom> {
 ///
 /// To avoid this issue, when a given file imports `doSomething`, this takes
 /// precedence over the automatic import injection for the base file's
-/// `doSomething`. So the generated pseudo test file would look like:
-///
-/// ```ts
-/// import { assertEquals } from "@std/assert/equals";
-/// import { doSomething } from "./some_external_module.ts";
-///
-/// Deno.test("./base.ts#1-3.ts", async () => {
-///   assertEquals(doSomething(1), 2);
-/// });
-/// ```
+/// `doSomething`.
 ///
 /// # Edge case 2 - exports can't be put inside `Deno.test` blocks
 ///
 /// All exports like `export const foo = 42` must be at the top level of the
-/// module, making it impossible to wrap exports in `Deno.test` blocks. For
-/// example, when the following code snippet is provided:
+/// module, making it impossible to wrap exports in `Deno.test` blocks, so the
+/// `export` keyword is removed so that the item can stay in the `Deno.test`
+/// block's scope.
 ///
-/// ```ts
-/// const logger = createLogger("my-awesome-module");
-///
-/// export function sum(a: number, b: number): number {
-///   logger.debug("sum called");
-///   return a + b;
-/// }
-/// ```
-///
-/// If we applied the naive transformation to this, the generated pseudo test
-/// file would look like:
-///
-/// ```ts
-/// Deno.test("./base.ts#1-7.ts", async () => {
-///   const logger = createLogger("my-awesome-module");
-///
-///   export function sum(a: number, b: number): number {
-///     logger.debug("sum called");
-///     return a + b;
-///   }
-/// });
-/// ```
-///
-/// But obviously this violates the rule because `export function sum` is not
-/// at the top level of the module.
-///
-/// To address this issue, the `export` keyword is removed so that the item can
-/// stay in the `Deno.test` block's scope:
-///
-/// ```ts
-/// Deno.test("./base.ts#1-7.ts", async () => {
-///   const logger = createLogger("my-awesome-module");
-///
-///   function sum(a: number, b: number): number {
-///     logger.debug("sum called");
-///     return a + b;
-///   }
-/// });
-/// ```
+/// The pseudo file is built by composing the source text of the snippet's
+/// statements, which is then re-parsed and re-printed with oxc's codegen.
 fn generate_pseudo_file(
   file: File,
   base_file_specifier: &ModuleSpecifier,
@@ -960,37 +969,43 @@ fn generate_pseudo_file(
 ) -> Result<File, AnyError> {
   let file = TextDecodedFile::decode(file)?;
 
-  let parsed = deno_ast::parse_program(deno_ast::ParseParams {
-    specifier: file.specifier.clone(),
-    text: file.source,
-    media_type: file.media_type,
-    capture_tokens: false,
-    scope_analysis: true,
-    maybe_syntax: None,
-  })?;
+  let allocator = Allocator::default();
+  let parsed = deno_ast::parse_program(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: file.specifier.clone(),
+      text: file.source.clone(),
+      media_type: file.media_type,
+      capture_tokens: false,
+      scope_analysis: true,
+      maybe_source_type: None,
+    },
+  )?;
 
-  let top_level_atoms = swc_utils::collect_decls_with_ctxt::<Atom, _>(
-    &parsed.program_ref(),
-    parsed.top_level_context(),
+  let top_level_atoms: rustc_hash::FxHashSet<String> = parsed
+    .scoping()
+    .map(|scoping| {
+      scoping
+        .get_bindings(scoping.root_scope_id())
+        .keys()
+        .map(|name| name.to_string())
+        .collect()
+    })
+    .unwrap_or_default();
+
+  let composed = compose_pseudo_file_text(
+    &parsed,
+    &PseudoFileOptions {
+      specifier: &file.specifier,
+      base_file_specifier,
+      exports_from_base: exports,
+      atoms_to_be_excluded_from_import: &top_level_atoms,
+      wrap_kind,
+      shebang,
+    },
   );
 
-  let transformed =
-    parsed
-      .program_ref()
-      .to_owned()
-      .apply(&mut visit_mut_pass(Transform {
-        specifier: &file.specifier,
-        base_file_specifier,
-        exports_from_base: exports,
-        atoms_to_be_excluded_from_import: top_level_atoms,
-        wrap_kind,
-        shebang,
-      }));
-
-  let source = deno_ast::swc::codegen::to_code_with_comments(
-    Some(&parsed.comments().as_single_threaded()),
-    &transformed,
-  );
+  let source = print_pseudo_file(&file.specifier, file.media_type, composed)?;
 
   log::debug!("{}:\n{}", file.specifier, source);
 
@@ -1007,168 +1022,151 @@ fn generate_pseudo_file(
   })
 }
 
-struct Transform<'a> {
+/// Re-parses the composed text and prints it with oxc's codegen so the
+/// output is normalized (one statement per line, 4 space indentation).
+fn print_pseudo_file(
+  specifier: &ModuleSpecifier,
+  media_type: MediaType,
+  composed: String,
+) -> Result<String, AnyError> {
+  use deno_ast::oxc::codegen::Codegen;
+  use deno_ast::oxc::codegen::CodegenOptions;
+  use deno_ast::oxc::codegen::IndentChar;
+
+  let allocator = Allocator::default();
+  let parsed = deno_ast::parse_module(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: specifier.clone(),
+      text: composed.into(),
+      media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )?;
+  let ret = Codegen::new()
+    .with_options(CodegenOptions {
+      indent_char: IndentChar::Space,
+      indent_width: 4,
+      ..Default::default()
+    })
+    .with_source_text(parsed.text())
+    .build(parsed.program());
+  Ok(ret.code)
+}
+
+struct PseudoFileOptions<'a> {
   specifier: &'a ModuleSpecifier,
   base_file_specifier: &'a ModuleSpecifier,
   exports_from_base: &'a ExportCollector,
-  atoms_to_be_excluded_from_import: rustc_hash::FxHashSet<Atom>,
+  atoms_to_be_excluded_from_import: &'a rustc_hash::FxHashSet<String>,
   wrap_kind: WrapKind,
   shebang: Option<&'a Shebang>,
 }
 
-impl VisitMut for Transform<'_> {
-  fn visit_mut_program(&mut self, node: &mut ast::Program) {
-    let new_module_items = match node {
-      ast::Program::Module(module) => {
-        let mut module_decls = vec![];
-        let mut stmts = vec![];
+fn compose_pseudo_file_text(
+  parsed: &deno_ast::ParsedSource,
+  options: &PseudoFileOptions,
+) -> String {
+  let text = parsed.text().as_ref();
+  let program = parsed.program();
+  let span_text = |span: deno_ast::oxc::span::Span| -> &str {
+    &text[span.start as usize..span.end as usize]
+  };
 
-        for item in &module.body {
-          match item {
-            ast::ModuleItem::ModuleDecl(decl) => match self.wrap_kind {
-              WrapKind::NoWrap => {
-                module_decls.push(decl.clone());
-              }
-              // We remove `export` keywords so that they can be put inside
-              // `Deno.test` block scope.
-              WrapKind::DenoTest => match decl {
-                ast::ModuleDecl::ExportDecl(export_decl) => {
-                  stmts.push(ast::Stmt::Decl(export_decl.decl.clone()));
-                }
-                ast::ModuleDecl::ExportDefaultDecl(export_default_decl) => {
-                  let stmt = match &export_default_decl.decl {
-                    ast::DefaultDecl::Class(class) => {
-                      let expr = ast::Expr::Class(class.clone());
-                      ast::Stmt::Expr(ast::ExprStmt {
-                        span: DUMMY_SP,
-                        expr: Box::new(expr),
-                      })
-                    }
-                    ast::DefaultDecl::Fn(func) => {
-                      let expr = ast::Expr::Fn(func.clone());
-                      ast::Stmt::Expr(ast::ExprStmt {
-                        span: DUMMY_SP,
-                        expr: Box::new(expr),
-                      })
-                    }
-                    ast::DefaultDecl::TsInterfaceDecl(ts_interface_decl) => {
-                      ast::Stmt::Decl(ast::Decl::TsInterface(
-                        ts_interface_decl.clone(),
-                      ))
-                    }
-                  };
-                  stmts.push(stmt);
-                }
-                ast::ModuleDecl::ExportDefaultExpr(export_default_expr) => {
-                  stmts.push(ast::Stmt::Expr(ast::ExprStmt {
-                    span: DUMMY_SP,
-                    expr: export_default_expr.expr.clone(),
-                  }));
-                }
-                _ => {
-                  module_decls.push(decl.clone());
-                }
-              },
-            },
-            ast::ModuleItem::Stmt(stmt) => {
-              stmts.push(stmt.clone());
-            }
-          }
-        }
+  let mut module_decls: Vec<String> = vec![];
+  let mut stmts: Vec<String> = vec![];
 
-        let mut transformed_items = vec![];
-        transformed_items
-          .extend(module_decls.into_iter().map(ast::ModuleItem::ModuleDecl));
-        let import_specifiers = self
-          .exports_from_base
-          .to_import_specifiers(&self.atoms_to_be_excluded_from_import);
-        if !import_specifiers.is_empty() {
-          transformed_items.push(ast::ModuleItem::ModuleDecl(
-            ast::ModuleDecl::Import(ast::ImportDecl {
-              span: DUMMY_SP,
-              specifiers: import_specifiers,
-              src: Box::new(ast::Str {
-                span: DUMMY_SP,
-                value: self.base_file_specifier.to_string().into(),
-                raw: None,
-              }),
-              type_only: false,
-              with: None,
-              phase: ast::ImportPhase::Evaluation,
-            }),
-          ));
-        }
-        match self.wrap_kind {
-          WrapKind::DenoTest => {
-            transformed_items.push(ast::ModuleItem::Stmt(wrap_in_deno_test(
-              stmts,
-              self.specifier.to_string().into(),
-              self.shebang,
-            )));
-          }
-          WrapKind::NoWrap => {
-            transformed_items
-              .extend(stmts.into_iter().map(ast::ModuleItem::Stmt));
-          }
-        }
-
-        transformed_items
-      }
-      ast::Program::Script(script) => {
-        let mut transformed_items = vec![];
-
-        let import_specifiers = self
-          .exports_from_base
-          .to_import_specifiers(&self.atoms_to_be_excluded_from_import);
-        if !import_specifiers.is_empty() {
-          transformed_items.push(ast::ModuleItem::ModuleDecl(
-            ast::ModuleDecl::Import(ast::ImportDecl {
-              span: DUMMY_SP,
-              specifiers: import_specifiers,
-              src: Box::new(ast::Str {
-                span: DUMMY_SP,
-                value: self.base_file_specifier.to_string().into(),
-                raw: None,
-              }),
-              type_only: false,
-              with: None,
-              phase: ast::ImportPhase::Evaluation,
-            }),
-          ));
-        }
-
-        match self.wrap_kind {
-          WrapKind::DenoTest => {
-            transformed_items.push(ast::ModuleItem::Stmt(wrap_in_deno_test(
-              script.body.clone(),
-              self.specifier.to_string().into(),
-              self.shebang,
-            )));
-          }
-          WrapKind::NoWrap => {
-            transformed_items.extend(
-              script.body.clone().into_iter().map(ast::ModuleItem::Stmt),
-            );
-          }
-        }
-
-        transformed_items
-      }
-    };
-
-    *node = ast::Program::Module(ast::Module {
-      span: DUMMY_SP,
-      body: new_module_items,
-      shebang: None,
-    });
+  // skip over the hashbang
+  let mut last_end = program.hashbang.as_ref().map(|h| h.span.end).unwrap_or(0);
+  for directive in &program.directives {
+    stmts.push(text[last_end as usize..directive.span.end as usize].to_string());
+    last_end = directive.span.end;
   }
+
+  for stmt in &program.body {
+    let stmt_span = stmt.span();
+    // include the comments and whitespace before the statement
+    let leading = &text[last_end as usize..stmt_span.start as usize];
+    last_end = stmt_span.end;
+    let Some(decl) = stmt.as_module_declaration() else {
+      stmts.push(format!("{}{}", leading, span_text(stmt_span)));
+      continue;
+    };
+    match options.wrap_kind {
+      WrapKind::NoWrap => {
+        module_decls.push(format!("{}{}", leading, span_text(stmt_span)));
+      }
+      // We remove `export` keywords so that they can be put inside
+      // `Deno.test` block scope.
+      WrapKind::DenoTest => match decl {
+        ast::ModuleDeclaration::ExportDeclaration(export_decl) => {
+          stmts.push(format!(
+            "{}{}",
+            leading,
+            span_text(export_decl.declaration.span())
+          ));
+        }
+        ast::ModuleDeclaration::ExportDefaultDeclaration(export_default_decl) => {
+          let decl = &export_default_decl.declaration;
+          let stmt = match decl {
+            ast::ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => {
+              span_text(decl.span()).to_string()
+            }
+            // classes, functions and expressions become expression statements
+            _ => format!("({});", span_text(decl.span())),
+          };
+          stmts.push(format!("{}{}", leading, stmt));
+        }
+        _ => {
+          module_decls.push(format!("{}{}", leading, span_text(stmt_span)));
+        }
+      },
+    }
+  }
+
+  let mut output = String::new();
+  for decl in module_decls {
+    output.push_str(&decl);
+    output.push('\n');
+  }
+  if let Some(specifiers) = options
+    .exports_from_base
+    .to_import_specifiers_text(options.atoms_to_be_excluded_from_import)
+  {
+    writeln!(
+      output,
+      "import {} from {};",
+      specifiers,
+      string_lit(options.base_file_specifier.as_str())
+    )
+    .unwrap();
+  }
+  match options.wrap_kind {
+    WrapKind::DenoTest => {
+      output.push_str(&wrap_in_deno_test(
+        stmts,
+        options.specifier.as_str(),
+        options.shebang,
+      ));
+    }
+    WrapKind::NoWrap => {
+      for stmt in stmts {
+        output.push_str(&stmt);
+        output.push('\n');
+      }
+    }
+  }
+  output
 }
 
 fn wrap_in_deno_test(
-  mut stmts: Vec<ast::Stmt>,
-  test_name: Atom,
+  stmts: Vec<String>,
+  test_name: &str,
   shebang: Option<&Shebang>,
-) -> ast::Stmt {
+) -> String {
+  let mut body = String::new();
   // Forward permissions declared by a shebang (if present).
   // Mark the test as invalid if specified command is unparseable.
   let options = match shebang {
@@ -1176,84 +1174,26 @@ fn wrap_in_deno_test(
       Some(permissions_options_object(permissions))
     }
     Some(Shebang::Invalid(message)) => {
-      stmts.insert(
-        0,
-        ast::Stmt::Throw(ast::ThrowStmt {
-          span: DUMMY_SP,
-          arg: Box::new(ast::Expr::New(ast::NewExpr {
-            callee: Box::new(ast::Expr::Ident(ast::Ident {
-              span: DUMMY_SP,
-              sym: "Error".into(),
-              optional: false,
-              ..Default::default()
-            })),
-            args: Some(vec![ast::ExprOrSpread {
-              spread: None,
-              expr: Box::new(string_lit(message)),
-            }]),
-            ..Default::default()
-          })),
-        }),
-      );
+      writeln!(body, "throw new Error({});", string_lit(message)).unwrap();
       None
     }
     None => None,
   };
+  for stmt in stmts {
+    body.push_str(&stmt);
+    body.push('\n');
+  }
 
-  ast::Stmt::Expr(ast::ExprStmt {
-    span: DUMMY_SP,
-    expr: Box::new(ast::Expr::Call(ast::CallExpr {
-      span: DUMMY_SP,
-      callee: ast::Callee::Expr(Box::new(ast::Expr::Member(ast::MemberExpr {
-        span: DUMMY_SP,
-        obj: Box::new(ast::Expr::Ident(ast::Ident {
-          span: DUMMY_SP,
-          sym: "Deno".into(),
-          optional: false,
-          ..Default::default()
-        })),
-        prop: ast::MemberProp::Ident(ast::IdentName {
-          span: DUMMY_SP,
-          sym: "test".into(),
-        }),
-      }))),
-      args: [
-        Some(string_lit(test_name.as_str())),
-        options,
-        Some(ast::Expr::Arrow(ast::ArrowExpr {
-          span: DUMMY_SP,
-          params: vec![],
-          body: Box::new(ast::BlockStmtOrExpr::BlockStmt(ast::BlockStmt {
-            span: DUMMY_SP,
-            stmts,
-            ..Default::default()
-          })),
-          is_async: true,
-          is_generator: false,
-          type_params: None,
-          return_type: None,
-          ..Default::default()
-        })),
-      ]
-      .into_iter()
-      .flatten()
-      .map(|expr| ast::ExprOrSpread {
-        spread: None,
-        expr: Box::new(expr),
-      })
-      .collect(),
-      type_args: None,
-      ..Default::default()
-    })),
-  })
+  let mut args = vec![string_lit(test_name)];
+  if let Some(options) = options {
+    args.push(options);
+  }
+  args.push(format!("async ()=>{{\n{}}}", body));
+  format!("Deno.test({});\n", args.join(", "))
 }
 
-fn string_lit(value: &str) -> ast::Expr {
-  ast::Expr::Lit(ast::Lit::Str(ast::Str {
-    span: DUMMY_SP,
-    value: value.into(),
-    raw: None,
-  }))
+fn string_lit(value: &str) -> String {
+  deno_core::serde_json::to_string(value).unwrap()
 }
 
 /// Builds the `{ permissions: ... }` options object passed to `Deno.test` for a
@@ -1270,22 +1210,9 @@ fn string_lit(value: &str) -> ast::Expr {
 ///
 /// The currently unsupported flags are due to the current
 /// `Deno.PermissionOptionsObject` not being able to properly model them.
-fn permissions_options_object(permissions: &PermissionFlags) -> ast::Expr {
-  let prop = |name: &str, value: ast::Expr| {
-    ast::PropOrSpread::Prop(Box::new(ast::Prop::KeyValue(ast::KeyValueProp {
-      key: ast::PropName::Ident(ast::IdentName {
-        span: DUMMY_SP,
-        sym: name.into(),
-      }),
-      value: Box::new(value),
-    })))
-  };
-  let bool_lit = |value: bool| {
-    ast::Expr::Lit(ast::Lit::Bool(ast::Bool {
-      span: DUMMY_SP,
-      value,
-    }))
-  };
+fn permissions_options_object(permissions: &PermissionFlags) -> String {
+  let prop = |name: &str, value: String| format!("{}: {}", name, value);
+  let bool_lit = |value: bool| value.to_string();
 
   let perms = [
     ("env", &permissions.allow_env, &permissions.deny_env),
@@ -1318,18 +1245,14 @@ fn permissions_options_object(permissions: &PermissionFlags) -> ast::Expr {
           if allowlist.is_empty() {
             string_lit("inherit")
           } else {
-            ast::Expr::Array(ast::ArrayLit {
-              span: DUMMY_SP,
-              elems: allowlist
+            format!(
+              "[{}]",
+              allowlist
                 .iter()
-                .map(|entry| {
-                  Some(ast::ExprOrSpread {
-                    spread: None,
-                    expr: Box::new(string_lit(entry)),
-                  })
-                })
-                .collect(),
-            })
+                .map(|entry| string_lit(entry))
+                .collect::<Vec<_>>()
+                .join(", ")
+            )
           }
         } else {
           return None;
@@ -1341,22 +1264,15 @@ fn permissions_options_object(permissions: &PermissionFlags) -> ast::Expr {
     if props.is_empty() {
       string_lit("none")
     } else {
-      ast::Expr::Object(ast::ObjectLit {
-        span: DUMMY_SP,
-        props,
-      })
+      format!("{{ {} }}", props.join(", "))
     }
   };
 
-  ast::Expr::Object(ast::ObjectLit {
-    span: DUMMY_SP,
-    props: vec![prop("permissions", value)],
-  })
+  format!("{{ {} }}", prop("permissions", value))
 }
 
 #[cfg(test)]
 mod tests {
-  use deno_ast::swc::atoms::Atom;
   use pretty_assertions::assert_eq;
 
   use super::*;
@@ -2642,46 +2558,51 @@ add('1', '2');
 
   #[test]
   fn test_is_importable_binding_identifier() {
-    assert!(is_importable_binding_identifier(&"foo".into()));
-    assert!(is_importable_binding_identifier(&"$foo".into()));
-    assert!(is_importable_binding_identifier(&"_foo".into()));
-    assert!(is_importable_binding_identifier(&"async".into()));
-    assert!(!is_importable_binding_identifier(&"null".into()));
-    assert!(!is_importable_binding_identifier(&"default".into()));
+    assert!(is_importable_binding_identifier("foo"));
+    assert!(is_importable_binding_identifier("$foo"));
+    assert!(is_importable_binding_identifier("_foo"));
+    assert!(is_importable_binding_identifier("async"));
+    assert!(!is_importable_binding_identifier("null"));
+    assert!(!is_importable_binding_identifier("default"));
     assert!(!is_importable_binding_identifier(
-      &"key-with-hyphens".into()
+      "key-with-hyphens"
     ));
-    assert!(!is_importable_binding_identifier(&"with spaces".into()));
-    assert!(!is_importable_binding_identifier(&"".into()));
+    assert!(!is_importable_binding_identifier("with spaces"));
+    assert!(!is_importable_binding_identifier(""));
   }
 
   #[test]
   fn test_export_collector() {
     fn helper(input: &'static str) -> ExportCollector {
       let mut collector = ExportCollector::default();
-      let parsed = deno_ast::parse_module(deno_ast::ParseParams {
-        specifier: deno_ast::ModuleSpecifier::parse("file:///main.ts").unwrap(),
-        text: input.into(),
-        media_type: deno_ast::MediaType::TypeScript,
-        capture_tokens: false,
-        scope_analysis: false,
-        maybe_syntax: None,
-      })
+      let allocator = Allocator::default();
+      let parsed = deno_ast::parse_module(
+        &allocator,
+        deno_ast::ParseParams {
+          specifier: deno_ast::ModuleSpecifier::parse("file:///main.ts")
+            .unwrap(),
+          text: input.into(),
+          media_type: deno_ast::MediaType::TypeScript,
+          capture_tokens: false,
+          scope_analysis: false,
+          maybe_source_type: None,
+        },
+      )
       .unwrap();
 
-      parsed.program_ref().visit_with(&mut collector);
+      collector.visit_program(parsed.program());
       collector
     }
 
     struct Test {
       input: &'static str,
-      named_expected: BTreeSet<Atom>,
-      default_expected: Option<Atom>,
+      named_expected: BTreeSet<String>,
+      default_expected: Option<String>,
     }
 
     macro_rules! atom_set {
       ($( $x:expr ),*) => {
-        [$( Atom::from($x) ),*].into_iter().collect::<BTreeSet<_>>()
+        [$( String::from($x) ),*].into_iter().collect::<BTreeSet<_>>()
       };
     }
 

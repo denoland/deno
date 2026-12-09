@@ -8,7 +8,6 @@ use deno_core::error::AnyError;
 use deno_core::serde_json;
 use deno_error::JsErrorBox;
 use deno_graph::analysis::ModuleInfo;
-use deno_graph::ast::ParserModuleAnalyzer;
 use deno_resolver::cache::ParsedSourceCache;
 use deno_runtime::deno_webstorage::rusqlite::params;
 
@@ -224,11 +223,13 @@ impl ModuleInfoCacheModuleAnalyzer<'_> {
       return Ok(info);
     }
 
-    // otherwise, get the module info from the parsed source cache
-    let parser = self.parsed_source_cache.as_capturing_parser();
-    let analyzer = ParserModuleAnalyzer::new(&parser);
-    let module_info =
-      analyzer.analyze_sync(specifier, source.clone(), media_type)?;
+    // otherwise, parse and analyze the module, storing the parsed source
+    // in the parsed source cache so it can be reused for emitting
+    let module_info = self.parsed_source_cache.parse_and_analyze_module(
+      specifier,
+      media_type,
+      source.clone(),
+    )?;
 
     // then attempt to cache it
     self.save_module_info_to_cache(
@@ -265,10 +266,8 @@ impl deno_graph::analysis::ModuleAnalyzer
       let cache = self.parsed_source_cache.clone();
       let specifier = specifier.clone();
       move || {
-        let parser = cache.as_capturing_parser();
-        let analyzer = ParserModuleAnalyzer::new(&parser);
-        analyzer
-          .analyze_sync(&specifier, source, media_type)
+        cache
+          .parse_and_analyze_module(&specifier, media_type, source)
           .map_err(JsErrorBox::from_err)
       }
     })

@@ -638,9 +638,11 @@ fn compute_document_doc_diagnostics(
   if token.is_cancelled() {
     return Err(anyhow!("cancelled"));
   }
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
   let doc_parser = match deno_doc::DocParser::new(
     &graph,
     &analyzer,
+    &allocator,
     &roots,
     deno_doc::DocParserOptions {
       diagnostics: true,

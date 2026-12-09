@@ -2,8 +2,7 @@
 
 use deno_ast::MediaType;
 use deno_ast::TokenOrComment;
-use deno_ast::swc::parser::token::Token;
-use deno_ast::swc::parser::token::Word;
+use deno_ast::oxc::parser::Kind;
 use deno_core::op2;
 use deno_core::v8;
 use deno_error::JsErrorBox;
@@ -32,21 +31,30 @@ pub fn op_node_get_first_expression<'s>(
   Ok(v8::String::new(scope, result).unwrap().into())
 }
 
+type Token = Kind;
+
 /// Tokens that represent member access operators: `.`, `[`, `]`.
-/// Optional chaining `?.` is handled by detecting `?` + `.` token sequence.
+/// Optional chaining `?.` is lexed as a single `?.` token by oxc, but a
+/// `?` + `.` token sequence is also handled below.
 fn is_member_access_token(token: &Token) -> bool {
-  matches!(token, Token::Dot | Token::LBracket | Token::RBracket)
+  matches!(token, Kind::Dot | Kind::LBrack | Kind::RBrack)
 }
 
 fn is_member_name_token(token: &Token) -> bool {
-  matches!(
-    token,
-    Token::Word(..) | Token::Str { .. } | Token::Num { .. }
-  )
+  token.is_identifier_name()
+    || matches!(token, Kind::Str)
+    || (token.is_number()
+      && !matches!(
+        token,
+        Kind::DecimalBigInt
+          | Kind::BinaryBigInt
+          | Kind::OctalBigInt
+          | Kind::HexBigInt
+      ))
 }
 
 fn is_ident_word(token: &Token) -> bool {
-  matches!(token, Token::Word(Word::Ident(..)))
+  token.is_identifier()
 }
 
 fn token_text<'a>(
@@ -99,7 +107,7 @@ fn get_first_expression(code: &str, original_start_col_index: usize) -> &str {
   let tokens: Vec<(Token, std::ops::Range<usize>)> = items
     .into_iter()
     .filter_map(|item| match item.inner {
-      TokenOrComment::Token(token) => Some((token, item.range)),
+      TokenOrComment::Token(token) => Some((token.kind(), item.range)),
       TokenOrComment::Comment { .. } => None,
     })
     .collect();
@@ -115,7 +123,7 @@ fn get_first_expression(code: &str, original_start_col_index: usize) -> &str {
     if range.start < start_index {
       // There is a semicolon. This is a statement before the startColumn,
       // so reset the memo.
-      if matches!(token, Token::Semi) {
+      if matches!(token, Kind::Semicolon) {
         first_member_access_name_token = None;
         second_last_token = last_token;
         last_token = Some((token, range));
@@ -134,10 +142,11 @@ fn get_first_expression(code: &str, original_start_col_index: usize) -> &str {
         .unwrap_or(false);
 
       let is_optional_chain_dot =
-        matches!(token, Token::Dot) && prev_is_question;
+        matches!(token, Kind::Dot) && prev_is_question;
 
-      let is_member_access =
-        is_member_access_token(token) || is_optional_chain_dot;
+      let is_member_access = is_member_access_token(token)
+        || is_optional_chain_dot
+        || matches!(token, Kind::QuestionDot);
 
       let member_access_base_token = if is_optional_chain_dot {
         second_last_token
@@ -167,12 +176,12 @@ fn get_first_expression(code: &str, original_start_col_index: usize) -> &str {
     }
 
     // Now after the startColumn, this must be an expression.
-    if matches!(token, Token::LParen) {
+    if matches!(token, Kind::LParen) {
       paren_lvl += 1;
       continue;
     }
 
-    if matches!(token, Token::RParen) {
+    if matches!(token, Kind::RParen) {
       paren_lvl -= 1;
       if paren_lvl == 0 {
         // A matched closing parenthesis found after the startColumn,
@@ -185,7 +194,7 @@ fn get_first_expression(code: &str, original_start_col_index: usize) -> &str {
       continue;
     }
 
-    if matches!(token, Token::Semi) {
+    if matches!(token, Kind::Semicolon) {
       // A semicolon found after the startColumn, terminate here.
       //   assert.ok(false); assert.ok(true));
       //          ^ startColumn

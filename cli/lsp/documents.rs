@@ -20,7 +20,6 @@ use dashmap::DashMap;
 use deno_ast::MediaType;
 use deno_ast::ParsedSource;
 use deno_ast::SourceTextInfo;
-use deno_ast::swc::ecma_visit::VisitWith;
 use deno_core::ModuleSpecifier;
 use deno_core::error::AnyError;
 use deno_core::futures::FutureExt;
@@ -2105,7 +2104,100 @@ impl IndexValid {
 }
 
 type ModuleResult = Result<deno_graph::JsModule, deno_graph::ModuleGraphError>;
-type ParsedSourceResult = Result<ParsedSource, Arc<JsErrorBox>>;
+type ParsedSourceResult = Result<LspParsedSource, Arc<JsErrorBox>>;
+
+/// A successfully parsed module.
+///
+/// The oxc based `deno_ast::ParsedSource` borrows from an arena allocator,
+/// so it can't be stored in the documents. Instead, this stores the
+/// information needed to re-parse the module on demand (the module is known
+/// to parse successfully).
+#[derive(Debug, Clone)]
+pub struct LspParsedSource {
+  specifier: ModuleSpecifier,
+  media_type: MediaType,
+  text_info: SourceTextInfo,
+  is_script: bool,
+}
+
+impl LspParsedSource {
+  /// Parses the module, erroring if it has a syntax error.
+  pub fn parse(
+    specifier: ModuleSpecifier,
+    media_type: MediaType,
+    text: Arc<str>,
+  ) -> Result<Self, deno_ast::ParseDiagnostic> {
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    parse_program_with_allocator(&allocator, specifier.clone(), text, media_type)
+      .map(|parsed_source| LspParsedSource {
+        is_script: parsed_source.compute_is_script(),
+        text_info: parsed_source.text_info_lazy().clone(),
+        specifier,
+        media_type,
+      })
+  }
+
+  #[cfg(test)]
+  pub fn new_for_test(
+    specifier: ModuleSpecifier,
+    media_type: MediaType,
+    text: &str,
+  ) -> Self {
+    Self::parse(specifier, media_type, text.into()).unwrap()
+  }
+
+  pub fn specifier(&self) -> &ModuleSpecifier {
+    &self.specifier
+  }
+
+  pub fn media_type(&self) -> MediaType {
+    self.media_type
+  }
+
+  pub fn text(&self) -> &Arc<str> {
+    self.text_info.text()
+  }
+
+  pub fn text_info_lazy(&self) -> &SourceTextInfo {
+    &self.text_info
+  }
+
+  pub fn compute_is_script(&self) -> bool {
+    self.is_script
+  }
+
+  /// Re-parses the module and provides the parsed source to the closure.
+  pub fn with_parsed<R>(&self, f: impl FnOnce(&ParsedSource<'_>) -> R) -> R {
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    let parsed_source = parse_program_with_allocator(
+      &allocator,
+      self.specifier.clone(),
+      self.text().clone(),
+      self.media_type,
+    )
+    .expect("module previously parsed successfully");
+    f(&parsed_source)
+  }
+}
+
+fn parse_program_with_allocator(
+  allocator: &deno_ast::oxc::allocator::Allocator,
+  specifier: ModuleSpecifier,
+  text: Arc<str>,
+  media_type: MediaType,
+) -> Result<ParsedSource<'_>, deno_ast::ParseDiagnostic> {
+  deno_ast::parse_program(
+    allocator,
+    deno_ast::ParseParams {
+      specifier,
+      text,
+      media_type,
+      capture_tokens: true,
+      scope_analysis: true,
+      maybe_source_type: None,
+    },
+  )
+}
 type TestModuleFut =
   Shared<Pin<Box<dyn Future<Output = Option<Arc<TestModule>>> + Send>>>;
 
@@ -2147,12 +2239,13 @@ fn get_maybe_test_module_fut(
     return None;
   }
   let handle = tokio::task::spawn_blocking(move || {
-    let mut collector = TestCollector::new(
+    let collector = TestCollector::new(
       parsed_source.specifier().clone(),
       parsed_source.text_info_lazy().clone(),
     );
-    parsed_source.program().visit_with(&mut collector);
-    Arc::new(collector.take())
+    let test_module = parsed_source
+      .with_parsed(|parsed_source| collector.collect(parsed_source.program()));
+    Arc::new(test_module)
   })
   .map(Result::ok)
   .boxed()
@@ -2256,14 +2349,7 @@ fn parse_source(
 ) -> ParsedSourceResult {
   let specifier_for_error = specifier.clone();
   let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-    deno_ast::parse_program(deno_ast::ParseParams {
-      specifier,
-      text,
-      media_type,
-      capture_tokens: true,
-      scope_analysis: true,
-      maybe_syntax: None,
-    })
+    LspParsedSource::parse(specifier, media_type, text)
   }));
   match result {
     Ok(result) => {
@@ -2320,20 +2406,22 @@ fn analyze_module(
           .as_deref(),
       };
       (
-        Ok(deno_graph::parse_module_from_ast(
-          deno_graph::ParseModuleFromAstOptions {
-            graph_kind: deno_graph::GraphKind::TypesOnly,
-            specifier,
-            maybe_headers,
-            mtime: None,
-            parsed_source,
-            // use a null file system because there's no need to bother resolving
-            // dynamic imports like import(`./dir/${something}`) in the LSP
-            file_system: &deno_graph::source::NullFileSystem,
-            jsr_url_provider: &CliJsrUrlProvider,
-            maybe_resolver: Some(&resolver),
-          },
-        )),
+        Ok(parsed_source.with_parsed(|parsed_source| {
+          deno_graph::parse_module_from_ast(
+            deno_graph::ParseModuleFromAstOptions {
+              graph_kind: deno_graph::GraphKind::TypesOnly,
+              specifier,
+              maybe_headers,
+              mtime: None,
+              parsed_source,
+              // use a null file system because there's no need to bother resolving
+              // dynamic imports like import(`./dir/${something}`) in the LSP
+              file_system: &deno_graph::source::NullFileSystem,
+              jsr_url_provider: &CliJsrUrlProvider,
+              maybe_resolver: Some(&resolver),
+            },
+          )
+        })),
         module_resolution_mode,
       )
     }

@@ -1,6 +1,5 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-use deno_ast::LineAndColumnIndex;
 use deno_ast::SourceTextInfo;
 use deno_core::ModuleSpecifier;
 use deno_core::resolve_path;
@@ -137,19 +136,11 @@ fn to_narrow_lsp_range(
   text_info: &SourceTextInfo,
   range: deno_graph::PositionRange,
 ) -> lsp::Range {
-  let end_byte_index = text_info
-    .loc_to_source_pos(LineAndColumnIndex {
-      line_index: range.end.line,
-      column_index: range.end.character,
-    })
-    .as_byte_index(text_info.range().start);
-  let start_byte_index = text_info
-    .loc_to_source_pos(LineAndColumnIndex {
-      line_index: range.start.line,
-      column_index: range.start.character,
-    })
-    .as_byte_index(text_info.range().start);
-  let text_bytes = text_info.text_str().as_bytes();
+  let end_byte_index =
+    crate::tools::unfurl_utils::position_to_byte_index(text_info, &range.end);
+  let start_byte_index =
+    crate::tools::unfurl_utils::position_to_byte_index(text_info, &range.start);
+  let text_bytes = text_info.text().as_bytes();
   let has_leading_quote = text_bytes
     .get(start_byte_index)
     .is_some_and(|b| matches!(b, b'"' | b'\''));

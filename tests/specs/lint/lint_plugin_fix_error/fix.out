@@ -4,9 +4,9 @@ Error linting: [WILDLINE]main.ts
     Range: [14, 18]
     Text: "garbage test test"
 
-    : SyntaxError: Expected a semicolon
+    : SyntaxError: Expected a semicolon or an implicit semicolon after a statement, but found none
       |
     1 | const value = garbage test test;
-      |                       ~~~~
-        at file:///[WILDLINE]/main.ts:1:23
+      |                      ~
+        at file:///[WILDLINE]/main.ts:1:22
 Checked 2 files

@@ -107,7 +107,7 @@ impl LintReporter for CompactLintReporter {
       Some(range) => {
         let text_info = &range.text_info;
         let range = &range.range;
-        let line_and_column = text_info.line_and_column_display(range.start);
+        let line_and_column = text_info.line_and_column_display(range.start as usize);
         log::error!(
           "{}: line {}, col {} - {} ({})",
           d.specifier,
@@ -154,10 +154,14 @@ pub struct JsonDiagnosticLintPosition {
 }
 
 impl JsonDiagnosticLintPosition {
-  pub fn new(byte_index: usize, loc: deno_ast::LineAndColumnIndex) -> Self {
+  pub fn new(text_info: &deno_ast::SourceTextInfo, byte_index: usize) -> Self {
+    let line_index = text_info.line_index(byte_index);
+    let line_start = text_info.line_start(line_index);
+    // the column is the 0-indexed character (not byte) index
+    let col = text_info.text_str()[line_start..byte_index].chars().count();
     JsonDiagnosticLintPosition {
-      line: loc.line_index + 1,
-      col: loc.column_index,
+      line: line_index + 1,
+      col,
       byte_pos: byte_index,
     }
   }
@@ -214,13 +218,10 @@ impl LintReporter for JsonLintReporter {
         let range = range.range;
         JsonLintDiagnosticRange {
           start: JsonDiagnosticLintPosition::new(
-            range.start.as_byte_index(text_info.range().start),
-            text_info.line_and_column_index(range.start),
+            text_info,
+            range.start as usize,
           ),
-          end: JsonDiagnosticLintPosition::new(
-            range.end.as_byte_index(text_info.range().start),
-            text_info.line_and_column_index(range.end),
-          ),
+          end: JsonDiagnosticLintPosition::new(text_info, range.end as usize),
         }
       }),
       message: d.message().to_string(),

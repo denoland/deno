@@ -4,12 +4,10 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use deno_ast::ParsedSource;
-use deno_ast::SourceRange;
-use deno_ast::SourceRangedForSpanned;
-use deno_ast::swc::ast;
-use deno_ast::swc::ecma_visit::Visit;
-use deno_ast::swc::ecma_visit::VisitWith;
+use deno_ast::SourceTextInfo;
+use deno_ast::oxc::ast::ast;
+use deno_ast::oxc::ast_visit::Visit;
+use deno_ast::oxc::span::Span;
 use deno_core::ModuleSpecifier;
 use deno_core::error::AnyError;
 use deno_core::serde::Deserialize;
@@ -28,7 +26,13 @@ use tower_lsp::lsp_types as lsp;
 use super::analysis::source_range_to_lsp_range;
 use super::config::CodeLensSettings;
 use super::language_server;
+use super::testing::collectors::arg_expr;
+use super::testing::collectors::get_callee_prop_chain;
+use super::testing::collectors::ident_key_name;
+use super::testing::collectors::is_key_value_prop;
 use super::testing::collectors::parse_test_context_param;
+use super::testing::collectors::string_lit_lossy;
+use super::testing::collectors::tpl_single_quasi_raw;
 use super::text::LineIndex;
 use super::tsc;
 use super::tsc::NavigationTree;
@@ -54,31 +58,31 @@ pub struct CodeLensData {
 
 /// The body of a test or test step registration call, i.e. the function passed
 /// to `Deno.test(...)`, `t.step(...)`, `describe(...)`, `it(...)`, etc.
-enum TestFnBody<'a> {
-  Arrow(&'a ast::ArrowExpr),
-  Fn(&'a ast::Function),
+enum TestFnBody<'b, 'a> {
+  Arrow(&'b ast::ArrowFunctionExpression<'a>),
+  Fn(&'b ast::Function<'a>),
 }
 
 /// Extract the name of a test or test step from its registration call, mirroring
 /// the static collector in [`super::testing::collectors`]. Only string and
 /// single-quasi template literal names (and named function expressions) are
 /// resolvable statically.
-fn find_test_name(node: &ast::CallExpr) -> Option<String> {
-  match node.args.first().map(|es| es.expr.as_ref())? {
-    ast::Expr::Object(obj_lit) => {
-      for prop in &obj_lit.props {
-        if let ast::PropOrSpread::Prop(prop) = prop
-          && let ast::Prop::KeyValue(key_value_prop) = prop.as_ref()
-          && let ast::PropName::Ident(ast::IdentName { sym, .. }) =
-            &key_value_prop.key
-          && sym == "name"
+fn find_test_name(node: &ast::CallExpression) -> Option<String> {
+  match arg_expr(node.arguments.first())? {
+    ast::Expression::ObjectExpression(obj_lit) => {
+      for prop in &obj_lit.properties {
+        if let ast::ObjectPropertyKind::ObjectProperty(prop) = prop
+          && is_key_value_prop(prop)
+          && ident_key_name(&prop.key) == Some("name")
         {
-          match key_value_prop.value.as_ref() {
-            ast::Expr::Lit(ast::Lit::Str(lit_str)) => {
-              return Some(lit_str.value.to_string_lossy().to_string());
+          match &prop.value {
+            ast::Expression::StringLiteral(lit_str) => {
+              return Some(string_lit_lossy(lit_str));
             }
-            ast::Expr::Tpl(tpl) if tpl.quasis.len() == 1 => {
-              return Some(tpl.quasis.first().unwrap().raw.to_string());
+            ast::Expression::TemplateLiteral(tpl) => {
+              if let Some(name) = tpl_single_quasi_raw(tpl) {
+                return Some(name);
+              }
             }
             _ => {}
           }
@@ -86,63 +90,63 @@ fn find_test_name(node: &ast::CallExpr) -> Option<String> {
       }
       None
     }
-    ast::Expr::Fn(fn_expr) => {
-      fn_expr.ident.as_ref().map(|ident| ident.sym.to_string())
+    ast::Expression::FunctionExpression(fn_expr) => {
+      fn_expr.id.as_ref().map(|ident| ident.name.to_string())
     }
-    ast::Expr::Lit(ast::Lit::Str(lit_str)) => {
-      Some(lit_str.value.to_string_lossy().to_string())
-    }
-    ast::Expr::Tpl(tpl) if tpl.quasis.len() == 1 => {
-      Some(tpl.quasis.first().unwrap().raw.to_string())
-    }
+    ast::Expression::StringLiteral(lit_str) => Some(string_lit_lossy(lit_str)),
+    ast::Expression::TemplateLiteral(tpl) => tpl_single_quasi_raw(tpl),
     _ => None,
   }
 }
 
 /// Locate the test function body of a test or test step registration call so it
 /// can be searched for nested steps.
-fn find_test_fn_body(node: &ast::CallExpr) -> Option<TestFnBody<'_>> {
-  match node.args.first().map(|es| es.expr.as_ref()) {
-    Some(ast::Expr::Object(obj_lit)) => {
-      for prop in &obj_lit.props {
-        let ast::PropOrSpread::Prop(prop) = prop else {
+fn find_test_fn_body<'b, 'a>(
+  node: &'b ast::CallExpression<'a>,
+) -> Option<TestFnBody<'b, 'a>> {
+  match arg_expr(node.arguments.first()) {
+    Some(ast::Expression::ObjectExpression(obj_lit)) => {
+      for prop in &obj_lit.properties {
+        let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
           continue;
         };
-        match prop.as_ref() {
-          ast::Prop::KeyValue(key_value_prop) => {
-            if let ast::PropName::Ident(ast::IdentName { sym, .. }) =
-              &key_value_prop.key
-              && sym == "fn"
-            {
-              match key_value_prop.value.as_ref() {
-                ast::Expr::Arrow(arrow_expr) => {
-                  return Some(TestFnBody::Arrow(arrow_expr));
-                }
-                ast::Expr::Fn(fn_expr) => {
-                  return Some(TestFnBody::Fn(&fn_expr.function));
-                }
-                _ => {}
-              }
-            }
+        if prop.shorthand || prop.kind != ast::PropertyKind::Init {
+          continue;
+        }
+        if ident_key_name(&prop.key) != Some("fn") {
+          continue;
+        }
+        if prop.method {
+          if let ast::Expression::FunctionExpression(function) = &prop.value {
+            return Some(TestFnBody::Fn(function));
           }
-          ast::Prop::Method(method_prop) => {
-            if let ast::PropName::Ident(ast::IdentName { sym, .. }) =
-              &method_prop.key
-              && sym == "fn"
-            {
-              return Some(TestFnBody::Fn(&method_prop.function));
-            }
+          continue;
+        }
+        match &prop.value {
+          ast::Expression::ArrowFunctionExpression(arrow_expr) => {
+            return Some(TestFnBody::Arrow(arrow_expr));
+          }
+          ast::Expression::FunctionExpression(fn_expr) => {
+            return Some(TestFnBody::Fn(fn_expr));
           }
           _ => {}
         }
       }
       None
     }
-    Some(ast::Expr::Fn(fn_expr)) => Some(TestFnBody::Fn(&fn_expr.function)),
-    Some(ast::Expr::Arrow(arrow_expr)) => Some(TestFnBody::Arrow(arrow_expr)),
-    _ => match node.args.get(1).map(|es| es.expr.as_ref()) {
-      Some(ast::Expr::Fn(fn_expr)) => Some(TestFnBody::Fn(&fn_expr.function)),
-      Some(ast::Expr::Arrow(arrow_expr)) => Some(TestFnBody::Arrow(arrow_expr)),
+    Some(ast::Expression::FunctionExpression(fn_expr)) => {
+      Some(TestFnBody::Fn(fn_expr))
+    }
+    Some(ast::Expression::ArrowFunctionExpression(arrow_expr)) => {
+      Some(TestFnBody::Arrow(arrow_expr))
+    }
+    _ => match arg_expr(node.arguments.get(1)) {
+      Some(ast::Expression::FunctionExpression(fn_expr)) => {
+        Some(TestFnBody::Fn(fn_expr))
+      }
+      Some(ast::Expression::ArrowFunctionExpression(arrow_expr)) => {
+        Some(TestFnBody::Arrow(arrow_expr))
+      }
       _ => None,
     },
   }
@@ -155,11 +159,11 @@ fn find_test_fn_body(node: &ast::CallExpr) -> Option<TestFnBody<'_>> {
 fn add_test_code_lenses(
   code_lenses: &mut Vec<lsp::CodeLens>,
   specifier: &ModuleSpecifier,
-  parsed_source: &ParsedSource,
+  text_info: &SourceTextInfo,
   name: &str,
-  range: &SourceRange,
+  range: &Span,
 ) {
-  let range = source_range_to_lsp_range(range, parsed_source.text_info_lazy());
+  let range = source_range_to_lsp_range(range, text_info);
   for (title, inspect) in [("▶\u{fe0e} Run Test", false), ("Debug", true)] {
     code_lenses.push(lsp::CodeLens {
       range,
@@ -185,14 +189,18 @@ fn add_test_code_lenses(
 fn collect_step_code_lenses(
   code_lenses: &mut Vec<lsp::CodeLens>,
   specifier: &ModuleSpecifier,
-  parsed_source: &ParsedSource,
+  text_info: &SourceTextInfo,
   root_name: &str,
   body: TestFnBody,
   is_describe: bool,
 ) {
   let param = match &body {
-    TestFnBody::Arrow(arrow_expr) => arrow_expr.params.first(),
-    TestFnBody::Fn(function) => function.params.first().map(|param| &param.pat),
+    TestFnBody::Arrow(arrow_expr) => {
+      arrow_expr.params.items.first().map(|p| &p.pattern)
+    }
+    TestFnBody::Fn(function) => {
+      function.params.items.first().map(|param| &param.pattern)
+    }
   };
   let (maybe_test_context, maybe_step_var) = if is_describe {
     (None, None)
@@ -209,30 +217,36 @@ fn collect_step_code_lenses(
   let mut collector = DenoTestStepCollector {
     code_lenses,
     specifier,
-    parsed_source,
+    text_info,
     root_name,
     maybe_test_context,
     vars,
     is_describe,
   };
   match body {
-    TestFnBody::Arrow(arrow_expr) => arrow_expr.body.visit_with(&mut collector),
-    TestFnBody::Fn(function) => function.body.visit_with(&mut collector),
+    TestFnBody::Arrow(arrow_expr) => {
+      collector.visit_arrow_function_body(&arrow_expr.body)
+    }
+    TestFnBody::Fn(function) => {
+      if let Some(body) = &function.body {
+        collector.visit_function_body(body)
+      }
+    }
   }
 }
 
 struct DenoTestCollector {
   code_lenses: Vec<lsp::CodeLens>,
-  parsed_source: ParsedSource,
+  text_info: SourceTextInfo,
   specifier: ModuleSpecifier,
   test_vars: HashSet<String>,
 }
 
 impl DenoTestCollector {
-  pub fn new(specifier: ModuleSpecifier, parsed_source: ParsedSource) -> Self {
+  pub fn new(specifier: ModuleSpecifier, text_info: SourceTextInfo) -> Self {
     Self {
       code_lenses: Vec::new(),
-      parsed_source,
+      text_info,
       specifier,
       test_vars: HashSet::new(),
     }
@@ -240,8 +254,8 @@ impl DenoTestCollector {
 
   fn check_call_expr(
     &mut self,
-    node: &ast::CallExpr,
-    range: &SourceRange,
+    node: &ast::CallExpression,
+    range: &Span,
     is_describe: bool,
   ) {
     let Some(name) = find_test_name(node) else {
@@ -250,7 +264,7 @@ impl DenoTestCollector {
     add_test_code_lenses(
       &mut self.code_lenses,
       &self.specifier,
-      &self.parsed_source,
+      &self.text_info,
       &name,
       range,
     );
@@ -258,7 +272,7 @@ impl DenoTestCollector {
       collect_step_code_lenses(
         &mut self.code_lenses,
         &self.specifier,
-        &self.parsed_source,
+        &self.text_info,
         &name,
         body,
         is_describe,
@@ -272,37 +286,13 @@ impl DenoTestCollector {
   }
 }
 
-impl Visit for DenoTestCollector {
-  fn visit_call_expr(&mut self, node: &ast::CallExpr) {
-    let ast::Callee::Expr(callee_expr) = &node.callee else {
-      return;
-    };
-    let mut prop_chain = ["", "", ""];
-    let mut current_segment = callee_expr.as_ref();
-    let mut rightmost_symbol_range = None;
-    for (i, name) in prop_chain.iter_mut().enumerate().rev() {
-      match current_segment {
-        ast::Expr::Ident(ident) => {
-          *name = ident.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| ident.range());
-          break;
-        }
-        ast::Expr::Member(member_expr) => {
-          if i == 0 {
-            return;
-          }
-          let ast::MemberProp::Ident(right) = &member_expr.prop else {
-            return;
-          };
-          *name = right.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| right.range());
-          current_segment = &member_expr.obj;
-        }
-        _ => return,
-      }
-    }
-    let Some(rightmost_symbol_range) = rightmost_symbol_range else {
-      debug_assert!(false, "rightmost symbol range should always be defined");
+impl<'a> Visit<'a> for DenoTestCollector {
+  // note: like the swc implementation, this does not visit the children
+  // of call expressions or variable declarations
+  fn visit_call_expression(&mut self, node: &ast::CallExpression<'a>) {
+    let Some((prop_chain, rightmost_symbol_range)) =
+      get_callee_prop_chain::<3>(&node.callee)
+    else {
       return;
     };
     let is_describe = match prop_chain {
@@ -316,45 +306,41 @@ impl Visit for DenoTestCollector {
     self.check_call_expr(node, &rightmost_symbol_range, is_describe);
   }
 
-  fn visit_var_decl(&mut self, node: &ast::VarDecl) {
-    for decl in &node.decls {
+  fn visit_variable_declaration(
+    &mut self,
+    node: &ast::VariableDeclaration<'a>,
+  ) {
+    for decl in &node.declarations {
       if let Some(init) = &decl.init {
-        match init.as_ref() {
+        match init {
           // Identify destructured assignments of `test` from `Deno`
-          ast::Expr::Ident(ident) => {
-            if ident.sym == "Deno"
-              && let ast::Pat::Object(object_pat) = &decl.name
+          ast::Expression::Identifier(ident) => {
+            if ident.name == "Deno"
+              && let ast::BindingPattern::ObjectPattern(object_pat) = &decl.id
             {
-              for prop in &object_pat.props {
-                match prop {
-                  ast::ObjectPatProp::Assign(prop) => {
-                    let name = prop.key.sym.to_string();
-                    if name == "test" {
-                      self.test_vars.insert(name);
-                    }
+              for prop in &object_pat.properties {
+                if prop.shorthand {
+                  if ident_key_name(&prop.key) == Some("test") {
+                    self.test_vars.insert("test".to_string());
                   }
-                  ast::ObjectPatProp::KeyValue(prop) => {
-                    if let ast::PropName::Ident(key_ident) = &prop.key
-                      && key_ident.sym == "test"
-                      && let ast::Pat::Ident(value_ident) = &prop.value.as_ref()
-                    {
-                      self.test_vars.insert(value_ident.id.sym.to_string());
-                    }
-                  }
-                  _ => (),
+                } else if ident_key_name(&prop.key) == Some("test")
+                  && let ast::BindingPattern::BindingIdentifier(value_ident) =
+                    &prop.value
+                {
+                  self.test_vars.insert(value_ident.name.to_string());
                 }
               }
             }
           }
           // Identify variable assignments where the init is `Deno.test`
-          ast::Expr::Member(member_expr) => {
-            if let ast::Expr::Ident(obj_ident) = member_expr.obj.as_ref()
-              && obj_ident.sym == "Deno"
-              && let ast::MemberProp::Ident(prop_ident) = &member_expr.prop
-              && prop_ident.sym == "test"
-              && let ast::Pat::Ident(binding_ident) = &decl.name
+          ast::Expression::StaticMemberExpression(member_expr) => {
+            if let ast::Expression::Identifier(obj_ident) = &member_expr.object
+              && obj_ident.name == "Deno"
+              && member_expr.property.name == "test"
+              && let ast::BindingPattern::BindingIdentifier(binding_ident) =
+                &decl.id
             {
-              self.test_vars.insert(binding_ident.id.sym.to_string());
+              self.test_vars.insert(binding_ident.name.to_string());
             }
           }
           _ => (),
@@ -369,47 +355,23 @@ impl Visit for DenoTestCollector {
 /// `TestStepCollector`, but instead of building a test hierarchy it pushes a
 /// "Run Test"/"Debug" code lens for each step (filtering by the enclosing
 /// top-level test `root_name`).
-struct DenoTestStepCollector<'a> {
-  code_lenses: &'a mut Vec<lsp::CodeLens>,
-  specifier: &'a ModuleSpecifier,
-  parsed_source: &'a ParsedSource,
-  root_name: &'a str,
+struct DenoTestStepCollector<'b> {
+  code_lenses: &'b mut Vec<lsp::CodeLens>,
+  specifier: &'b ModuleSpecifier,
+  text_info: &'b SourceTextInfo,
+  root_name: &'b str,
   maybe_test_context: Option<String>,
   vars: HashSet<String>,
   is_describe: bool,
 }
 
-impl Visit for DenoTestStepCollector<'_> {
-  fn visit_call_expr(&mut self, node: &ast::CallExpr) {
-    let ast::Callee::Expr(callee_expr) = &node.callee else {
-      return;
-    };
-    let mut prop_chain = ["", ""];
-    let mut current_segment = callee_expr.as_ref();
-    let mut rightmost_symbol_range = None;
-    for (i, name) in prop_chain.iter_mut().enumerate().rev() {
-      match current_segment {
-        ast::Expr::Ident(ident) => {
-          *name = ident.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| ident.range());
-          break;
-        }
-        ast::Expr::Member(member_expr) => {
-          if i == 0 {
-            return;
-          }
-          let ast::MemberProp::Ident(right) = &member_expr.prop else {
-            return;
-          };
-          *name = right.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| right.range());
-          current_segment = &member_expr.obj;
-        }
-        _ => return,
-      }
-    }
-    let Some(rightmost_symbol_range) = rightmost_symbol_range else {
-      debug_assert!(false, "rightmost symbol range should always be defined");
+impl<'a> Visit<'a> for DenoTestStepCollector<'_> {
+  // note: like the swc implementation, this does not visit the children
+  // of call expressions or variable declarations
+  fn visit_call_expression(&mut self, node: &ast::CallExpression<'a>) {
+    let Some((prop_chain, rightmost_symbol_range)) =
+      get_callee_prop_chain::<2>(&node.callee)
+    else {
       return;
     };
     // Only test steps are matched here: BDD `it(...)` inside a `describe`, a
@@ -427,7 +389,7 @@ impl Visit for DenoTestStepCollector<'_> {
     add_test_code_lenses(
       self.code_lenses,
       self.specifier,
-      self.parsed_source,
+      self.text_info,
       self.root_name,
       &rightmost_symbol_range,
     );
@@ -437,7 +399,7 @@ impl Visit for DenoTestStepCollector<'_> {
       collect_step_code_lenses(
         self.code_lenses,
         self.specifier,
-        self.parsed_source,
+        self.text_info,
         self.root_name,
         body,
         false,
@@ -445,55 +407,53 @@ impl Visit for DenoTestStepCollector<'_> {
     }
   }
 
-  fn visit_var_decl(&mut self, node: &ast::VarDecl) {
+  fn visit_variable_declaration(
+    &mut self,
+    node: &ast::VariableDeclaration<'a>,
+  ) {
     let Some(test_context) = &self.maybe_test_context else {
       return;
     };
-    for decl in &node.decls {
+    for decl in &node.declarations {
       let Some(init) = &decl.init else {
         continue;
       };
-      match init.as_ref() {
+      match init {
         // Identify destructured assignments of `step` from the test context.
-        ast::Expr::Ident(ident) => {
-          if ident.sym != *test_context {
+        ast::Expression::Identifier(ident) => {
+          if ident.name != test_context.as_str() {
             continue;
           }
-          let ast::Pat::Object(object_pat) = &decl.name else {
+          let ast::BindingPattern::ObjectPattern(object_pat) = &decl.id else {
             continue;
           };
-          for prop in &object_pat.props {
-            match prop {
-              ast::ObjectPatProp::Assign(prop) if prop.key.sym.eq("step") => {
-                self.vars.insert(prop.key.sym.to_string());
+          for prop in &object_pat.properties {
+            if prop.shorthand {
+              if ident_key_name(&prop.key) == Some("step") {
+                self.vars.insert("step".to_string());
               }
-              ast::ObjectPatProp::KeyValue(prop) => {
-                if let ast::PropName::Ident(key_ident) = &prop.key
-                  && key_ident.sym.eq("step")
-                  && let ast::Pat::Ident(value_ident) = &prop.value.as_ref()
-                {
-                  self.vars.insert(value_ident.id.sym.to_string());
-                }
-              }
-              _ => (),
+            } else if ident_key_name(&prop.key) == Some("step")
+              && let ast::BindingPattern::BindingIdentifier(value_ident) =
+                &prop.value
+            {
+              self.vars.insert(value_ident.name.to_string());
             }
           }
         }
         // Identify variable assignments where the init is test context `.step`.
-        ast::Expr::Member(member_expr) => {
-          let ast::Expr::Ident(obj_ident) = member_expr.obj.as_ref() else {
+        ast::Expression::StaticMemberExpression(member_expr) => {
+          let ast::Expression::Identifier(obj_ident) = &member_expr.object
+          else {
             continue;
           };
-          if obj_ident.sym != *test_context {
+          if obj_ident.name != test_context.as_str() {
             continue;
           }
-          let ast::MemberProp::Ident(prop_ident) = &member_expr.prop else {
-            continue;
-          };
-          if prop_ident.sym.eq("step")
-            && let ast::Pat::Ident(binding_ident) = &decl.name
+          if member_expr.property.name == "step"
+            && let ast::BindingPattern::BindingIdentifier(binding_ident) =
+              &decl.id
           {
-            self.vars.insert(binding_ident.id.sym.to_string());
+            self.vars.insert(binding_ident.name.to_string());
           }
         }
         _ => (),
@@ -644,13 +604,17 @@ pub async fn resolve_code_lens(
 
 pub fn collect_test(
   specifier: &ModuleSpecifier,
-  parsed_source: &ParsedSource,
+  parsed_source: &super::documents::LspParsedSource,
   _token: &CancellationToken,
 ) -> Result<Vec<lsp::CodeLens>, AnyError> {
   // TODO(nayeemrmn): Do cancellation checks while collecting tests.
-  let mut collector =
-    DenoTestCollector::new(specifier.clone(), parsed_source.clone());
-  parsed_source.program().visit_with(&mut collector);
+  let mut collector = DenoTestCollector::new(
+    specifier.clone(),
+    parsed_source.text_info_lazy().clone(),
+  );
+  parsed_source.with_parsed(|parsed_source| {
+    collector.visit_program(parsed_source.program());
+  });
   Ok(collector.take())
 }
 
@@ -775,18 +739,24 @@ mod tests {
 
       describe.skip("test describe skip", () => {});
     "#;
-    let parsed_module = deno_ast::parse_module(deno_ast::ParseParams {
-      specifier: specifier.clone(),
-      text: source.into(),
-      media_type: MediaType::TypeScript,
-      capture_tokens: true,
-      scope_analysis: true,
-      maybe_syntax: None,
-    })
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    let parsed_module = deno_ast::parse_module(
+      &allocator,
+      deno_ast::ParseParams {
+        specifier: specifier.clone(),
+        text: source.into(),
+        media_type: MediaType::TypeScript,
+        capture_tokens: true,
+        scope_analysis: true,
+        maybe_source_type: None,
+      },
+    )
     .unwrap();
-    let mut collector =
-      DenoTestCollector::new(specifier, parsed_module.clone());
-    parsed_module.program().visit_with(&mut collector);
+    let mut collector = DenoTestCollector::new(
+      specifier,
+      parsed_module.text_info_lazy().clone(),
+    );
+    collector.visit_program(parsed_module.program());
     assert_eq!(
       collector.take(),
       vec![
@@ -1293,18 +1263,24 @@ mod tests {
 
   fn collect_code_lenses(source: &str) -> Vec<lsp::CodeLens> {
     let specifier = resolve_url("https://deno.land/x/mod.ts").unwrap();
-    let parsed_module = deno_ast::parse_module(deno_ast::ParseParams {
-      specifier: specifier.clone(),
-      text: source.into(),
-      media_type: MediaType::TypeScript,
-      capture_tokens: true,
-      scope_analysis: true,
-      maybe_syntax: None,
-    })
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    let parsed_module = deno_ast::parse_module(
+      &allocator,
+      deno_ast::ParseParams {
+        specifier: specifier.clone(),
+        text: source.into(),
+        media_type: MediaType::TypeScript,
+        capture_tokens: true,
+        scope_analysis: true,
+        maybe_source_type: None,
+      },
+    )
     .unwrap();
-    let mut collector =
-      DenoTestCollector::new(specifier, parsed_module.clone());
-    parsed_module.program().visit_with(&mut collector);
+    let mut collector = DenoTestCollector::new(
+      specifier,
+      parsed_module.text_info_lazy().clone(),
+    );
+    collector.visit_program(parsed_module.program());
     collector.take()
   }
 

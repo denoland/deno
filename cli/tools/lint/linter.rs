@@ -9,6 +9,7 @@ use std::sync::Arc;
 use ::tokio_util::sync::CancellationToken;
 use deno_ast::MediaType;
 use deno_ast::ModuleSpecifier;
+use deno_ast::ParseDiagnostic;
 use deno_ast::ParsedSource;
 use deno_ast::SourceTextInfo;
 use deno_core::anyhow::Context;
@@ -34,6 +35,63 @@ use super::rules::PackageLintRule;
 use crate::sys::CliSys;
 use crate::util::fs::specifier_from_file_path;
 use crate::util::text_encoding::Utf16Map;
+
+/// The source of a linted file.
+///
+/// The oxc based `ParsedSource` borrows from an arena allocator, so this
+/// holds the information about the parsed source that's needed after linting.
+pub struct LintedSource {
+  text_info: SourceTextInfo,
+  diagnostics: Vec<ParseDiagnostic>,
+}
+
+impl LintedSource {
+  fn from_parsed_source(parsed_source: &ParsedSource) -> Self {
+    Self {
+      text_info: parsed_source.text_info_lazy().clone(),
+      diagnostics: parsed_source.diagnostics().clone(),
+    }
+  }
+
+  pub fn text(&self) -> &str {
+    self.text_info.text_str()
+  }
+
+  pub fn text_info_lazy(&self) -> &SourceTextInfo {
+    &self.text_info
+  }
+
+  /// Non-fatal parse diagnostics.
+  pub fn diagnostics(&self) -> &Vec<ParseDiagnostic> {
+    &self.diagnostics
+  }
+}
+
+/// Parses and lints a file (equivalent to `deno_lint::linter::Linter::lint_file`,
+/// but also provides back information about the parsed source).
+fn lint_file_with_source(
+  linter: &DenoLintLinter,
+  options: LintFileOptions,
+) -> Result<(LintedSource, Vec<LintDiagnostic>), ParseDiagnostic> {
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let parsed_source = deno_ast::parse_program(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: options.specifier,
+      text: options.source_code.into(),
+      media_type: options.media_type,
+      capture_tokens: true,
+      scope_analysis: true,
+      maybe_source_type: None,
+    },
+  )?;
+  let diagnostics = linter.lint_with_ast(
+    &parsed_source,
+    options.config,
+    options.external_linter,
+  );
+  Ok((LintedSource::from_parsed_source(&parsed_source), diagnostics))
+}
 
 pub struct CliLinterOptions {
   pub configured_rules: ConfiguredRules,
@@ -126,7 +184,7 @@ impl CliLinter {
     file_path: &Path,
     source_code: String,
     ext: Option<&str>,
-  ) -> Result<(ParsedSource, Vec<LintDiagnostic>), AnyError> {
+  ) -> Result<(LintedSource, Vec<LintDiagnostic>), AnyError> {
     let specifier = specifier_from_file_path(file_path)?;
     let media_type = if let Some(ext) = ext {
       MediaType::from_str(&format!("placeholder.{ext}"))
@@ -148,16 +206,17 @@ impl CliLinter {
         external_linter_container,
       )
     } else {
-      let (source, diagnostics) = self
-        .linter
-        .lint_file(LintFileOptions {
+      let (source, diagnostics) = lint_file_with_source(
+        &self.linter,
+        LintFileOptions {
           specifier,
           media_type,
           source_code,
           config: self.deno_lint_config.clone(),
           external_linter: external_linter_container.get_callback(),
-        })
-        .map_err(AnyError::from)?;
+        },
+      )
+      .map_err(AnyError::from)?;
 
       if let Some(err) = external_linter_container.take_error() {
         return Err(err);
@@ -174,15 +233,18 @@ impl CliLinter {
     source_code: String,
     file_path: &Path,
     external_linter_container: ExternalLinterContainer,
-  ) -> Result<(ParsedSource, Vec<LintDiagnostic>), deno_core::anyhow::Error> {
+  ) -> Result<(LintedSource, Vec<LintDiagnostic>), deno_core::anyhow::Error> {
     // initial lint
-    let (source, diagnostics) = self.linter.lint_file(LintFileOptions {
-      specifier: specifier.clone(),
-      media_type,
-      source_code,
-      config: self.deno_lint_config.clone(),
-      external_linter: external_linter_container.get_callback(),
-    })?;
+    let (source, diagnostics) = lint_file_with_source(
+      &self.linter,
+      LintFileOptions {
+        specifier: specifier.clone(),
+        media_type,
+        source_code,
+        config: self.deno_lint_config.clone(),
+        external_linter: external_linter_container.get_callback(),
+      },
+    )?;
 
     if let Some(err) = external_linter_container.take_error() {
       return Err(err);
@@ -247,23 +309,26 @@ fn apply_lint_fixes_and_relint(
   media_type: MediaType,
   linter: &DenoLintLinter,
   config: DenoLintConfig,
-  original_source: &ParsedSource,
+  original_source: &LintedSource,
   diagnostics: &[LintDiagnostic],
   external_linter_container: &ExternalLinterContainer,
-) -> Result<Option<(ParsedSource, Vec<LintDiagnostic>)>, AnyError> {
+) -> Result<Option<(LintedSource, Vec<LintDiagnostic>)>, AnyError> {
   let text_info = original_source.text_info_lazy();
   let Some(new_text) = apply_lint_fixes(text_info, diagnostics) else {
     return Ok(None);
   };
 
   let lint_with_text = |new_text: String| {
-    let (source, diagnostics) = linter.lint_file(LintFileOptions {
-      specifier: specifier.clone(),
-      source_code: new_text,
-      media_type,
-      config: config.clone(),
-      external_linter: external_linter_container.get_callback(),
-    })?;
+    let (source, diagnostics) = lint_file_with_source(
+      linter,
+      LintFileOptions {
+        specifier: specifier.clone(),
+        source_code: new_text,
+        media_type,
+        config: config.clone(),
+        external_linter: external_linter_container.get_callback(),
+      },
+    )?;
     let mut new_diagnostics = source.diagnostics().clone();
     new_diagnostics.retain(|d| !original_source.diagnostics().contains(d));
     if let Some(diagnostic) = new_diagnostics.pop() {
@@ -289,9 +354,8 @@ fn apply_lint_fixes_and_relint(
         if success {
           let mut changes_text = String::new();
           for change in &lint_fix.changes {
-            let utf8_start =
-              (change.range.start - text_info.range().start) as u32;
-            let utf8_end = (change.range.end - text_info.range().start) as u32;
+            let utf8_start = change.range.start;
+            let utf8_end = change.range.end;
             let utf16_start = utf16_map
               .utf8_to_utf16_offset(utf8_start.into())
               .unwrap_or(utf8_start.into());
@@ -332,14 +396,13 @@ fn apply_lint_fixes(
     return None;
   }
 
-  let file_start = text_info.range().start;
   let quick_fixes = diagnostics
     .iter()
     // use the first quick fix
     .filter_map(|d| d.details.fixes.first())
     .flat_map(|fix| fix.changes.iter())
     .map(|change| deno_ast::TextChange {
-      range: change.range.as_byte_range(file_start),
+      range: change.range.start as usize..change.range.end as usize,
       new_text: change.new_text.to_string(),
     })
     .collect::<Vec<_>>();
@@ -388,7 +451,7 @@ fn filter_overlapping_text_changes(
 
 fn run_plugins(
   plugin_runner: Arc<PluginHostProxy>,
-  parsed_source: ParsedSource,
+  parsed_source: &ParsedSource,
   file_path: PathBuf,
   maybe_token: Option<CancellationToken>,
 ) -> Result<ExternalLinterResult, AnyError> {
@@ -399,11 +462,10 @@ fn run_plugins(
     .map(Cow::from)
     .collect();
 
+  let utf16_map = Utf16Map::new(parsed_source.text().as_ref());
+  let serialized_ast =
+    plugin_runner.serialize_ast(parsed_source, &utf16_map)?;
   let fut = async move {
-    let utf16_map = Utf16Map::new(parsed_source.text().as_ref());
-    let serialized_ast =
-      plugin_runner.serialize_ast(&parsed_source, &utf16_map)?;
-
     plugins::run_rules_for_ast(
       &plugin_runner,
       &file_path,
@@ -441,7 +503,7 @@ impl ExternalLinterContainer {
     if let Some(plugin_runner) = maybe_plugin_runner {
       s.error = Some(Arc::new(Mutex::new(None)));
       let error_ = s.error.clone();
-      let cb = Arc::new(move |parsed_source: ParsedSource| {
+      let cb = Arc::new(move |parsed_source: &ParsedSource| {
         let token_ = maybe_token.clone();
         let file_path =
           match deno_path_util::url_to_file_path(parsed_source.specifier()) {

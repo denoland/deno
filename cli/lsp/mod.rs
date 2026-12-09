@@ -15,7 +15,7 @@ mod compiler_options;
 mod completions;
 mod config;
 mod diagnostics;
-mod documents;
+pub(crate) mod documents;
 mod jsr;
 pub mod language_server;
 mod lint;

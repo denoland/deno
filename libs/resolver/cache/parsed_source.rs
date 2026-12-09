@@ -1,17 +1,20 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+use std::collections::HashMap;
+
+use deno_ast::OwnedParsedSource;
 use deno_ast::ParsedSource;
+use deno_ast::oxc::allocator::Allocator;
+use deno_graph::analysis::ModuleInfo;
 use deno_graph::ast::CapturingEsParser;
 use deno_graph::ast::DefaultEsParser;
 use deno_graph::ast::EsParser;
-use deno_graph::ast::ParsedSourceStore;
+use deno_graph::ast::ParserModuleAnalyzer;
 use deno_media_type::MediaType;
 use url::Url;
 
 /// Lazily parses JS/TS sources from a `deno_graph::ModuleGraph` given
-/// a `ParsedSourceCache`. Note that deno_graph doesn't necessarily cause
-/// files to end up in the `ParsedSourceCache` because it might have all
-/// the information it needs via caching in order to skip parsing.
+/// a `ParsedSourceCache`.
 #[derive(Clone, Copy)]
 pub struct LazyGraphSourceParser<'a> {
   cache: &'a ParsedSourceCache,
@@ -30,17 +33,18 @@ impl<'a> LazyGraphSourceParser<'a> {
     clippy::result_large_err,
     reason = "ParseDiagnostic is intentionally large"
   )]
-  pub fn get_or_parse_source(
+  pub fn get_or_parse_source<'b>(
     &self,
+    allocator: &'b Allocator,
     module_specifier: &Url,
-  ) -> Result<Option<ParsedSource>, deno_ast::ParseDiagnostic> {
+  ) -> Result<Option<ParsedSource<'b>>, deno_ast::ParseDiagnostic> {
     let Some(deno_graph::Module::Js(module)) = self.graph.get(module_specifier)
     else {
       return Ok(None);
     };
     self
       .cache
-      .get_parsed_source_from_js_module(module)
+      .get_parsed_source_from_js_module(allocator, module)
       .map(Some)
   }
 }
@@ -54,9 +58,18 @@ type ArcStr = std::sync::Arc<str>;
 #[allow(clippy::disallowed_types, reason = "definition")]
 pub type ParsedSourceCacheRc = deno_maybe_sync::MaybeArc<ParsedSourceCache>;
 
+/// Stores parsed sources so that a module that was parsed for module
+/// analysis while building the graph doesn't need to be parsed again
+/// in order to be transpiled.
+///
+/// With the oxc based deno_ast, a `ParsedSource` borrows from an arena
+/// allocator, so this stores `OwnedParsedSource`s, which own their allocator.
+/// Those can't be cloned, so a stored parsed source can only be taken out of
+/// the cache (see `remove_or_parse_module`). Other methods always parse into
+/// the provided allocator.
 #[derive(Debug, Default)]
 pub struct ParsedSourceCache {
-  sources: deno_maybe_sync::MaybeDashMap<Url, ParsedSource>,
+  sources: parking_lot::Mutex<HashMap<Url, OwnedParsedSource>>,
 }
 
 impl ParsedSourceCache {
@@ -64,11 +77,13 @@ impl ParsedSourceCache {
     clippy::result_large_err,
     reason = "ParseDiagnostic is intentionally large"
   )]
-  pub fn get_parsed_source_from_js_module(
+  pub fn get_parsed_source_from_js_module<'a>(
     &self,
+    allocator: &'a Allocator,
     module: &deno_graph::JsModule,
-  ) -> Result<ParsedSource, deno_ast::ParseDiagnostic> {
+  ) -> Result<ParsedSource<'a>, deno_ast::ParseDiagnostic> {
     self.get_matching_parsed_source(
+      allocator,
       &module.specifier,
       module.media_type,
       module.source.text.clone(),
@@ -79,22 +94,45 @@ impl ParsedSourceCache {
     clippy::result_large_err,
     reason = "ParseDiagnostic is intentionally large"
   )]
-  pub fn get_matching_parsed_source(
+  pub fn get_matching_parsed_source<'a>(
+    &self,
+    allocator: &'a Allocator,
+    specifier: &Url,
+    media_type: MediaType,
+    source: ArcStr,
+  ) -> Result<ParsedSource<'a>, deno_ast::ParseDiagnostic> {
+    DefaultEsParser.parse_program(
+      allocator,
+      deno_graph::ast::ParseOptions {
+        specifier,
+        source,
+        media_type,
+        scope_analysis: false,
+      },
+    )
+  }
+
+  /// Parses the module, analyzes it, then stores the parsed source in
+  /// the cache so it can be reused for transpiling.
+  #[allow(
+    clippy::result_large_err,
+    reason = "ParseDiagnostic is intentionally large"
+  )]
+  pub fn parse_and_analyze_module(
     &self,
     specifier: &Url,
     media_type: MediaType,
     source: ArcStr,
-  ) -> Result<ParsedSource, deno_ast::ParseDiagnostic> {
-    let parser = self.as_capturing_parser();
-    // this will conditionally parse because it's using a CapturingEsParser
-    parser.parse_program(deno_graph::ast::ParseOptions {
-      specifier,
-      source,
-      media_type,
-      scope_analysis: false,
-    })
+  ) -> Result<ModuleInfo, deno_ast::ParseDiagnostic> {
+    let parsed_source = parse_owned(specifier, media_type, source)?;
+    let module_info =
+      parsed_source.with_parsed_source(ParserModuleAnalyzer::module_info);
+    self.sources.lock().insert(specifier.clone(), parsed_source);
+    Ok(module_info)
   }
 
+  /// Takes the parsed source out of the cache if it matches the provided
+  /// source, or otherwise parses it.
   #[allow(
     clippy::result_large_err,
     clippy::disallowed_types,
@@ -105,8 +143,9 @@ impl ParsedSourceCache {
     specifier: &Url,
     media_type: MediaType,
     source: ArcStr,
-  ) -> Result<ParsedSource, deno_ast::ParseDiagnostic> {
-    if let Some(parsed_source) = self.remove_parsed_source(specifier)
+  ) -> Result<OwnedParsedSource, deno_ast::ParseDiagnostic> {
+    let maybe_parsed_source = self.sources.lock().remove(specifier);
+    if let Some(parsed_source) = maybe_parsed_source
       && parsed_source.media_type() == media_type
       && parsed_source.text().as_ref() == source.as_ref()
     {
@@ -114,29 +153,22 @@ impl ParsedSourceCache {
       log::debug!("Removed parsed source: {}", specifier);
       return Ok(parsed_source);
     }
-    let options = deno_graph::ast::ParseOptions {
-      specifier,
-      source,
-      media_type,
-      scope_analysis: false,
-    };
-    DefaultEsParser.parse_program(options)
+    parse_owned(specifier, media_type, source)
   }
 
   /// Frees the parsed source from memory.
   pub fn free(&self, specifier: &Url) {
-    self.sources.remove(specifier);
+    self.sources.lock().remove(specifier);
   }
 
-  /// Fress all parsed sources from memory.
+  /// Frees all parsed sources from memory.
   pub fn free_all(&self) {
-    self.sources.clear();
+    self.sources.lock().clear();
   }
 
-  /// Creates a parser that will reuse a ParsedSource from the store
-  /// if it exists, or else parse.
+  /// Creates a parser for use with deno_graph.
   pub fn as_capturing_parser(&self) -> CapturingEsParser<'_> {
-    CapturingEsParser::new(None, self)
+    CapturingEsParser::new(None)
   }
 
   #[allow(
@@ -144,46 +176,26 @@ impl ParsedSourceCache {
     reason = "is_empty is not needed for this type"
   )]
   pub fn len(&self) -> usize {
-    self.sources.len()
+    self.sources.lock().len()
   }
 }
 
-/// It's ok that this is racy since in non-LSP situations
-/// this will only ever store one form of a parsed source
-/// and in LSP settings the concurrency will be enforced
-/// at a higher level to ensure this will have the latest
-/// parsed source.
-impl ParsedSourceStore for ParsedSourceCache {
-  fn set_parsed_source(
-    &self,
-    specifier: Url,
-    parsed_source: ParsedSource,
-  ) -> Option<ParsedSource> {
-    self.sources.insert(specifier, parsed_source)
-  }
-
-  fn get_parsed_source(&self, specifier: &Url) -> Option<ParsedSource> {
-    self.sources.get(specifier).map(|p| p.clone())
-  }
-
-  fn remove_parsed_source(&self, specifier: &Url) -> Option<ParsedSource> {
-    self.sources.remove(specifier).map(|(_, p)| p)
-  }
-
-  fn get_scope_analysis_parsed_source(
-    &self,
-    specifier: &Url,
-  ) -> Option<ParsedSource> {
-    {
-      let parsed_source = self.sources.get(specifier)?;
-      if parsed_source.has_scope_analysis() {
-        return Some(parsed_source.clone());
-      }
-    }
-    // upgrade to have scope analysis
-    let (specifier, parsed_source) = self.sources.remove(specifier)?;
-    let parsed_source = parsed_source.into_with_scope_analysis();
-    self.sources.insert(specifier, parsed_source.clone());
-    Some(parsed_source)
-  }
+#[allow(
+  clippy::result_large_err,
+  reason = "ParseDiagnostic is intentionally large"
+)]
+fn parse_owned(
+  specifier: &Url,
+  media_type: MediaType,
+  source: ArcStr,
+) -> Result<OwnedParsedSource, deno_ast::ParseDiagnostic> {
+  // keep in sync with DefaultEsParser
+  OwnedParsedSource::parse_program(deno_ast::ParseParams {
+    specifier: specifier.clone(),
+    text: source,
+    media_type,
+    capture_tokens: false,
+    scope_analysis: false,
+    maybe_source_type: None,
+  })
 }

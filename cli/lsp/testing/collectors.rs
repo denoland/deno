@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use deno_ast::SourceRangedForSpanned;
 use deno_ast::SourceTextInfo;
-use deno_ast::swc::ast;
-use deno_ast::swc::ecma_visit::Visit;
-use deno_ast::swc::ecma_visit::VisitWith;
+use deno_ast::oxc::ast::ast;
+use deno_ast::oxc::ast_visit::Visit;
+use deno_ast::oxc::ast_visit::walk;
+use deno_ast::oxc::span::Span;
+use deno_ast::oxc::syntax::scope::ScopeFlags;
 use deno_core::ModuleSpecifier;
 use lsp::Range;
 use tower_lsp::lsp_types as lsp;
@@ -15,9 +16,31 @@ use tower_lsp::lsp_types as lsp;
 use super::definitions::TestModule;
 use crate::lsp::analysis::source_range_to_lsp_range;
 
-/// Parse an arrow expression for any test steps and return them.
+pub(crate) fn string_lit_lossy(lit: &ast::StringLiteral) -> String {
+  use deno_ast::JSStrExt;
+  lit.value.to_string_lossy()
+}
+
+/// Gets the name of a non-computed identifier property key.
+pub(crate) fn ident_key_name<'b>(key: &'b ast::PropertyKey) -> Option<&'b str> {
+  match key {
+    ast::PropertyKey::StaticIdentifier(ident) => Some(ident.name.as_str()),
+    _ => None,
+  }
+}
+
+/// Gets the first argument's expression (ignoring a spread like swc did).
+pub(crate) fn arg_expr<'b, 'a>(
+  arg: Option<&'b ast::Argument<'a>>,
+) -> Option<&'b ast::Expression<'a>> {
+  match arg? {
+    ast::Argument::SpreadElement(spread) => Some(&spread.argument),
+    arg => arg.as_expression(),
+  }
+}
+
 fn visit_arrow(
-  arrow_expr: &ast::ArrowExpr,
+  arrow_expr: &ast::ArrowFunctionExpression,
   parent_id: &str,
   text_info: &SourceTextInfo,
   test_module: &mut TestModule,
@@ -26,7 +49,9 @@ fn visit_arrow(
   let (maybe_test_context, maybe_step_var) = if is_describe {
     (None, None)
   } else {
-    match parse_test_context_param(arrow_expr.params.first()) {
+    match parse_test_context_param(
+      arrow_expr.params.items.first().map(|p| &p.pattern),
+    ) {
       Some(r) => r,
       None => return,
     }
@@ -39,10 +64,9 @@ fn visit_arrow(
     test_module,
     is_describe,
   );
-  arrow_expr.body.visit_with(&mut collector);
+  collector.visit_arrow_function_body(&arrow_expr.body);
 }
 
-/// Parse a function for any test steps and return them.
 fn visit_fn(
   function: &ast::Function,
   parent_id: &str,
@@ -53,7 +77,9 @@ fn visit_fn(
   let (maybe_test_context, maybe_step_var) = if is_describe {
     (None, None)
   } else {
-    match parse_test_context_param(function.params.first().map(|p| &p.pat)) {
+    match parse_test_context_param(
+      function.params.items.first().map(|p| &p.pattern),
+    ) {
       Some(r) => r,
       None => return,
     }
@@ -66,63 +92,60 @@ fn visit_fn(
     test_module,
     is_describe,
   );
-  function.body.visit_with(&mut collector);
+  if let Some(body) = &function.body {
+    collector.visit_function_body(body);
+  }
 }
 
-/// Parse a param of a test function for the test context binding, or any
-/// destructuring of a `steps` method from the test context.
+// Deno.test(async (t) => {})
+// Deno.test(async function (t) {})
+// Deno.test(async ({ step }) => {})
+// Deno.test(async function ({ step }) {})
+// Deno.test(async ({ step: s }) => {})
+// Deno.test(async function ({ step: s }) {})
+// Deno.test(async ({ ...t }) => {})
+// Deno.test(async function ({ ...t }) {})
 pub(crate) fn parse_test_context_param(
-  param: Option<&ast::Pat>,
+  param: Option<&ast::BindingPattern>,
 ) -> Option<(Option<String>, Option<String>)> {
   let mut maybe_test_context = None;
   let mut maybe_step_var = None;
   match param {
-    // handles `(testContext)`
-    Some(ast::Pat::Ident(binding_ident)) => {
-      maybe_test_context = Some(binding_ident.id.sym.to_string());
+    Some(ast::BindingPattern::BindingIdentifier(binding_ident)) => {
+      maybe_test_context = Some(binding_ident.name.to_string());
     }
-    Some(ast::Pat::Object(object_pattern)) => {
-      for prop in &object_pattern.props {
-        match prop {
-          ast::ObjectPatProp::KeyValue(key_value_pat_prop) => {
-            match &key_value_pat_prop.key {
-              // handles `({ step: s })`
-              ast::PropName::Ident(ident) if ident.sym.eq("step") => {
-                if let ast::Pat::Ident(ident) =
-                  key_value_pat_prop.value.as_ref()
-                {
-                  maybe_step_var = Some(ident.id.sym.to_string());
-                }
-                break;
-              }
-              // handles `({ "step": s })`
-              ast::PropName::Str(string) if string.value.eq("step") => {
-                if let ast::Pat::Ident(ident) =
-                  key_value_pat_prop.value.as_ref()
-                {
-                  maybe_step_var = Some(ident.id.sym.to_string());
-                }
-                break;
-              }
-              _ => (),
-            }
-          }
-          // handles `({ step = something })`
-          ast::ObjectPatProp::Assign(assign_pat_prop)
-            if assign_pat_prop.key.sym.eq("step") =>
-          {
+    Some(ast::BindingPattern::ObjectPattern(object_pattern)) => {
+      let mut did_break = false;
+      for prop in &object_pattern.properties {
+        if prop.shorthand {
+          // `{ step }` or `{ step = value }`
+          if ident_key_name(&prop.key) == Some("step") {
             maybe_step_var = Some("step".to_string());
+            did_break = true;
             break;
           }
-          // handles `({ ...ctx })`
-          ast::ObjectPatProp::Rest(rest_pat) => {
-            if let ast::Pat::Ident(ident) = rest_pat.arg.as_ref() {
-              maybe_test_context = Some(ident.id.sym.to_string());
-            }
-            break;
-          }
-          _ => (),
+          continue;
         }
+        let is_step_key = match &prop.key {
+          ast::PropertyKey::StaticIdentifier(ident) => ident.name == "step",
+          ast::PropertyKey::StaticStringLiteral(string) => {
+            string.value.as_str() == Some("step")
+          }
+          _ => false,
+        };
+        if is_step_key {
+          if let ast::BindingPattern::BindingIdentifier(ident) = &prop.value {
+            maybe_step_var = Some(ident.name.to_string());
+          }
+          did_break = true;
+          break;
+        }
+      }
+      if !did_break
+        && let Some(rest) = &object_pattern.rest
+        && let ast::BindingPattern::BindingIdentifier(ident) = &rest.argument
+      {
+        maybe_test_context = Some(ident.name.to_string());
       }
     }
     _ => return None,
@@ -134,45 +157,58 @@ pub(crate) fn parse_test_context_param(
   }
 }
 
-/// Check a call expression of a test or test step to determine the name of the
-/// test or test step as well as any sub steps.
+/// Gets the name from a template literal with only a single quasi.
+pub(crate) fn tpl_single_quasi_raw(tpl: &ast::TemplateLiteral) -> Option<String> {
+  if tpl.quasis.len() == 1 {
+    Some(tpl.quasis[0].value.raw.to_string())
+  } else {
+    None
+  }
+}
+
+/// Whether the property is a plain `key: value` property.
+pub(crate) fn is_key_value_prop(prop: &ast::ObjectProperty) -> bool {
+  prop.kind == ast::PropertyKind::Init && !prop.method && !prop.shorthand
+}
+
 fn visit_call_expr(
-  node: &ast::CallExpr,
-  fns: Option<&HashMap<String, ast::Function>>,
+  node: &ast::CallExpression,
+  fns: Option<&HashMap<String, &ast::Function>>,
   range: Range,
   parent_id: Option<&str>,
   text_info: &SourceTextInfo,
   test_module: &mut TestModule,
   is_describe: bool,
 ) {
+  // Don't recurse into describe blocks within describe blocks.
   let should_recurse = !(is_describe && parent_id.is_some());
-  if let Some(expr) = node.args.first().map(|es| es.expr.as_ref()) {
+  if let Some(expr) = arg_expr(node.arguments.first()) {
     match expr {
-      ast::Expr::Object(obj_lit) => {
+      ast::Expression::ObjectExpression(obj_lit) => {
         let mut maybe_name = None;
-        for prop in &obj_lit.props {
-          let ast::PropOrSpread::Prop(prop) = prop else {
+        for prop in &obj_lit.properties {
+          let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
             continue;
           };
-          let ast::Prop::KeyValue(key_value_prop) = prop.as_ref() else {
+          if !is_key_value_prop(prop) {
             continue;
-          };
-          let ast::PropName::Ident(ast::IdentName { sym, .. }) =
-            &key_value_prop.key
-          else {
+          }
+          let Some(sym) = ident_key_name(&prop.key) else {
             continue;
           };
           if sym == "name" {
-            match key_value_prop.value.as_ref() {
+            match &prop.value {
               // matches string literals (e.g. "test name" or
               // 'test name')
-              ast::Expr::Lit(ast::Lit::Str(lit_str)) => {
-                maybe_name = Some(lit_str.value.to_string_lossy().to_string());
+              ast::Expression::StringLiteral(lit_str) => {
+                maybe_name = Some(string_lit_lossy(lit_str));
               }
               // matches template literals with only a single quasis
               // (e.g. `test name`)
-              ast::Expr::Tpl(tpl) if tpl.quasis.len() == 1 => {
-                maybe_name = Some(tpl.quasis[0].raw.to_string());
+              ast::Expression::TemplateLiteral(tpl) => {
+                if let Some(name) = tpl_single_quasi_raw(tpl) {
+                  maybe_name = Some(name);
+                }
               }
               _ => {}
             }
@@ -192,66 +228,41 @@ fn visit_call_expr(
         if !should_recurse {
           return;
         }
-        for prop in &obj_lit.props {
-          let ast::PropOrSpread::Prop(prop) = prop else {
+        for prop in &obj_lit.properties {
+          let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
             continue;
           };
-          match prop.as_ref() {
-            ast::Prop::KeyValue(key_value_prop) => {
-              let ast::PropName::Ident(ast::IdentName { sym, .. }) =
-                &key_value_prop.key
-              else {
-                continue;
-              };
-              if sym == "fn" {
-                match key_value_prop.value.as_ref() {
-                  ast::Expr::Arrow(arrow_expr) => {
-                    visit_arrow(
-                      arrow_expr,
-                      &id,
-                      text_info,
-                      test_module,
-                      is_describe,
-                    );
-                  }
-                  ast::Expr::Fn(fn_expr) => {
-                    visit_fn(
-                      &fn_expr.function,
-                      &id,
-                      text_info,
-                      test_module,
-                      is_describe,
-                    );
-                  }
-                  _ => {}
-                }
-                break;
-              }
+          if prop.shorthand || prop.kind != ast::PropertyKind::Init {
+            continue;
+          }
+          let Some(sym) = ident_key_name(&prop.key) else {
+            continue;
+          };
+          if sym != "fn" {
+            continue;
+          }
+          if prop.method {
+            if let ast::Expression::FunctionExpression(function) = &prop.value
+            {
+              visit_fn(function, &id, text_info, test_module, is_describe);
             }
-            ast::Prop::Method(method_prop) => {
-              let ast::PropName::Ident(ast::IdentName { sym, .. }) =
-                &method_prop.key
-              else {
-                continue;
-              };
-              if sym == "fn" {
-                visit_fn(
-                  &method_prop.function,
-                  &id,
-                  text_info,
-                  test_module,
-                  is_describe,
-                );
-                break;
-              }
+            break;
+          }
+          match &prop.value {
+            ast::Expression::ArrowFunctionExpression(arrow_expr) => {
+              visit_arrow(arrow_expr, &id, text_info, test_module, is_describe);
+            }
+            ast::Expression::FunctionExpression(fn_expr) => {
+              visit_fn(fn_expr, &id, text_info, test_module, is_describe);
             }
             _ => {}
           }
+          break;
         }
       }
-      ast::Expr::Fn(fn_expr) => {
-        if let Some(ast::Ident { sym, .. }) = fn_expr.ident.as_ref() {
-          let name = sym.to_string();
+      ast::Expression::FunctionExpression(fn_expr) => {
+        if let Some(ident) = fn_expr.id.as_ref() {
+          let name = ident.name.to_string();
           let (id, _) = test_module.register(
             name,
             Some(range),
@@ -261,11 +272,11 @@ fn visit_call_expr(
           if !should_recurse {
             return;
           }
-          visit_fn(&fn_expr.function, &id, text_info, test_module, is_describe);
+          visit_fn(fn_expr, &id, text_info, test_module, is_describe);
         }
       }
-      ast::Expr::Lit(ast::Lit::Str(lit_str)) => {
-        let name = lit_str.value.to_string_lossy().to_string();
+      ast::Expression::StringLiteral(lit_str) => {
+        let name = string_lit_lossy(lit_str);
         let (id, _) = test_module.register(
           name,
           Some(range),
@@ -275,25 +286,18 @@ fn visit_call_expr(
         if !should_recurse {
           return;
         }
-        match node.args.get(1).map(|es| es.expr.as_ref()) {
-          Some(ast::Expr::Fn(fn_expr)) => {
-            visit_fn(
-              &fn_expr.function,
-              &id,
-              text_info,
-              test_module,
-              is_describe,
-            );
+        match arg_expr(node.arguments.get(1)) {
+          Some(ast::Expression::FunctionExpression(fn_expr)) => {
+            visit_fn(fn_expr, &id, text_info, test_module, is_describe);
           }
-          Some(ast::Expr::Arrow(arrow_expr)) => {
+          Some(ast::Expression::ArrowFunctionExpression(arrow_expr)) => {
             visit_arrow(arrow_expr, &id, text_info, test_module, is_describe);
           }
           _ => {}
         }
       }
-      ast::Expr::Tpl(tpl) => {
-        if tpl.quasis.len() == 1 {
-          let name = tpl.quasis[0].raw.to_string();
+      ast::Expression::TemplateLiteral(tpl) => {
+        if let Some(name) = tpl_single_quasi_raw(tpl) {
           let (id, _) = test_module.register(
             name,
             Some(range),
@@ -303,25 +307,19 @@ fn visit_call_expr(
           if !should_recurse {
             return;
           }
-          match node.args.get(1).map(|es| es.expr.as_ref()) {
-            Some(ast::Expr::Fn(fn_expr)) => {
-              visit_fn(
-                &fn_expr.function,
-                &id,
-                text_info,
-                test_module,
-                is_describe,
-              );
+          match arg_expr(node.arguments.get(1)) {
+            Some(ast::Expression::FunctionExpression(fn_expr)) => {
+              visit_fn(fn_expr, &id, text_info, test_module, is_describe);
             }
-            Some(ast::Expr::Arrow(arrow_expr)) => {
+            Some(ast::Expression::ArrowFunctionExpression(arrow_expr)) => {
               visit_arrow(arrow_expr, &id, text_info, test_module, is_describe);
             }
             _ => {}
           }
         }
       }
-      ast::Expr::Ident(ident) => {
-        let name = ident.sym.to_string();
+      ast::Expression::Identifier(ident) => {
+        let name = ident.name.to_string();
         if let Some(fn_expr) = fns.and_then(|fns| fns.get(&name)) {
           let (parent_id, _) = test_module.register(
             name,
@@ -337,8 +335,8 @@ fn visit_call_expr(
       }
       _ => {
         if parent_id.is_none() {
-          let node_range = node.range();
-          let indexes = text_info.line_and_column_display(node_range.start);
+          let indexes =
+            text_info.line_and_column_display(node.span.start as usize);
           test_module.register(
             format!("Test {}:{}", indexes.line_number, indexes.column_number),
             Some(range),
@@ -349,6 +347,40 @@ fn visit_call_expr(
       }
     }
   }
+}
+
+/// Gets the property chain of a callee (ex. `Deno.test` -> `["Deno", "test"]`)
+/// along with the range of the rightmost symbol.
+pub(crate) fn get_callee_prop_chain<'b, const N: usize>(
+  callee: &'b ast::Expression,
+) -> Option<([&'b str; N], Span)> {
+  let mut prop_chain = [""; N];
+  let mut current_segment = callee;
+  let mut rightmost_symbol_range = None;
+  for (i, name) in prop_chain.iter_mut().enumerate().rev() {
+    match current_segment {
+      ast::Expression::Identifier(ident) => {
+        *name = ident.name.as_str();
+        rightmost_symbol_range.get_or_insert(ident.span);
+        break;
+      }
+      ast::Expression::StaticMemberExpression(member_expr) => {
+        if i == 0 {
+          return None;
+        }
+        let right = &member_expr.property;
+        *name = right.name.as_str();
+        rightmost_symbol_range.get_or_insert(right.span);
+        current_segment = &member_expr.object;
+      }
+      _ => return None,
+    }
+  }
+  let Some(rightmost_symbol_range) = rightmost_symbol_range else {
+    debug_assert!(false, "rightmost symbol range should always be defined");
+    return None;
+  };
+  Some((prop_chain, rightmost_symbol_range))
 }
 
 /// A structure which can be used to walk a branch of AST determining if the
@@ -386,37 +418,13 @@ impl<'a> TestStepCollector<'a> {
   }
 }
 
-impl Visit for TestStepCollector<'_> {
-  fn visit_call_expr(&mut self, node: &ast::CallExpr) {
-    let ast::Callee::Expr(callee_expr) = &node.callee else {
-      return;
-    };
-    let mut prop_chain = ["", ""];
-    let mut current_segment = callee_expr.as_ref();
-    let mut rightmost_symbol_range = None;
-    for (i, name) in prop_chain.iter_mut().enumerate().rev() {
-      match current_segment {
-        ast::Expr::Ident(ident) => {
-          *name = ident.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| ident.range());
-          break;
-        }
-        ast::Expr::Member(member_expr) => {
-          if i == 0 {
-            return;
-          }
-          let ast::MemberProp::Ident(right) = &member_expr.prop else {
-            return;
-          };
-          *name = right.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| right.range());
-          current_segment = &member_expr.obj;
-        }
-        _ => return,
-      }
-    }
-    let Some(rightmost_symbol_range) = rightmost_symbol_range else {
-      debug_assert!(false, "rightmost symbol range should always be defined");
+impl<'a> Visit<'a> for TestStepCollector<'_> {
+  // note: like the swc implementation, this does not visit the children
+  // of call expressions or variable declarations
+  fn visit_call_expression(&mut self, node: &ast::CallExpression<'a>) {
+    let Some((prop_chain, rightmost_symbol_range)) =
+      get_callee_prop_chain::<2>(&node.callee)
+    else {
       return;
     };
     match (
@@ -440,59 +448,56 @@ impl Visit for TestStepCollector<'_> {
     );
   }
 
-  fn visit_var_decl(&mut self, node: &ast::VarDecl) {
+  fn visit_variable_declaration(
+    &mut self,
+    node: &ast::VariableDeclaration<'a>,
+  ) {
     if let Some(test_context) = &self.maybe_test_context {
-      for decl in &node.decls {
+      for decl in &node.declarations {
         let Some(init) = &decl.init else {
           continue;
         };
 
-        match init.as_ref() {
+        match init {
           // Identify destructured assignments of `step` from test context
-          ast::Expr::Ident(ident) => {
-            if ident.sym != *test_context {
+          ast::Expression::Identifier(ident) => {
+            if ident.name != test_context.as_str() {
               continue;
             }
-            let ast::Pat::Object(object_pat) = &decl.name else {
+            let ast::BindingPattern::ObjectPattern(object_pat) = &decl.id else {
               continue;
             };
 
-            for prop in &object_pat.props {
-              match prop {
-                ast::ObjectPatProp::Assign(prop) if prop.key.sym.eq("step") => {
-                  self.vars.insert(prop.key.sym.to_string());
+            for prop in &object_pat.properties {
+              if prop.shorthand {
+                if ident_key_name(&prop.key) == Some("step") {
+                  self.vars.insert("step".to_string());
                 }
-                ast::ObjectPatProp::KeyValue(prop) => {
-                  if let ast::PropName::Ident(key_ident) = &prop.key
-                    && key_ident.sym.eq("step")
-                    && let ast::Pat::Ident(value_ident) = &prop.value.as_ref()
-                  {
-                    self.vars.insert(value_ident.id.sym.to_string());
-                  }
-                }
-                _ => (),
+              } else if ident_key_name(&prop.key) == Some("step")
+                && let ast::BindingPattern::BindingIdentifier(value_ident) =
+                  &prop.value
+              {
+                self.vars.insert(value_ident.name.to_string());
               }
             }
           }
           // Identify variable assignments where the init is test context
           // `.step`
-          ast::Expr::Member(member_expr) => {
-            let ast::Expr::Ident(obj_ident) = member_expr.obj.as_ref() else {
+          ast::Expression::StaticMemberExpression(member_expr) => {
+            let ast::Expression::Identifier(obj_ident) = &member_expr.object
+            else {
               continue;
             };
 
-            if obj_ident.sym != *test_context {
+            if obj_ident.name != test_context.as_str() {
               continue;
             }
 
-            let ast::MemberProp::Ident(prop_ident) = &member_expr.prop else {
-              continue;
-            };
-
-            if prop_ident.sym.eq("step")
-              && let ast::Pat::Ident(binding_ident) = &decl.name
+            if member_expr.property.name == "step"
+              && let ast::BindingPattern::BindingIdentifier(binding_ident) =
+                &decl.id
             {
-              self.vars.insert(binding_ident.id.sym.to_string());
+              self.vars.insert(binding_ident.name.to_string());
             }
           }
           _ => (),
@@ -503,14 +508,14 @@ impl Visit for TestStepCollector<'_> {
 }
 
 /// Walk an AST and determine if it contains any `Deno.test` tests.
-pub struct TestCollector {
+pub struct TestCollector<'b> {
   test_module: TestModule,
   vars: HashSet<String>,
-  fns: HashMap<String, ast::Function>,
+  fns: HashMap<String, &'b ast::Function<'b>>,
   text_info: SourceTextInfo,
 }
 
-impl TestCollector {
+impl<'b> TestCollector<'b> {
   pub fn new(specifier: ModuleSpecifier, text_info: SourceTextInfo) -> Self {
     Self {
       test_module: TestModule::new(specifier),
@@ -520,43 +525,20 @@ impl TestCollector {
     }
   }
 
-  /// Move out the test definitions
-  pub fn take(self) -> TestModule {
+  /// Collects the tests in the program.
+  pub fn collect(mut self, program: &'b ast::Program<'b>) -> TestModule {
+    self.visit_program(program);
     self.test_module
   }
 }
 
-impl Visit for TestCollector {
-  fn visit_call_expr(&mut self, node: &ast::CallExpr) {
-    let ast::Callee::Expr(callee_expr) = &node.callee else {
-      return;
-    };
-    let mut prop_chain = ["", "", ""];
-    let mut current_segment = callee_expr.as_ref();
-    let mut rightmost_symbol_range = None;
-    for (i, name) in prop_chain.iter_mut().enumerate().rev() {
-      match current_segment {
-        ast::Expr::Ident(ident) => {
-          *name = ident.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| ident.range());
-          break;
-        }
-        ast::Expr::Member(member_expr) => {
-          if i == 0 {
-            return;
-          }
-          let ast::MemberProp::Ident(right) = &member_expr.prop else {
-            return;
-          };
-          *name = right.sym.as_str();
-          rightmost_symbol_range.get_or_insert_with(|| right.range());
-          current_segment = &member_expr.obj;
-        }
-        _ => return,
-      }
-    }
-    let Some(rightmost_symbol_range) = rightmost_symbol_range else {
-      debug_assert!(false, "rightmost symbol range should always be defined");
+impl<'b> Visit<'b> for TestCollector<'b> {
+  // note: like the swc implementation, this does not visit the children
+  // of call expressions or variable declarations
+  fn visit_call_expression(&mut self, node: &ast::CallExpression<'b>) {
+    let Some((prop_chain, rightmost_symbol_range)) =
+      get_callee_prop_chain::<3>(&node.callee)
+    else {
       return;
     };
     let is_describe = match prop_chain {
@@ -578,64 +560,61 @@ impl Visit for TestCollector {
     );
   }
 
-  fn visit_var_decl(&mut self, node: &ast::VarDecl) {
-    for decl in &node.decls {
+  fn visit_variable_declaration(&mut self, node: &ast::VariableDeclaration<'b>) {
+    for decl in &node.declarations {
       let Some(init) = &decl.init else { continue };
 
-      match init.as_ref() {
+      match init {
         // Identify destructured assignments of `test` from `Deno`
-        ast::Expr::Ident(ident) => {
-          if ident.sym != "Deno" {
+        ast::Expression::Identifier(ident) => {
+          if ident.name != "Deno" {
             continue;
           }
 
-          let ast::Pat::Object(object_pat) = &decl.name else {
+          let ast::BindingPattern::ObjectPattern(object_pat) = &decl.id else {
             continue;
           };
 
-          for prop in &object_pat.props {
-            match prop {
-              ast::ObjectPatProp::Assign(prop) => {
-                let name = prop.key.sym.to_string();
-                if name == "test" {
-                  self.vars.insert(name);
-                }
+          for prop in &object_pat.properties {
+            if prop.shorthand {
+              if let Some(name) = ident_key_name(&prop.key)
+                && name == "test"
+              {
+                self.vars.insert(name.to_string());
               }
-              ast::ObjectPatProp::KeyValue(prop) => {
-                let ast::PropName::Ident(key_ident) = &prop.key else {
-                  continue;
-                };
+            } else {
+              let Some(key_name) = ident_key_name(&prop.key) else {
+                continue;
+              };
 
-                if key_ident.sym == "test"
-                  && let ast::Pat::Ident(value_ident) = &prop.value.as_ref()
-                {
-                  self.vars.insert(value_ident.id.sym.to_string());
-                }
+              if key_name == "test"
+                && let ast::BindingPattern::BindingIdentifier(value_ident) =
+                  &prop.value
+              {
+                self.vars.insert(value_ident.name.to_string());
               }
-              _ => (),
             }
           }
         }
         // Identify variable assignments where the init is `Deno.test`
-        ast::Expr::Member(member_expr) => {
-          let ast::Expr::Ident(obj_ident) = member_expr.obj.as_ref() else {
+        ast::Expression::StaticMemberExpression(member_expr) => {
+          let ast::Expression::Identifier(obj_ident) = &member_expr.object
+          else {
             continue;
           };
 
-          if obj_ident.sym != "Deno" {
+          if obj_ident.name != "Deno" {
             continue;
           };
 
-          let ast::MemberProp::Ident(prop_ident) = &member_expr.prop else {
-            continue;
-          };
-
-          if prop_ident.sym != "test" {
+          if member_expr.property.name != "test" {
             continue;
           }
 
-          if let ast::Pat::Ident(binding_ident) = &decl.name {
-            self.vars.insert(binding_ident.id.sym.to_string());
+          if let ast::BindingPattern::BindingIdentifier(binding_ident) =
+            &decl.id
+          {
+            self.vars.insert(binding_ident.name.to_string());
           }
         }
         _ => (),
@@ -643,10 +622,19 @@ impl Visit for TestCollector {
     }
   }
 
-  fn visit_fn_decl(&mut self, n: &ast::FnDecl) {
-    self
-      .fns
-      .insert(n.ident.sym.to_string(), *n.function.clone());
+  fn visit_function(&mut self, n: &ast::Function<'b>, flags: ScopeFlags) {
+    if n.is_declaration() {
+      if let Some(id) = &n.id {
+        // SAFETY: the visited program is borrowed for `'b` (see
+        // `TestCollector::collect`), so its nodes live at least that long.
+        let function: &'b ast::Function<'b> =
+          unsafe { &*(n as *const ast::Function<'b>) };
+        self.fns.insert(id.name.to_string(), function);
+      }
+      // like swc, don't visit the children of function declarations
+      return;
+    }
+    walk::walk_function(self, n, flags);
   }
 }
 
@@ -666,19 +654,22 @@ pub mod tests {
   fn collect(source: &str) -> TestModule {
     let specifier = resolve_url("file:///a/example.ts").unwrap();
 
-    let parsed_module = deno_ast::parse_module(deno_ast::ParseParams {
-      specifier: specifier.clone(),
-      text: source.into(),
-      media_type: deno_ast::MediaType::TypeScript,
-      capture_tokens: true,
-      scope_analysis: true,
-      maybe_syntax: None,
-    })
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    let parsed_module = deno_ast::parse_module(
+      &allocator,
+      deno_ast::ParseParams {
+        specifier: specifier.clone(),
+        text: source.into(),
+        media_type: deno_ast::MediaType::TypeScript,
+        capture_tokens: true,
+        scope_analysis: true,
+        maybe_source_type: None,
+      },
+    )
     .unwrap();
     let text_info = parsed_module.text_info_lazy().clone();
-    let mut collector = TestCollector::new(specifier, text_info);
-    parsed_module.program().visit_with(&mut collector);
-    collector.take()
+    let collector = TestCollector::new(specifier, text_info);
+    collector.collect(parsed_module.program())
   }
 
   #[test]

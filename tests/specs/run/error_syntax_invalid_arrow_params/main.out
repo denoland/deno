@@ -1,5 +1,5 @@
-error: SyntaxError: Not a pattern
+error: SyntaxError: Invalid arrow function parameter
   |
 2 | const test = (i, 2 * i) => console.log(i);
   |                  ~~~~~
-    at [WILDCARD]/main.ts:2:18
+    at file:///[WILDCARD]main.ts:2:18

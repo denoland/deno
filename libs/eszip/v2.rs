@@ -1403,12 +1403,16 @@ impl EszipV2 {
             | deno_graph::MediaType::Tsx
             | deno_graph::MediaType::Dts
             | deno_graph::MediaType::Dmts => {
-              let parsed_source = parser.parse_program(ParseOptions {
+              let allocator = deno_ast::oxc::allocator::Allocator::default();
+              let mut parsed_source = parser.parse_program(
+                &allocator,
+                ParseOptions {
                 specifier: &module.specifier,
                 source: module.source.text.clone(),
                 media_type: module.media_type,
                 scope_analysis: false,
-              })?;
+              },
+              )?;
               let emit_options = match relative_file_base {
                 Some(relative_file_base)
                   if emit_options.source_map_base.is_none() =>
@@ -1420,15 +1424,14 @@ impl EszipV2 {
                 }
                 _ => Cow::Borrowed(emit_options),
               };
-              let emit = parsed_source
-                .transpile(
-                  transpile_options,
-                  &TranspileModuleOptions {
-                    module_kind: module_kind_provider.module_kind(module),
-                  },
-                  &emit_options,
-                )?
-                .into_source();
+              let emit = parsed_source.transpile(
+                &allocator,
+                transpile_options,
+                &TranspileModuleOptions {
+                  module_kind: module_kind_provider.module_kind(module),
+                },
+                &emit_options,
+              )?;
               source = emit.text.into_bytes().into();
               source_map = Arc::from(
                 emit.source_map.map(|s| s.into_bytes()).unwrap_or_default(),

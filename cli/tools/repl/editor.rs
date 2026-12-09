@@ -6,11 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
-use deno_ast::swc::parser::error::SyntaxError;
-use deno_ast::swc::parser::token::BinOpToken;
-use deno_ast::swc::parser::token::Token;
-use deno_ast::swc::parser::token::Word;
-use deno_ast::view::AssignOp;
+use super::lexer;
+use super::lexer::LexError;
+use super::lexer::Token;
+use super::lexer::Word;
 use deno_core::anyhow::Context as _;
 use deno_core::error::AnyError;
 use deno_core::parking_lot::Mutex;
@@ -280,11 +279,11 @@ fn validate(input: &str) -> ValidationResult {
   // a wrong "valid" is recovered by V8 reporting the real syntax error, but a
   // wrong "invalid"/"incomplete" wedges the REPL waiting for input.
   let mut skipped_regex = false;
-  let tokens = deno_ast::lex(input, deno_ast::MediaType::TypeScript)
+  let tokens = lexer::lex(input)
     .into_iter()
     .filter_map(|item| match item.inner {
-      deno_ast::TokenOrComment::Token(token) => Some((token, item.range)),
-      deno_ast::TokenOrComment::Comment { .. } => None,
+      lexer::TokenOrComment::Token(token) => Some((token, item.range)),
+      lexer::TokenOrComment::Comment => None,
     });
 
   for (token, range) in tokens {
@@ -306,7 +305,7 @@ fn validate(input: &str) -> ValidationResult {
     }
     ends_with_dot = matches!(token, Token::Dot);
     match token {
-      Token::BinOp(BinOpToken::Div) | Token::AssignOp(AssignOp::DivAssign) => {
+      Token::Div | Token::DivAssign => {
         // A regex literal is reported by the lexer as a division operator (`/`
         // or `/=`) followed by however the rest of the pattern happens to
         // tokenize — often a stray string literal that swallows the closing `]`
@@ -352,9 +351,9 @@ fn validate(input: &str) -> ValidationResult {
         }
       }
       Token::Error(error) => {
-        match error.kind() {
+        match error {
           // If there is unterminated template, it continues to read input.
-          SyntaxError::UnterminatedTpl => {}
+          LexError::UnterminatedTpl => {}
           _ => {
             // If it failed parsing, it should be V8's task to output error instead.
             // Thus marked as valid with no info.
@@ -440,7 +439,7 @@ fn find_regex_literal_end(line: &str, start: usize) -> Option<usize> {
 /// highlighting.
 fn highlight_line(line: &str) -> String {
   let mut out_line = String::from(line);
-  let items = deno_ast::lex(line, deno_ast::MediaType::TypeScript);
+  let items = lexer::lex(line);
   // Whether a `/` at the current position would begin a regex literal rather
   // than act as a division operator. This mirrors the "before expression"
   // heuristic the parser uses to disambiguate the two. It starts `true` because
@@ -469,9 +468,8 @@ fn highlight_line(line: &str) -> String {
     // A regex literal is reported by the lexer as a division operator (`/` or
     // `/=`); detect and color the whole literal in one piece.
     if regex_allowed
-      && let deno_ast::TokenOrComment::Token(
-        Token::BinOp(BinOpToken::Div) | Token::AssignOp(AssignOp::DivAssign),
-      ) = &item.inner
+      && let lexer::TokenOrComment::Token(Token::Div | Token::DivAssign) =
+        &item.inner
       && let Some(regex_end) = find_regex_literal_end(line, start)
     {
       out_line.replace_range(
@@ -486,16 +484,12 @@ fn highlight_line(line: &str) -> String {
     out_line.replace_range(
       start + offset..end + offset,
       &match &item.inner {
-        deno_ast::TokenOrComment::Token(token) => {
+        lexer::TokenOrComment::Token(token) => {
           let colored = match token {
-            Token::Str { .. } | Token::Template { .. } | Token::BackQuote => {
+            Token::Str | Token::Template | Token::BackQuote => {
               colors::green(&line[start..end]).to_string()
             }
-            // Dead arm today: `deno_ast::lex` runs without parser context so it
-            // never emits `Token::Regex` (regexes arrive as a `Div`/`DivAssign`
-            // handled above). Kept in case the lexer ever gains that context.
-            Token::Regex(_, _) => colors::red(&line[start..end]).to_string(),
-            Token::Num { .. } | Token::BigInt { .. } => {
+            Token::Num | Token::BigInt => {
               colors::yellow(&line[start..end]).to_string()
             }
             Token::Word(word) => match word {
@@ -503,8 +497,9 @@ fn highlight_line(line: &str) -> String {
                 colors::yellow(&line[start..end]).to_string()
               }
               Word::Keyword(_) => colors::cyan(&line[start..end]).to_string(),
-              Word::Ident(ident) => {
-                match ident.as_ref() {
+              Word::Ident => {
+                let ident = &line[start..end];
+                match ident {
                   "undefined" => colors::gray(&line[start..end]).to_string(),
                   "Infinity" | "NaN" => {
                     colors::yellow(&line[start..end]).to_string()
@@ -514,17 +509,15 @@ fn highlight_line(line: &str) -> String {
                     let next = items.get(index + 1).map(|item| &item.inner);
                     if matches!(
                       next,
-                      Some(deno_ast::TokenOrComment::Token(Token::LParen))
+                      Some(lexer::TokenOrComment::Token(Token::LParen))
                     ) {
                       // We're looking for something that looks like a function
                       // We use a simple heuristic: 'ident' followed by 'LParen'
                       colors::intense_blue(&line[start..end]).to_string()
-                    } else if ident.as_ref() == "from"
+                    } else if ident == "from"
                       && matches!(
                         next,
-                        Some(deno_ast::TokenOrComment::Token(
-                          Token::Str { .. }
-                        ))
+                        Some(lexer::TokenOrComment::Token(Token::Str))
                       )
                     {
                       // When ident 'from' is followed by a string literal, highlight it
@@ -540,10 +533,10 @@ fn highlight_line(line: &str) -> String {
             _ => line[start..end].to_string(),
           };
           // Track whether the next `/` should be treated as a regex literal.
-          regex_allowed = token.kind().before_expr();
+          regex_allowed = token.before_expr();
           colored
         }
-        deno_ast::TokenOrComment::Comment { .. } => {
+        lexer::TokenOrComment::Comment => {
           // Comments don't affect whether a following `/` starts a regex.
           colors::gray(&line[start..end]).to_string()
         }

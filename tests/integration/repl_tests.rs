@@ -97,7 +97,7 @@ fn pty_unpaired_braces() {
   for right_brace in &[")", "]", "}"] {
     util::with_pty(&["repl"], |mut console| {
       console.write_line(right_brace);
-      console.expect("parse error: Expression expected");
+      console.expect("parse error: Unexpected token");
     });
   }
 }
@@ -114,13 +114,13 @@ fn pty_bad_input() {
 fn pty_syntax_error_input() {
   util::with_pty(&["repl"], |mut console| {
     console.write_line("('\\u')");
-    console.expect("Bad character escape sequence, expected 4 hex characters");
+    console.expect("Invalid escape sequence");
 
     console.write_line("'");
-    console.expect("Unterminated string constant");
+    console.expect("Unterminated string");
 
     console.write_line("[{'a'}];");
-    console.expect("Expected a semicolon");
+    console.expect("Expected `:` but found `}`");
   });
 }
 
@@ -509,7 +509,7 @@ fn unpaired_braces() {
   util::with_pty(&["repl"], |mut console| {
     for right_brace in &[")", "]", "}"] {
       console.write_line(right_brace);
-      console.expect("Expression expected");
+      console.expect("Unexpected token");
     }
   });
 }
@@ -526,7 +526,9 @@ fn reference_error() {
 fn syntax_error() {
   util::with_pty(&["repl"], |mut console| {
     console.write_line("syntax error");
-    console.expect("parse error: Expected ';', '}' or <eof>");
+    console.expect(
+      "parse error: Expected a semicolon or an implicit semicolon after a statement",
+    );
     // ensure it keeps accepting input after
     console.write_line("7 * 6");
     console.expect("42");
@@ -540,7 +542,7 @@ fn syntax_error_invalid_arrow_params() {
   // which used to surface as a misleading `Unexpected token '<'`.
   util::with_pty(&["repl"], |mut console| {
     console.write_line("const test = (i, 2 * i) => console.log(i);");
-    console.expect("parse error: Not a pattern");
+    console.expect("parse error: Invalid arrow function parameter");
     // ensure it keeps accepting input after
     console.write_line("7 * 6");
     console.expect("42");
@@ -751,7 +753,7 @@ fn eval_flag_parse_error() {
   );
   assert_contains!(
     test_util::strip_ansi_codes(&out),
-    "Error in --eval flag: parse error: Unexpected token `%`."
+    "Error in --eval flag: parse error: Unexpected token"
   );
   assert_contains!(out, "2500"); // should not prevent input
   assert!(err.is_empty());
