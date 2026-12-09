@@ -282,6 +282,48 @@ Deno.test(async function readableByteStreamTeeByobReadResolvesOnSourceClose() {
   assertEquals((await bDone).length, 2);
 });
 
+// Read three chunks at the same time and give the result of each read.
+async function readThreeSettled(stream: ReadableStream) {
+  const reader = stream.getReader();
+  const results = await Promise.allSettled([
+    reader.read(),
+    reader.read(),
+    reader.read(),
+  ]);
+  return results.map((r) =>
+    r.status === "fulfilled" ? `ok:${r.value.value}` : `err:${r.reason}`
+  );
+}
+
+// Regression test for https://github.com/denoland/deno/issues/37322: the
+// source pull enqueues "b" and "c" and then throws. A tee branch reads "b",
+// but "c" is still in the source queue when the error resets the queue, so
+// the third read on the branch must reject.
+Deno.test(async function readableStreamTeeDoesNotReadChunkDiscardedByError() {
+  function makeSource() {
+    let pulled = false;
+    return new ReadableStream({
+      start(c) {
+        c.enqueue("a");
+      },
+      pull(c) {
+        if (pulled) return;
+        pulled = true;
+        c.enqueue("b");
+        c.enqueue("c");
+        throw "T";
+      },
+    }, { highWaterMark: 0 });
+  }
+
+  assertEquals(await readThreeSettled(makeSource()), ["ok:a", "ok:b", "ok:c"]);
+  assertEquals(await readThreeSettled(makeSource().tee()[1]), [
+    "ok:a",
+    "ok:b",
+    "err:T",
+  ]);
+});
+
 Deno.test(async function readableStreamPartial() {
   const rid = resourceForReadableStream(helloWorldStream());
   const buffer = new Uint8Array(5);

@@ -2154,21 +2154,6 @@ function readableStreamDefaultControllerCallPullIfNeeded(controller) {
   assert(controller[_pullAgain] === false);
   controller[_pulling] = true;
   const pullPromise = controller[_pullAlgorithm](controller);
-  if (pullPromise === undefined) {
-    // The pull algorithm completed synchronously (internal algorithms
-    // signal this by returning undefined instead of a resolved promise),
-    // so the "upon fulfillment" steps run synchronously too: no promise,
-    // no reaction, no microtask hop. The recursive call re-checks
-    // shouldCallPull exactly like the async reaction would; termination
-    // is guaranteed because each internal algorithm guards re-entry (the
-    // tee reading flag, closeRequested for one-shot sources).
-    controller[_pulling] = false;
-    if (controller[_pullAgain] === true) {
-      controller[_pullAgain] = false;
-      readableStreamDefaultControllerCallPullIfNeeded(controller);
-    }
-    return;
-  }
   // The reaction handlers are created once per controller (lazily, so
   // never-pulled streams don't pay for them) instead of per pull. They
   // include the assertion-rethrow wrapping that uponPromise() would
@@ -2192,6 +2177,16 @@ function readableStreamDefaultControllerCallPullIfNeeded(controller) {
         rethrowAssertionErrorRejection(err);
       }
     };
+  }
+  if (pullPromise === undefined) {
+    // The pull algorithm completed synchronously. Internal algorithms
+    // signal this when they return undefined instead of a resolved promise.
+    // The "upon fulfillment" steps must still run in a microtask, as the
+    // spec requires. If they run synchronously, a tee branch can pull again
+    // before the source handles a rejected pull, and then reads a chunk
+    // that the source error must discard (denoland/deno#37322).
+    PromisePrototypeThen(resolvedPromise(), controller[_onPullFulfilled]);
+    return;
   }
   PromisePrototypeThen(
     pullPromise,
