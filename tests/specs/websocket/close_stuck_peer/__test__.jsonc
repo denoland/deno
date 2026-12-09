@@ -11,6 +11,10 @@
       "args": "run -A server_close.ts",
       "output": "close 1006 false 3\nserver finished\n"
     },
+    "server_idle_timeout": {
+      "args": "run -A server_idle_timeout.ts",
+      "output": "close 1001 false 3\nserver finished\n"
+    },
     "server_shutdown": {
       "args": "run -A server_shutdown.ts",
       "output": "close\nserver finished\n"

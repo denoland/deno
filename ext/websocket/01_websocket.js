@@ -925,9 +925,11 @@ class WebSocket extends EventTarget {
         core.cancelTimer(this[_idleTimeoutTimeout]);
       }
       this[_idleTimeoutTimeout] = core.createSystemTimer(
-        async () => {
+        () => {
           if (this[_readyState] === OPEN) {
-            await PromisePrototypeCatch(op_ws_send_ping(this[_rid]), () => {});
+            // Do not wait for the ping. A peer that does not read can keep
+            // the write pending forever, and the timer below must still start.
+            PromisePrototypeCatch(op_ws_send_ping(this[_rid]), () => {});
             this[_idleTimeoutTimeout] = core.createSystemTimer(
               async () => {
                 if (this[_readyState] === OPEN) {
