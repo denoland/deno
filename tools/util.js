@@ -19,7 +19,12 @@ export { delay } from "@std/async/delay";
 export { parse as parseJSONC } from "@std/jsonc/parse";
 import { createHash } from "node:crypto";
 
-const compressed = new Set(["ld64.lld", "rcodesign"]);
+const compressed = new Set([
+  "jsr-aarch64",
+  "jsr-x64",
+  "ld64.lld",
+  "rcodesign",
+]);
 
 export const ROOT_PATH = dirname(dirname(fromFileUrl(import.meta.url)));
 
@@ -315,7 +320,7 @@ export function getPrebuiltToolPath(toolName) {
   return join(PREBUILT_TOOL_DIR, toolName + executableSuffix);
 }
 
-const commitId = "e593815dcfe5d260b27e6556cc9e44dcfcaeda3d";
+const commitId = "c5641d6faeb6826cfc25db4b202a58a863c093d6";
 const downloadUrl =
   `https://raw.githubusercontent.com/denoland/deno_third_party/${commitId}/prebuilt/${platformDirName}`;
 

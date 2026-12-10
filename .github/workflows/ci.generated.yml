@@ -603,7 +603,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/debug/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/debug/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (debug)
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build -p test_ffi
@@ -1150,7 +1150,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/release/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/release/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (release)
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build --release -p test_ffi
@@ -1532,7 +1532,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/debug/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/debug/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (debug)
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build -p test_ffi
@@ -2279,7 +2279,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/release/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/release/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (release)
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build --release -p test_ffi
@@ -2617,7 +2617,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/debug/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/debug/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (debug)
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build -p test_ffi
@@ -3283,7 +3283,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/release/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/release/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (release)
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build --release -p test_ffi
@@ -3621,7 +3621,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/debug/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/debug/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (debug)
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build -p test_ffi
@@ -4168,7 +4168,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/release/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/release/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (release)
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build --release -p test_ffi
@@ -4945,7 +4945,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/release/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/release/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (release)
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build --release -p test_ffi
@@ -5621,7 +5621,7 @@ jobs:
           key: 'playwright-${{ runner.os }}-${{ runner.arch }}'
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/debug/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/debug/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (debug)
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build -p test_ffi
@@ -6111,7 +6111,7 @@ jobs:
         run: sudo modprobe vsock_loopback
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/debug/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/debug/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (debug)
         if: '!startsWith(github.ref, ''refs/tags/'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build -p test_ffi
@@ -7030,7 +7030,7 @@ jobs:
         run: sudo modprobe vsock_loopback
       - name: Install jsr CLI
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && (matrix.test_crate == ''integration'' || matrix.test_crate == ''specs'')'
-        run: target/release/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts
+        run: target/release/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts
       - name: Build ffi (release)
         if: '!startsWith(github.ref, ''refs/tags/'') && !(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (matrix.shard_index == 0 || github.event_name == ''pull_request'') && matrix.test_crate == ''specs'''
         run: cargo build --release -p test_ffi

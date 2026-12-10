@@ -242,11 +242,13 @@ pub fn jsr_registry_unset_url() -> String {
   "http://JSR_URL.is.unset".to_string()
 }
 
+/// Installed by `tools/install_jsr_cli.ts`.
 pub fn jsr_cli_path() -> PathRef {
-  root_path()
-    .join("target")
-    .join("jsr-cli")
-    .join(if cfg!(windows) { "jsr.exe" } else { "jsr" })
+  prebuilt_tool_path(if cfg!(target_arch = "aarch64") {
+    "jsr-aarch64"
+  } else {
+    "jsr-x64"
+  })
 }
 
 pub fn std_path() -> PathRef {

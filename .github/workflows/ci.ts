@@ -1454,7 +1454,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             if: testCrateNameExpr.equals("integration")
               .or(testCrateNameExpr.equals("specs")),
             run:
-              `target/${buildItem.profile}/deno run --allow-read --allow-write --allow-net tools/install_jsr_cli.ts`,
+              `target/${buildItem.profile}/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts`,
           },
           {
             name: "Build ffi (debug)",
