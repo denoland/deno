@@ -2130,7 +2130,7 @@ dependencies = [
  "plist",
  "pretty_assertions",
  "pretty_yaml",
- "rand 0.8.5",
+ "rand 0.8.6",
  "regex",
  "rpm",
  "rustc-hash 2.1.3",
@@ -2476,7 +2476,7 @@ dependencies = [
  "p256",
  "p384",
  "p521",
- "rand 0.8.5",
+ "rand 0.8.6",
  "rsa",
  "serde",
  "serde_bytes",
@@ -2654,7 +2654,7 @@ dependencies = [
  "junction",
  "libc",
  "nix 0.30.1",
- "rand 0.8.5",
+ "rand 0.8.6",
  "rayon",
  "same-file",
  "serde",
@@ -2727,7 +2727,7 @@ dependencies = [
  "percent-encoding",
  "phf 0.11.3",
  "pin-project",
- "rand 0.8.5",
+ "rand 0.8.6",
  "scopeguard",
  "smallvec",
  "thiserror 2.0.21",
@@ -2793,7 +2793,7 @@ dependencies = [
  "os_pipe",
  "parking_lot",
  "pin-project",
- "rand 0.8.5",
+ "rand 0.8.6",
  "tokio",
  "uuid",
  "windows-sys 0.59.0",
@@ -2824,7 +2824,7 @@ dependencies = [
  "http-body-util",
  "log",
  "num-bigint",
- "rand 0.8.5",
+ "rand 0.8.6",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3028,7 +3028,7 @@ dependencies = [
  "nix 0.30.1",
  "node_resolver",
  "node_shim",
- "rand 0.8.5",
+ "rand 0.8.6",
  "rustls-tokio-stream",
  "rustls-webpki",
  "serde",
@@ -3087,7 +3087,7 @@ dependencies = [
  "p521",
  "pbkdf2",
  "pkcs8 0.10.2",
- "rand 0.8.5",
+ "rand 0.8.6",
  "ripemd",
  "rsa",
  "sec1 0.7.3",
@@ -3374,7 +3374,7 @@ dependencies = [
  "log",
  "memchr",
  "nix 0.30.1",
- "rand 0.8.5",
+ "rand 0.8.6",
  "serde",
  "sys_traits",
  "tempfile",
@@ -3551,7 +3551,7 @@ dependencies = [
  "futures-channel",
  "libc",
  "pretty_assertions",
- "rand 0.8.5",
+ "rand 0.8.6",
  "windows-sys 0.59.0",
 ]
 
@@ -3822,7 +3822,7 @@ dependencies = [
  "http",
  "log",
  "prost",
- "rand 0.8.5",
+ "rand 0.8.6",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3847,7 +3847,7 @@ dependencies = [
  "hex",
  "log",
  "num-bigint",
- "rand 0.8.5",
+ "rand 0.8.6",
  "rusqlite",
  "serde_json",
  "thiserror 2.0.21",
@@ -4748,7 +4748,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "pin-project",
- "rand 0.8.5",
+ "rand 0.8.6",
  "sha1",
  "simdutf8",
  "thiserror 1.0.69",
@@ -4768,7 +4768,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "pin-project",
- "rand 0.8.5",
+ "rand 0.8.6",
  "sha1",
  "simdutf8",
  "thiserror 1.0.69",
@@ -7194,7 +7194,7 @@ checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
 dependencies = [
  "num-integer",
  "num-traits",
- "rand 0.8.5",
+ "rand 0.8.6",
  "serde",
 ]
 
@@ -7209,7 +7209,7 @@ dependencies = [
  "num-integer",
  "num-iter",
  "num-traits",
- "rand 0.8.5",
+ "rand 0.8.6",
  "serde",
  "smallvec",
  "zeroize",
@@ -7893,7 +7893,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c80231409c20246a13fddb31776fb942c38553c51e871f8cbd687a4cfb5843d"
 dependencies = [
  "phf_shared 0.11.3",
- "rand 0.8.5",
+ "rand 0.8.6",
 ]
 
 [[package]]
@@ -8431,9 +8431,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.8.5"
+version = "0.8.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34af8d1a0e25924bc5b7c43c079c942339d8f0a8b57c39049bef581b46327404"
+checksum = "5ca0ecfa931c29007047d1bc58e623ab12e5590e8c7cc53200d5202b69266d8a"
 dependencies = [
  "libc",
  "rand_chacha 0.3.1",
@@ -11063,7 +11063,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "97fee6b57c6a41524a810daee9286c02d7752c4253064d0b05472833a438f675"
 dependencies = [
  "cfg-if",
- "rand 0.8.5",
+ "rand 0.8.6",
  "static_assertions",
 ]
 
