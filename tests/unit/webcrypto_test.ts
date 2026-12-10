@@ -2171,7 +2171,7 @@ Deno.test(async function testECspkiRoundTrip() {
   await crypto.subtle.importKey("spki", spki, alg, true, []);
 });
 
-Deno.test(async function ecImportRawValidatesPoint() {
+Deno.test(async function ecImportPublicKeyValidatesPoint() {
   const fieldPrimes = {
     "P-256": "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
     "P-384":
@@ -2197,16 +2197,31 @@ Deno.test(async function ecImportRawValidatesPoint() {
     const nonCanonical = new Uint8Array(
       await crypto.subtle.exportKey("raw", key),
     );
+    const spki = new Uint8Array(await crypto.subtle.exportKey("spki", key));
+    const spkiPoint = spki.subarray(-nonCanonical.length);
+    assertEquals(spkiPoint, nonCanonical);
     nonCanonical.set(prime, 1);
 
     const offCurve = new Uint8Array(1 + 2 * prime.length);
     offCurve[0] = 0x04; // (0, 0)
     for (const point of [offCurve, nonCanonical]) {
-      const err = await assertRejects(
-        () => crypto.subtle.importKey("raw", point, algorithm, false, []),
-        DOMException,
-      );
-      assertEquals(err.name, "DataError");
+      spkiPoint.set(point);
+      const jwk = {
+        kty: "EC",
+        crv: namedCurve,
+        x: btoaUrlSafe(point.subarray(1, 1 + prime.length)),
+        y: btoaUrlSafe(point.subarray(1 + prime.length)),
+      };
+      for (
+        const importKey of [
+          () => crypto.subtle.importKey("raw", point, algorithm, false, []),
+          () => crypto.subtle.importKey("spki", spki, algorithm, false, []),
+          () => crypto.subtle.importKey("jwk", jwk, algorithm, false, []),
+        ]
+      ) {
+        const err = await assertRejects(importKey, DOMException);
+        assertEquals(err.name, "DataError");
+      }
     }
   }
 });
