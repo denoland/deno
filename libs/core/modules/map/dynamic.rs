@@ -339,12 +339,15 @@ impl ModuleMap {
   /// Resolve all waiters that are waiting for a module's TLA to complete.
   fn resolve_tla_waiters(&self, scope: &mut v8::PinScope, module_id: ModuleId) {
     let waiters = self.pending_tla_waiters.borrow_mut().remove(&module_id);
+    // Release the borrow of `data` before resolving: the microtask checkpoint
+    // below may run an `import()`, which borrows `data` mutably.
+    let module = self
+      .data
+      .borrow()
+      .get_handle(module_id)
+      .map(|handle| v8::Local::new(scope, handle));
     if let Some(waiters) = waiters
-      && let Some(module) = self
-        .data
-        .borrow()
-        .get_handle(module_id)
-        .map(|handle| v8::Local::new(scope, handle))
+      && let Some(module) = module
     {
       let module_namespace = module.get_module_namespace();
 

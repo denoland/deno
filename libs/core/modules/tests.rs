@@ -3575,3 +3575,83 @@ async fn test_dyn_import_pending_tla_while_other_import_settles() {
     "import() of a module in its top-level await resolved before it finished evaluating"
   );
 }
+
+/// Regression test for https://github.com/denoland/deno/issues/37259
+///
+/// Code resumed when an `import()` waiting for a pending TLA resolves may
+/// `import()` a module not loaded yet, which takes a new load id.
+#[tokio::test]
+async fn test_dyn_import_from_code_resumed_by_tla_waiter() {
+  struct Loader;
+  impl ModuleLoader for Loader {
+    fn resolve(
+      &self,
+      specifier: &str,
+      referrer: &str,
+      _kind: ResolutionKind,
+    ) -> Result<ModuleSpecifier, ModuleLoaderError> {
+      resolve_import(specifier, referrer)
+        .map_err(|e| deno_error::JsErrorBox::generic(e.to_string()))
+    }
+    fn load(
+      &self,
+      module_specifier: &ModuleSpecifier,
+      _maybe_referrer: Option<&ModuleLoadReferrer>,
+      _options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+      let s = module_specifier.as_str();
+      let code = match s {
+        "file:///main.js" => {
+          r#"
+          const first = import("./slow.js");
+          await import("./other.js");
+          const second = import("./slow.js").then(() => import("./after.js"));
+          globalThis.releaseSlow();
+          globalThis.afterLoaded = (await second).default === "after";
+          await first;
+          "#
+        }
+        "file:///slow.js" => {
+          r#"
+          await new Promise((resolve) => globalThis.releaseSlow = resolve);
+          export default class Slow {}
+          "#
+        }
+        "file:///other.js" => {
+          r#"
+          await Promise.resolve();
+          export default class Other {}
+          "#
+        }
+        "file:///after.js" => r#"export default "after";"#,
+        _ => panic!("unexpected: {s}"),
+      };
+      ModuleLoadResponse::Sync(Ok(ModuleSource::new(
+        ModuleType::JavaScript,
+        ModuleSourceCode::String(FastString::from_static(code)),
+        module_specifier,
+        None,
+      )))
+    }
+  }
+
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(Loader)),
+    ..Default::default()
+  });
+
+  let main_url = Url::parse("file:///main.js").unwrap();
+  let mod_id = runtime.load_main_es_module(&main_url).await.unwrap();
+  let receiver = runtime.mod_evaluate(mod_id);
+  runtime.run_event_loop(Default::default()).await.unwrap();
+  receiver.await.unwrap();
+
+  deno_core::scope!(scope, runtime);
+  let g = scope.get_current_context().global(scope);
+  let key = v8::String::new(scope, "afterLoaded").unwrap();
+  let v = g.get(scope, key.into()).unwrap();
+  assert!(
+    v.is_true(),
+    "import() from code resumed by a TLA waiter failed"
+  );
+}
