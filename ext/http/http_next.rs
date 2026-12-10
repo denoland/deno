@@ -12,6 +12,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Context;
 use std::task::Poll;
+use std::task::Waker;
 use std::task::ready;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -1563,6 +1564,12 @@ struct RawH1RequestBody<I> {
   // Set once the JS reader is finished with the body: either it reached the end
   // of the stream, the resource was closed/cancelled, or the read errored.
   reader_done: Cell<bool>,
+  // Set once a read reached the end of the body, so every body byte has been
+  // taken off the connection.
+  read_to_end: Cell<bool>,
+  // Woken when `read_to_end` is set, so the connection loop can start watching
+  // for the peer to go away.
+  read_to_end_waker: RefCell<Option<Waker>>,
   // Cancelled when the server tears its connections down. A body read that
   // outlived its response is only bounded by the client, so it has to be
   // cancellable or the server can never go away.
@@ -1581,6 +1588,8 @@ impl<I> RawH1RequestBody<I> {
       canceled: Cell::new(false),
       taken: Cell::new(false),
       reader_done: Cell::new(false),
+      read_to_end: Cell::new(false),
+      read_to_end_waker: RefCell::new(None),
       cancel_handle,
     }
   }
@@ -1593,6 +1602,24 @@ impl<I> RawH1RequestBody<I> {
 
   fn mark_reader_done(&self) {
     self.reader_done.set(true);
+  }
+
+  fn mark_read_to_end(&self) {
+    self.read_to_end.set(true);
+    self.mark_reader_done();
+    if let Some(waker) = self.read_to_end_waker.borrow_mut().take() {
+      waker.wake();
+    }
+  }
+
+  /// Whether the body was read to the end without error. If not, `cx` is woken
+  /// once it is.
+  fn poll_read_to_end(&self, cx: &mut Context<'_>) -> bool {
+    if self.read_to_end.get() && !self.canceled.get() {
+      return true;
+    }
+    *self.read_to_end_waker.borrow_mut() = Some(cx.waker().clone());
+    false
   }
 
   /// Whether a JS reader still owns this body, i.e. `req.body` was taken as a
@@ -1663,7 +1690,7 @@ where
     if let Poll::Ready(result) = &result {
       match result {
         // An empty read is end-of-stream: the reader is finished with the body.
-        Ok(buf) if buf.is_empty() => this.body.mark_reader_done(),
+        Ok(buf) if buf.is_empty() => this.body.mark_read_to_end(),
         Err(_) => this.body.cancel(),
         Ok(_) => {}
       }
@@ -1709,7 +1736,7 @@ where
     };
     // A zero-length read is end-of-stream: the reader is finished with the body.
     if read == 0 {
-      this.body.mark_reader_done();
+      this.body.mark_read_to_end();
     }
     let buf = this.buf.take().unwrap();
     Poll::Ready(Ok((read, buf)))
@@ -3725,7 +3752,6 @@ async fn wait_raw_response_ready(
   body_conn: &RawNetworkH1ConnectionCell,
   request_body: Option<&Rc<RawH1RequestBody<RawH1Io>>>,
 ) -> Result<(), HttpNextError> {
-  let poll_peer_closed = request_body.is_none();
   poll_fn(|cx| {
     {
       let mut inner = record.0.borrow_mut();
@@ -3735,7 +3761,10 @@ async fn wait_raw_response_ready(
       inner.response_ready_waker = Some(cx.waker().clone());
     }
 
-    if poll_peer_closed {
+    // While the body is still being read, the reader watches the connection.
+    // Once it has been read to the end, nothing else reads from the connection
+    // until the response is written, so watch it here.
+    if request_body.is_none_or(|body| body.poll_read_to_end(cx)) {
       let mut conn = body_conn.borrow_mut();
       if let Some(conn) = conn.as_mut() {
         match conn.poll_peer_closed(cx) {
