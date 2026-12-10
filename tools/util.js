@@ -320,7 +320,7 @@ export function getPrebuiltToolPath(toolName) {
   return join(PREBUILT_TOOL_DIR, toolName + executableSuffix);
 }
 
-const commitId = "c5641d6faeb6826cfc25db4b202a58a863c093d6";
+const commitId = "e4339843bb29116030a4ee3f0648acd86c64349a";
 const downloadUrl =
   `https://raw.githubusercontent.com/denoland/deno_third_party/${commitId}/prebuilt/${platformDirName}`;
 
