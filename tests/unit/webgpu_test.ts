@@ -1143,6 +1143,31 @@ Deno.test({
   device.destroy();
 });
 
+// Regression test for https://github.com/denoland/deno/issues/37182.
+Deno.test({
+  permissions: { env: true },
+  ignore: isWsl || isCIWithoutGPU,
+}, async function writeBufferAcceptsEmptyData() {
+  const adapter = await navigator.gpu.requestAdapter();
+  assert(adapter);
+  const device = await adapter.requestDevice();
+  assert(device);
+
+  const gpuBuffer = device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.COPY_DST,
+  });
+
+  // A zero-length ArrayBuffer has a null backing store in V8. These calls
+  // used to panic while constructing slices for each supported data type.
+  device.queue.writeBuffer(gpuBuffer, 0, new ArrayBuffer(0));
+  device.queue.writeBuffer(gpuBuffer, 0, new Uint8Array(0));
+  device.queue.writeBuffer(gpuBuffer, 0, new DataView(new ArrayBuffer(0)));
+
+  await device.queue.onSubmittedWorkDone();
+  device.destroy();
+});
+
 // Regression test for https://github.com/denoland/deno/issues/33956.
 // Before the fix, the Uint32Array fast path of setBindGroup sliced the
 // backing ArrayBuffer with an unchecked `&data[start..start+len]`. An

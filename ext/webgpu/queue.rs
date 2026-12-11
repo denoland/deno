@@ -148,19 +148,28 @@ impl GPUQueue {
       let byte_offset = typed_array.byte_offset();
       let byte_len = typed_array.byte_length();
       let ab = typed_array.buffer(scope).unwrap();
-      // SAFETY: Pointer is non-null, and V8 guarantees that the
-      // byte_offset is within the buffer backing store.
-      let ptr = unsafe { ab.data().unwrap().as_ptr().add(byte_offset) };
-      let buf =
-          // SAFETY: the slice is within the bounds of the backing store
-          unsafe { std::slice::from_raw_parts(ptr as *const u8, byte_len) };
+      let buf = if byte_len == 0 {
+        // Zero-length backing stores are represented by a null pointer.
+        &[]
+      } else {
+        // SAFETY: Pointer is non-null because the backing store is non-empty,
+        // and V8 guarantees that the byte_offset is within the backing store.
+        let ptr = unsafe { ab.data().unwrap().as_ptr().add(byte_offset) };
+        // SAFETY: the slice is within the bounds of the backing store
+        unsafe { std::slice::from_raw_parts(ptr as *const u8, byte_len) }
+      };
       (buf, bpe)
     } else if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(data_arg) {
       let byte_len = ab.byte_length();
-      let ptr = ab.data().unwrap().as_ptr();
-      let buf =
-        // SAFETY: Pointer is non-null and byte_len is within the backing store.
-        unsafe { std::slice::from_raw_parts(ptr as *const u8, byte_len) };
+      let buf = if byte_len == 0 {
+        // Zero-length backing stores are represented by a null pointer.
+        &[]
+      } else {
+        let ptr = ab.data().unwrap().as_ptr();
+        // SAFETY: Pointer is non-null because the backing store is non-empty,
+        // and byte_len is within the backing store.
+        unsafe { std::slice::from_raw_parts(ptr as *const u8, byte_len) }
+      };
       (buf, 1)
     } else if let Ok(view) =
       v8::Local::<v8::ArrayBufferView>::try_from(data_arg)
@@ -168,12 +177,16 @@ impl GPUQueue {
       let byte_offset = view.byte_offset();
       let byte_len = view.byte_length();
       let ab = view.buffer(scope).unwrap();
-      // SAFETY: Pointer is non-null, and V8 guarantees that the
-      // byte_offset is within the buffer backing store.
-      let ptr = unsafe { ab.data().unwrap().as_ptr().add(byte_offset) };
-      // SAFETY: the slice is within the bounds of the backing store
-      let buf =
-        unsafe { std::slice::from_raw_parts(ptr as *const u8, byte_len) };
+      let buf = if byte_len == 0 {
+        // Zero-length backing stores are represented by a null pointer.
+        &[]
+      } else {
+        // SAFETY: Pointer is non-null because the backing store is non-empty,
+        // and V8 guarantees that the byte_offset is within the backing store.
+        let ptr = unsafe { ab.data().unwrap().as_ptr().add(byte_offset) };
+        // SAFETY: the slice is within the bounds of the backing store
+        unsafe { std::slice::from_raw_parts(ptr as *const u8, byte_len) }
+      };
       (buf, 1)
     } else {
       return Err(JsErrorBox::type_error(
