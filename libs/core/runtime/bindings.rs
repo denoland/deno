@@ -853,9 +853,6 @@ fn op_ctx_template_or_accessor<'s, 'i>(
     return;
   }
 
-  let op_ctx_ptr = op_ctx as *const OpCtx as *const c_void;
-  let external = v8::External::new(scope, op_ctx_ptr as *mut c_void);
-
   if let Some((named_getter, named_setter)) =
     accessor_store.get(op_ctx.decl().name)
   {
@@ -865,6 +862,10 @@ fn op_ctx_template_or_accessor<'s, 'i>(
       } else {
         getter.decl().slow_fn
       };
+      // Each accessor function gets its own op context as data: the slow
+      // (metrics) dispatch reads the op to call from it.
+      let getter_ptr = *getter as *const OpCtx as *const c_void;
+      let external = v8::External::new(scope, getter_ptr as *mut c_void);
 
       let tmpl = v8::FunctionTemplate::builder_raw(getter_raw)
         .data(external.into())
@@ -886,6 +887,10 @@ fn op_ctx_template_or_accessor<'s, 'i>(
       } else {
         setter.decl().slow_fn
       };
+      // Each accessor function gets its own op context as data: the slow
+      // (metrics) dispatch reads the op to call from it.
+      let setter_ptr = *setter as *const OpCtx as *const c_void;
+      let external = v8::External::new(scope, setter_ptr as *mut c_void);
 
       let tmpl = v8::FunctionTemplate::builder_raw(setter_raw)
         .data(external.into())
