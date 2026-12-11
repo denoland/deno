@@ -1255,19 +1255,22 @@ fn format_stdin(
     had_bom: false,
     text: source.into(),
   };
-  let formatted_text = format_file(
-    file_path,
-    &file,
-    &fmt_options.options,
-    &fmt_options.unstable,
-    None,
-  )?;
+  let format = |path: &Path, file: &FileContents| {
+    format_file(
+      path,
+      file,
+      &fmt_options.options,
+      &fmt_options.unstable,
+      None,
+    )
+  };
   if fmt_flags.check {
     #[allow(clippy::print_stdout, reason = "actually want to output")]
-    if formatted_text.is_some() {
+    if format(file_path, &file)?.is_some() {
       println!("Not formatted stdin");
     }
   } else {
+    let formatted_text = format_ensure_stable(file_path, &file, format)?;
     stdout().write_all(
       formatted_text
         .as_ref()
