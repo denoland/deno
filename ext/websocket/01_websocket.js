@@ -735,6 +735,9 @@ class WebSocket extends EventTarget {
         ),
         (err) => {
           this[_readyState] = CLOSED;
+          if (this[_idleTimeoutTimeout]) {
+            core.cancelTimer(this[_idleTimeoutTimeout]);
+          }
 
           const errorEv = new ErrorEvent("error", {
             error: err,
@@ -743,7 +746,10 @@ class WebSocket extends EventTarget {
           this.dispatchEvent(errorEv);
 
           emitWebSocketClosed(this);
-          const closeEv = new CloseEvent("close");
+          const closeEv = new CloseEvent("close", {
+            wasClean: false,
+            code: 1006,
+          });
           this.dispatchEvent(closeEv);
           core.tryClose(this[_rid]);
         },
@@ -755,6 +761,10 @@ class WebSocket extends EventTarget {
     const rid = this[_rid];
     while (this[_readyState] !== CLOSED) {
       const kind = await op_ws_next_event(rid);
+      /* the connection was already closed while the read was pending */
+      if (this[_readyState] === CLOSED) {
+        break;
+      }
       /* close the connection if read was cancelled, and we didn't get a close frame */
       if (
         (this[_readyState] == CLOSING) &&
@@ -915,9 +925,11 @@ class WebSocket extends EventTarget {
         core.cancelTimer(this[_idleTimeoutTimeout]);
       }
       this[_idleTimeoutTimeout] = core.createSystemTimer(
-        async () => {
+        () => {
           if (this[_readyState] === OPEN) {
-            await PromisePrototypeCatch(op_ws_send_ping(this[_rid]), () => {});
+            // Do not wait for the ping. A peer that does not read can keep
+            // the write pending forever, and the timer below must still start.
+            PromisePrototypeCatch(op_ws_send_ping(this[_rid]), () => {});
             this[_idleTimeoutTimeout] = core.createSystemTimer(
               async () => {
                 if (this[_readyState] === OPEN) {
