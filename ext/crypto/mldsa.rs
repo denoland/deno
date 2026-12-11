@@ -381,16 +381,16 @@ pub(crate) fn mldsa_verify(
   data: &[u8],
   signature: &[u8],
   context: Option<&[u8]>,
-) -> bool {
-  let Ok(p) = params(variant) else {
-    return false;
-  };
+) -> Result<bool, MlDsaError> {
+  let p = params(variant)?;
   if context.is_some_and(|c| !c.is_empty()) {
-    return false;
+    return Err(MlDsaError::ContextNotSupported);
   }
-  UnparsedPublicKey::new(p.verifying, public_key_bytes)
-    .verify(data, signature)
-    .is_ok()
+  Ok(
+    UnparsedPublicKey::new(p.verifying, public_key_bytes)
+      .verify(data, signature)
+      .is_ok(),
+  )
 }
 
 trait AsRawBytesVec {

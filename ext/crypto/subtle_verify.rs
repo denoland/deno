@@ -345,13 +345,14 @@ pub fn run(
       if key.key_type != CryptoKeyType::Public {
         return Err(invalid_access("Key type not supported".to_string()));
       }
-      Ok(mldsa_verify(
+      mldsa_verify(
         variant,
         key.raw.bytes(),
         &data,
         &signature,
         context.as_deref(),
-      ))
+      )
+      .map_err(|e| CryptoError::Other(JsErrorBox::from_err(e)))
     }
     SubtleVerifyParams::SlhDsa { variant, context } => {
       if key.key_type != CryptoKeyType::Public {
