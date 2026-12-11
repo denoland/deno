@@ -1183,7 +1183,7 @@ pub fn op_desktop_apply_patch(
   }
   let actual_sha256 = {
     use sha2::Digest;
-    faster_hex::hex_string(&sha2::Sha256::digest(patch_bytes)).to_lowercase()
+    faster_hex::hex_string(&sha2::Sha256::digest(patch_bytes))
   };
   if actual_sha256 != expected_sha256 {
     return Err(deno_error::JsErrorBox::generic(format!(
