@@ -4459,10 +4459,9 @@ Deno.test(function subtleCryptoSupportsThrowsOnMissingArgs() {
 
 // ML-DSA `context` (FIPS 204 §5.2 application context byte string) is
 // currently unsupported by the aws-lc-rs PqdsaKeyPair / UnparsedPublicKey
-// surface: sign must reject a non-empty context with OperationError, and
-// verify must return false (signature treated as invalid) for a non-empty
-// context. Regression-pin the behavior so a silent acceptance later (e.g.
-// after an aws-lc-rs API change) reads as a vuln, not an enhancement.
+// surface: both sign and verify must reject a non-empty context with
+// NotSupportedError. verify must not return false, which callers would read
+// as "invalid signature" for a signature that may be valid.
 Deno.test(async function subtleMlDsaNonEmptyContextRejected() {
   const { publicKey, privateKey } = await crypto.subtle.generateKey(
     { name: "ML-DSA-65" },
@@ -4471,7 +4470,6 @@ Deno.test(async function subtleMlDsaNonEmptyContextRejected() {
   ) as CryptoKeyPair;
   const data = new TextEncoder().encode("hello");
   const ctx = new TextEncoder().encode("ctx");
-  // sign with non-empty context -> OperationError.
   await assertRejects(
     () =>
       crypto.subtle.sign(
@@ -4481,20 +4479,33 @@ Deno.test(async function subtleMlDsaNonEmptyContextRejected() {
         data,
       ),
     DOMException,
-  );
-  // verify with non-empty context against a valid (empty-context)
-  // signature must return false, not throw and not silently accept.
+    "Non-empty context is not supported",
+  ).then((e) => assertEquals(e.name, "NotSupportedError"));
   const validSig = await crypto.subtle.sign(
     { name: "ML-DSA-65" },
     privateKey,
     data,
   );
-  const verified = await crypto.subtle.verify(
-    // deno-lint-ignore no-explicit-any
-    { name: "ML-DSA-65", context: ctx } as any,
-    publicKey,
-    validSig,
-    data,
+  await assertRejects(
+    () =>
+      crypto.subtle.verify(
+        // deno-lint-ignore no-explicit-any
+        { name: "ML-DSA-65", context: ctx } as any,
+        publicKey,
+        validSig,
+        data,
+      ),
+    DOMException,
+    "Non-empty context is not supported",
+  ).then((e) => assertEquals(e.name, "NotSupportedError"));
+  assertEquals(
+    await crypto.subtle.verify(
+      // deno-lint-ignore no-explicit-any
+      { name: "ML-DSA-65", context: new Uint8Array() } as any,
+      publicKey,
+      validSig,
+      data,
+    ),
+    true,
   );
-  assertEquals(verified, false);
 });
