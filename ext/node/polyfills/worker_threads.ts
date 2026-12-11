@@ -2104,7 +2104,7 @@ function webMessagePortToNodeMessagePort(port: MessagePort) {
     port[refMessagePort](false);
   };
   port.ref = () => {
-    port[refMessagePort](true);
+    port[refMessagePort](true, true);
   };
   const webPostMessage = port.postMessage;
   port.postMessage = function postMessage(message, transferOrOptions) {
