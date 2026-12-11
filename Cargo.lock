@@ -3527,6 +3527,7 @@ dependencies = [
 name = "deno_signals"
 version = "0.52.0"
 dependencies = [
+ "deno_io",
  "libc",
  "signal-hook",
  "thiserror 2.0.21",
