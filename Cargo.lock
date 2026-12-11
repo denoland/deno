@@ -2123,7 +2123,6 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk",
- "p256",
  "pathdiff",
  "percent-encoding",
  "phf 0.11.3",
@@ -2143,7 +2142,6 @@ dependencies = [
  "serde_repr",
  "sha2",
  "shlex",
- "spki 0.7.3",
  "strsim",
  "sys_traits",
  "tar",
@@ -2165,7 +2163,6 @@ dependencies = [
  "uuid",
  "walkdir",
  "wasm_dep_analyzer",
- "wasmparser",
  "which 8.0.6",
  "windows-sys 0.59.0",
  "winres",
@@ -5404,7 +5401,6 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.1.5",
- "serde",
 ]
 
 [[package]]
@@ -11525,19 +11521,6 @@ checksum = "a10e6b67c951a84de7029487e0e0a496860dae49f6699edd279d5ff35b8fbf54"
 dependencies = [
  "deno_error",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.244.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47b807c72e1bac69382b3a6fb3dbe8ea4c0ed87ff5629b8685ae6b9a611028fe"
-dependencies = [
- "bitflags 2.13.2",
- "hashbrown 0.15.5",
- "indexmap",
- "semver",
- "serde",
 ]
 
 [[package]]

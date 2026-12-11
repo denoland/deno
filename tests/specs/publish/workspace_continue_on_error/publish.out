@@ -1,15 +1,10 @@
+[UNORDERED_START]
+Check [WILDLINE]
+Check [WILDLINE]
+Check [WILDLINE]
+[UNORDERED_END]
 Publishing a workspace...
-[UNORDERED_START]
-Check [WILDLINE]
-Check [WILDLINE]
-Check [WILDLINE]
-[UNORDERED_END]
 Checking for slow types in the public API...
-[UNORDERED_START]
-Check [WILDLINE]
-Check [WILDLINE]
-Check [WILDLINE]
-[UNORDERED_END]
 [UNORDERED_START]
 Publishing @foo/a@1.0.0 ...
 Publishing @foo/publish-fails@1.0.0 ...
