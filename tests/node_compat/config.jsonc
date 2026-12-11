@@ -4352,7 +4352,10 @@
     "parallel/test-zlib-params.js": {},
     "parallel/test-zlib-premature-end.js": {},
     "parallel/test-zlib-random-byte-pipes.js": {},
-    "parallel/test-zlib-reject-garbage-after-end.js": {},
+    "parallel/test-zlib-reject-garbage-after-end.js": {
+      "ignore": true,
+      "reason": "The vendored Node.js 26.5.1 copy expects zstd to decode only the first of two concatenated frames. Node.js 26.10.0 decodes every frame (nodejs/node#65865), and so does Deno. Re-enable once the suite is updated past 26.10.0"
+    },
     "parallel/test-zlib-reset-before-write.js": {},
     "parallel/test-zlib-sync-no-event.js": {},
     "parallel/test-zlib-truncated.js": {},
