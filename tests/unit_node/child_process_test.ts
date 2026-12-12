@@ -1855,3 +1855,40 @@ Deno.test({
     }
   },
 });
+
+Deno.test({
+  name: "execFileSyncWithNumericFdStdin",
+  ignore: Deno.build.os === "windows",
+  async fn() {
+    const fs = await import("node:fs");
+    const tmpFile = Deno.makeTempFileSync();
+    try {
+      Deno.writeTextFileSync(tmpFile, "hello-from-fd\n");
+      const fd = fs.openSync(tmpFile, "r");
+      const out = execFileSync("/bin/cat", [], { stdio: [fd, "pipe", "pipe"] });
+      fs.closeSync(fd);
+      assertEquals(out.toString(), "hello-from-fd\n");
+    } finally {
+      Deno.removeSync(tmpFile);
+    }
+  },
+});
+
+Deno.test({
+  name: "spawnSyncWithNumericFdStdin",
+  ignore: Deno.build.os === "windows",
+  async fn() {
+    const fs = await import("node:fs");
+    const tmpFile = Deno.makeTempFileSync();
+    try {
+      Deno.writeTextFileSync(tmpFile, "hello-from-fd\n");
+      const fd = fs.openSync(tmpFile, "r");
+      const ret = spawnSync("/bin/cat", [], { stdio: [fd, "pipe", "pipe"] });
+      fs.closeSync(fd);
+      assertEquals(ret.status, 0);
+      assertEquals(ret.stdout?.toString(), "hello-from-fd\n");
+    } finally {
+      Deno.removeSync(tmpFile);
+    }
+  },
+});
