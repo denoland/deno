@@ -102,12 +102,7 @@
                 ]
               }
             },
-            "code-cache-base-url.html": {
-              "expectedFailures": [
-                "beta - Function",
-                "gamma - Function"
-              ]
-            },
+            "code-cache-base-url.html": true,
             "code-cache-nonce.html": false,
             "delay-load-event.html": true,
             "dynamic-imports-credentials-setTimeout.sub.html": false,
@@ -139,8 +134,8 @@
             "string-compilation-other-document.html": false,
             "v8-code-cache.html": false,
             "basic-deferred-evaluation.tentative.html": true,
-            "cyclic-tla-defer-eval.tentative.html": true,
-            "cyclic-tla-fn-defer-eval.tentative.html": true,
+            "cyclic-tla-defer-eval.tentative.html": false,
+            "cyclic-tla-fn-defer-eval.tentative.html": false,
             "tla-deferred-evaluation.tentative.html": false
           },
           "import-meta": {
