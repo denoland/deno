@@ -1,0 +1,5 @@
+Uncaught error from ./top_level_throw_after_describe.js FAILED
+[WILDCARD]boom after describe registration[WILDCARD]
+FAILED | 0 passed | 1 failed ([WILDLINE])
+
+error: Test failed

@@ -1,0 +1,5 @@
+Uncaught error from ./top_level_rejection.js FAILED
+[WILDCARD]boom rejection after test registration[WILDCARD]
+FAILED | 0 passed | 1 failed ([WILDLINE])
+
+error: Test failed
