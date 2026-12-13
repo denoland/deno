@@ -1264,6 +1264,36 @@ Deno.test(
   },
 );
 
+// https://github.com/denoland/deno/issues/37350
+Deno.test(async function forkDrainsIpcMessagesBeforeClose() {
+  const file = await Deno.makeTempFile();
+  try {
+    await Deno.writeTextFile(
+      file,
+      'process.send("first"); process.send("last");',
+    );
+    // Start several short-lived children together so a child can exit
+    // while its messages are still buffered in the IPC channel.
+    const results = await Promise.all(
+      Array.from({ length: 12 }, (_, i) => {
+        const child = CP.fork(file, [], {
+          serialization: i % 2 === 0 ? "json" : "advanced",
+        });
+        const messages: unknown[] = [];
+        const closed = withTimeout<unknown[]>();
+        child.on("message", (message) => messages.push(message));
+        child.once("close", () => closed.resolve(messages.slice()));
+        return closed.promise;
+      }),
+    );
+    for (const messages of results) {
+      assertEquals(messages, ["first", "last"]);
+    }
+  } finally {
+    await Deno.remove(file);
+  }
+});
+
 Deno.test(async function ipcSerializationAdvanced() {
   const timeout = withTimeout<void>();
   const script = `
