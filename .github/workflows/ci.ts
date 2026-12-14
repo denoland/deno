@@ -18,7 +18,7 @@ import {
 // Bump this number when you want to purge the cache.
 // Note: the tools/release/01_bump_crate_versions.ts script will update this version
 // automatically via regex, so ensure that this line maintains this format.
-const cacheVersion = 124;
+const cacheVersion = 128;
 
 const ubuntuX86Runner = "ubuntu-24.04";
 const ubuntuARMRunner = "ubuntu-24.04-arm";
@@ -27,7 +27,7 @@ const windowsX86Runner = "windows-2022";
 const windowsX86XlRunner = "windows-2022-xl";
 const windowsArmRunner = "windows-11-arm";
 const macosX86Runner = "macos-15-intel";
-const macosArmRunner = "macos-14";
+const macosArmRunner = "macos-15";
 
 // shared conditions
 const isDenoland = conditions.isRepository("denoland/deno");
@@ -881,6 +881,12 @@ const buildJobs = buildItems.map((rawBuildItem) => {
               "exclude-visual-studio-credential": true,
               "exclude-visual-studio-code-credential": true,
               "exclude-azure-cli-credential": false,
+              // The action's cache keys only include the dependency versions, so
+              // windows-x86_64 (workspace on C:) and windows-aarch64 (workspace
+              // on D:) share entries. An entry saved on C: stores relative paths
+              // that restore onto D: on arm64, where PowerShell can't find the
+              // module ("Invoke-TrustedSigning is not recognized").
+              "cache-dependencies": false,
             },
           },
           {
@@ -1047,10 +1053,12 @@ const buildJobs = buildItems.map((rawBuildItem) => {
                 // dlopen'd on first use instead of loaded at launch, cutting dyld
                 // startup cost. lzld needs an absolute -fuse-ld path (Apple clang
                 // rejects relative ones), so patch it in here rather than in the
-                // committed .cargo/config.toml. See tools/lzld.
+                // committed .cargo/config.toml. See tools/lzld. `make -B` because
+                // lzld commits a prebuilt liblzld_arm64.a that a fresh checkout
+                // treats as up to date even when it's older than lzld.m.
                 'if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then',
                 "  git submodule update --init tools/lzld",
-                "  make -C tools/lzld",
+                "  make -B -C tools/lzld",
                 "  sed -i '' \"s#-fuse-ld=lld #-fuse-ld=$GITHUB_WORKSPACE/tools/lzld/lzld -L$GITHUB_WORKSPACE/tools/lzld -llzld_arm64 #\" .cargo/config.toml",
                 "  grep -n fuse-ld .cargo/config.toml",
                 "fi",
@@ -1443,43 +1451,18 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             },
           },
           {
-            name: "Set up native tsc cache",
-            if: testCrateNameExpr.equals("integration").or(
-              testCrateNameExpr.equals("specs"),
-            ),
-            uses: "actions/cache@v5",
-            with: {
-              // Keyed on native.rs so a pinned-version bump re-downloads.
-              path: "./target/.native_tsc",
-              key:
-                "tsc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cli/tsc/native.rs') }}",
-            },
-          },
-          {
-            // Warm the cache with the compiler `deno check` uses (into the
-            // default target/.native_tsc/deno_dir) so the test step doesn't
-            // re-download it for every test's fresh DENO_DIR. The harness
-            // resolves that path and injects DENO_TSC_BIN per-test itself (see
-            // test_util::native_tsc_bin_path); no env export needed. Run it with
-            // the built deno binary (the test job has no system `deno` on PATH).
-            name: "Pre-download native tsc",
-            if: testCrateNameExpr.equals("integration").or(
-              testCrateNameExpr.equals("specs"),
-            ),
-            run: [
-              'DENO_BIN=""',
-              "for c in ./target/release/deno ./target/release/deno.exe ./target/debug/deno ./target/debug/deno.exe; do",
-              '  [ -f "$c" ] && DENO_BIN="$c" && break',
-              "done",
-              '"$DENO_BIN" run -A ./tools/download_tsc.ts',
-            ].join("\n"),
-          },
-          {
             if: buildItem.os.equals("linux").and(
               buildItem.arch.equals("aarch64"),
             ),
             name: "Load 'vsock_loopback; kernel module",
             run: "sudo modprobe vsock_loopback",
+          },
+          {
+            name: "Install jsr CLI",
+            if: testCrateNameExpr.equals("integration")
+              .or(testCrateNameExpr.equals("specs")),
+            run:
+              `target/${buildItem.profile}/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts`,
           },
           {
             name: "Build ffi (debug)",
@@ -1830,7 +1813,7 @@ const lintMatrix = defineMatrix({
     profile: "debug",
     job: "lint",
   }, {
-    ...Runners.macosX86,
+    ...Runners.macosArm,
     profile: "debug",
     job: "lint",
   }, {
@@ -1862,12 +1845,18 @@ const lintJob = job("lint", {
       ...lintMatrix,
       cachePrefix: "lint",
     });
+    const { installLldStep } = getOsSpecificSteps({
+      isWindows: lintMatrix.os.equals("windows"),
+      isMacos: lintMatrix.os.equals("macos"),
+      isAarch64: lintMatrix.arch.equals("aarch64"),
+    });
     return step(
       cloneRepoStep,
       cloneStdSubmoduleStep,
       restoreCacheStep,
       installRustStep,
       installDenoStep,
+      installLldStep,
       step.if(lintMatrix.os.equals("linux"))(
         {
           name: "test_format.js",

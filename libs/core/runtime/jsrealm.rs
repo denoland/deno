@@ -40,6 +40,23 @@ use crate::web_timeout::UserTimer;
 
 pub const CONTEXT_STATE_SLOT_INDEX: i32 = 1;
 pub const MODULE_MAP_SLOT_INDEX: i32 = 2;
+/// The highest embedder data slot that may be read from any context, by
+/// deno_core or by extensions (`node:vm` uses slots 3 and 4). V8 aborts when
+/// reading a slot past the end of a context's embedder data, so
+/// [`reserve_embedder_data_slots`] makes every slot up to this one exist.
+pub const MAX_EMBEDDER_DATA_SLOT_INDEX: i32 = 4;
+
+/// Initializes the embedder data slots above deno_core's own, up to
+/// [`MAX_EMBEDDER_DATA_SLOT_INDEX`], to null, so that reading them from a
+/// context that doesn't use them yields null instead of aborting.
+pub fn reserve_embedder_data_slots(context: v8::Local<v8::Context>) {
+  for slot in (MODULE_MAP_SLOT_INDEX + 1)..=MAX_EMBEDDER_DATA_SLOT_INDEX {
+    // SAFETY: null is a valid aligned pointer.
+    unsafe {
+      context.set_aligned_pointer_in_embedder_data(slot, std::ptr::null_mut());
+    }
+  }
+}
 
 // Hasher used for `unrefed_ops`. Since these are rolling i32, there's no
 // need to actually hash them.
@@ -100,8 +117,12 @@ pub struct ContextState {
   pub(crate) activity_traces: RuntimeActivityTraces,
   pub(crate) pending_ops: Rc<OpDriverImpl>,
   // We don't explicitly re-read this prop but need the slice to live alongside
-  // the context
-  pub(crate) op_ctxs: OpCtxs,
+  // the context. It is reference counted because it must also outlive the
+  // isolate: V8 keeps raw pointers to each op's fast-call `CFunction`
+  // overloads (stored in `OpCtx`) and concurrent TurboFan jobs may read them
+  // until the isolate is disposed. `JsRealmInner::destroy` hands a reference
+  // back to the runtime, which drops it only after disposing of the isolate.
+  pub(crate) op_ctxs: Rc<OpCtxs>,
   pub(crate) op_method_decls: Vec<OpMethodDecl>,
   pub(crate) methods_ctx_offset: usize,
   /// Snapshots built against V8 14.9+ bake the *slow* version of each op
@@ -214,7 +235,7 @@ impl ContextState {
       wasm_instance_fn: Default::default(),
       wasm_instances_map: Default::default(),
       activity_traces: Default::default(),
-      op_ctxs,
+      op_ctxs: Rc::new(op_ctxs),
       op_method_decls,
       methods_ctx_offset,
       fast_ops_upgraded: Cell::new(false),
@@ -313,8 +334,17 @@ impl JsRealmInner {
     self.function_templates.clone()
   }
 
-  pub fn destroy(self) {
+  /// Tears down the realm's context state.
+  ///
+  /// Returns the realm's op contexts, which the caller must keep alive until
+  /// the isolate has been disposed: function templates built with fast-call
+  /// overloads point into them, and V8 may still read those pointers from
+  /// concurrent compilation jobs until `Isolate::Dispose` cancels and joins
+  /// them.
+  #[must_use = "the op contexts must outlive the isolate"]
+  pub fn destroy(self) -> Rc<OpCtxs> {
     let state = self.state();
+    let op_ctxs = state.op_ctxs.clone();
     let raw_ptr = self.state().isolate.unwrap();
     // SAFETY: We know the isolate outlives the realm
     let mut isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(raw_ptr) };
@@ -356,7 +386,7 @@ impl JsRealmInner {
     std::mem::take(&mut *state.js_wasm_streaming_cb.borrow_mut());
 
     {
-      let ctx = self.context().open(scope);
+      let ctx = v8::Local::new(scope, self.context());
       // SAFETY: Clear all embedder data
       unsafe {
         let ctx_state =
@@ -388,6 +418,8 @@ impl JsRealmInner {
     // Expect that this context is dead (we only check this in debug mode)
     // TODO(mmastrac): This check fails for some tests, will need to fix this
     // debug_assert_eq!(Rc::strong_count(&self.context), 1, "Realm was still alive when we wanted to destroy it. Not dropped?");
+
+    op_ctxs
   }
 }
 

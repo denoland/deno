@@ -15,7 +15,6 @@ mod node;
 mod node_compat_shim;
 mod npm;
 mod ops;
-mod registry;
 mod resolver;
 mod standalone;
 mod task_runner;
@@ -238,14 +237,6 @@ async fn run_subcommand(
     }),
     DenoSubcommand::Ci(ci_flags) => spawn_subcommand(async {
       tools::installer::ci_command(Arc::new(flags), ci_flags).await
-    }),
-    DenoSubcommand::SyncTypes(sync_types_flags) => spawn_subcommand(async {
-      tools::installer::sync_types_command(
-        Arc::new(flags),
-        sync_types_flags,
-        tools::installer::RootTsConfigMode::Always,
-      )
-      .await
     }),
     DenoSubcommand::JSONReference(json_reference) => {
       spawn_subcommand(async move {
@@ -526,10 +517,10 @@ async fn run_subcommand(
       1,
     ),
     DenoSubcommand::Publish(publish_flags) => spawn_subcommand(async {
-      tools::publish::publish(Arc::new(flags), publish_flags).await
+      tools::jsr_cli::publish(Arc::new(flags), publish_flags).await
     }),
     DenoSubcommand::Pack(pack_flags) => spawn_subcommand(async {
-      tools::pack::pack(flags.into(), pack_flags).await
+      tools::jsr_cli::pack(Arc::new(flags), pack_flags).await
     }),
     DenoSubcommand::Help(help_flags) => spawn_subcommand(async move {
       use std::io::Write;

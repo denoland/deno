@@ -709,7 +709,16 @@ pub(crate) fn upgrade_snapshotted_ops_with_fast_calls<'s, 'i>(
       op_fn = result.try_into().unwrap();
     }
 
-    deno_core_ops_obj.set(scope, key.into(), op_fn.into());
+    // Only *upgrade* ops that are still present on the user-visible
+    // `Deno.core.ops`; never *add* one back. `removeImportedOps()` (in
+    // `runtime/js/99_main.js`) deletes every op not on its allowlist from this
+    // object as a security boundary, so an unconditional `.set` here would
+    // re-expose the hidden internal ops to untrusted JS. The captured-bootstrap
+    // clone is internal-only and intentionally retains every op, so it is
+    // always mirrored.
+    if deno_core_ops_obj.has(scope, key.into()) == Some(true) {
+      deno_core_ops_obj.set(scope, key.into(), op_fn.into());
+    }
     if let Some(clone_ops_obj) = clone_ops_obj {
       clone_ops_obj.set(scope, key.into(), op_fn.into());
     }
@@ -1029,8 +1038,10 @@ pub(crate) fn op_ctx_template<'s, 'i>(
     // SAFETY: V8 150.x stores the raw `CFunction` pointers from `overloads`
     // directly in the `FunctionTemplateInfo`, so `build_fast` requires a
     // `'static` slice. The backing storage lives in `op_ctx`, which outlives
-    // every `FunctionTemplate` created from it (both are torn down at isolate
-    // disposal), so extending the borrow to `'static` is sound.
+    // every `FunctionTemplate` created from it (the runtime frees the op
+    // contexts only after disposing of the isolate, which also joins any
+    // concurrent compilation job reading them), so extending the borrow to
+    // `'static` is sound.
     let overloads: &'static [v8::fast_api::CFunction] = unsafe {
       std::mem::transmute::<&[_], &'static [_]>(overloads.as_slice())
     };

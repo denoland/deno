@@ -1,0 +1,4 @@
+error: Uncaught (in promise) Error: boom
+throw new Error('boom');
+^
+    at data:application/javascript;base64,[WILDCARD]:1:1

@@ -68,8 +68,8 @@ const {
   SafeFinalizationRegistry,
   SafePromiseAll,
   SafeWeakMap,
-  // TODO(lucacasonato): add SharedArrayBuffer to primordials
-  // SharedArrayBufferPrototype,
+  SharedArrayBufferPrototypeGetByteLength,
+  SharedArrayBufferPrototypeSlice,
   String,
   Symbol,
   SymbolAsyncIterator,
@@ -396,9 +396,7 @@ function canTransferArrayBuffer(O) {
  */
 function getArrayBufferByteLength(O) {
   if (isSharedArrayBuffer(O)) {
-    // TODO(petamoriken): use primordials
-    // deno-lint-ignore deno-internal/prefer-primordials
-    return O.byteLength;
+    return SharedArrayBufferPrototypeGetByteLength(O);
   } else {
     return ArrayBufferPrototypeGetByteLength(O);
   }
@@ -944,24 +942,29 @@ function extractStringErrorFromError(error) {
 
 // We don't want to leak resources associated with our sink, even if something bad happens
 const READABLE_STREAM_SOURCE_REGISTRY = new SafeFinalizationRegistry(
-  (external) => {
-    op_readable_stream_resource_close(external);
+  (rid) => {
+    op_readable_stream_resource_close(rid);
   },
 );
 
 class ResourceStreamResourceSink {
-  external;
-  constructor(external) {
-    this.external = external;
-    READABLE_STREAM_SOURCE_REGISTRY.register(this, external, this);
+  rid;
+  constructor(rid) {
+    // `op_readable_stream_resource_get_sink` returns null only if the stream
+    // resource vanished between allocate and here, which shouldn't happen.
+    // Normalize to undefined and leave the sink inert in that case.
+    this.rid = rid ?? undefined;
+    if (this.rid !== undefined) {
+      READABLE_STREAM_SOURCE_REGISTRY.register(this, this.rid, this);
+    }
   }
   close() {
-    if (this.external === undefined) {
+    if (this.rid === undefined) {
       return;
     }
     READABLE_STREAM_SOURCE_REGISTRY.unregister(this);
-    op_readable_stream_resource_close(this.external);
-    this.external = undefined;
+    op_readable_stream_resource_close(this.rid);
+    this.rid = undefined;
   }
 }
 
@@ -979,7 +982,7 @@ async function readableStreamWriteChunkFn(reader, sink, chunk) {
     return true;
   }
 
-  const res = op_readable_stream_resource_write_sync(sink.external, chunk);
+  const res = op_readable_stream_resource_write_sync(sink.rid, chunk);
   if (res == 0) {
     // Closed
     await reader.cancel("resource closed");
@@ -993,7 +996,7 @@ async function readableStreamWriteChunkFn(reader, sink, chunk) {
     // to a synchronous loop.
     if (
       await op_readable_stream_resource_write_buf(
-        sink.external,
+        sink.rid,
         chunk,
       )
     ) {
@@ -1060,7 +1063,7 @@ async function readableStreamReadFn(reader, sink, onError) {
         onError(error);
       }
       const success = op_readable_stream_resource_write_error(
-        sink.external,
+        sink.rid,
         extractStringErrorFromError(error),
       );
       // We don't cancel the reader if there was an error reading. We'll let the downstream
@@ -1133,16 +1136,17 @@ function resourceForReadableStream(stream, length, onError) {
     () => {},
   );
 
-  // This allocation is freed when readableStreamReadFn is completed
+  // The sink is its own resource (a clone of the channel) with an id
+  // independent of the read side's `rid`.
   const sink = new ResourceStreamResourceSink(
     op_readable_stream_resource_get_sink(rid),
   );
 
   // Trigger the first read
   PromisePrototypeCatch(readableStreamReadFn(reader, sink, onError), (err) => {
-    if (sink.external !== undefined) {
+    if (sink.rid !== undefined) {
       op_readable_stream_resource_write_error(
-        sink.external,
+        sink.rid,
         extractStringErrorFromError(err),
       );
       sink.close();
@@ -1910,9 +1914,11 @@ function readableByteStreamControllerEnqueueClonedChunkToQueue(
         byteOffset + byteLength,
       );
     } else {
-      // TODO(lucacasonato): add SharedArrayBuffer to primordials
-      // deno-lint-ignore deno-internal/prefer-primordials
-      cloneResult = buffer.slice(byteOffset, byteOffset + byteLength);
+      cloneResult = SharedArrayBufferPrototypeSlice(
+        buffer,
+        byteOffset,
+        byteOffset + byteLength,
+      );
     }
   } catch (e) {
     readableByteStreamControllerError(controller, e);
@@ -6177,15 +6183,14 @@ class ReadableStream {
   getReader(options = undefined) {
     webidl.assertBranded(this, ReadableStreamPrototype);
     const prefix = "Failed to execute 'getReader' on 'ReadableStream'";
-    if (options !== undefined) {
-      options = webidl.converters.ReadableStreamGetReaderOptions(
-        options,
-        prefix,
-        "Argument 1",
-      );
-    } else {
-      options = { __proto__: null };
+    if (options === undefined) {
+      return acquireReadableStreamDefaultReader(this);
     }
+    options = webidl.converters.ReadableStreamGetReaderOptions(
+      options,
+      prefix,
+      "Argument 1",
+    );
     if (options.mode === undefined) {
       return acquireReadableStreamDefaultReader(this);
     } else {
@@ -6200,7 +6205,7 @@ class ReadableStream {
    * @param {PipeOptions=} options
    * @returns {ReadableStream<T>}
    */
-  pipeThrough(transform, options = { __proto__: null }) {
+  pipeThrough(transform, options = undefined) {
     webidl.assertBranded(this, ReadableStreamPrototype);
     const prefix = "Failed to execute 'pipeThrough' on 'ReadableStream'";
     webidl.requiredArguments(arguments.length, 1, prefix);
@@ -6239,7 +6244,7 @@ class ReadableStream {
    * @param {PipeOptions=} options
    * @returns {Promise<void>}
    */
-  pipeTo(destination, options = { __proto__: null }) {
+  pipeTo(destination, options = undefined) {
     try {
       webidl.assertBranded(this, ReadableStreamPrototype);
       const prefix = "Failed to execute 'pipeTo' on 'ReadableStream'";
@@ -6555,7 +6560,7 @@ class ReadableStreamBYOBReader {
    * @param {ReadableStreamBYOBReaderReadOptions} options
    *  @returns {Promise<ReadableStreamBYOBReadResult>}
    */
-  read(view, options = { __proto__: null }) {
+  read(view, options = undefined) {
     try {
       webidl.assertBranded(this, ReadableStreamBYOBReaderPrototype);
       const prefix = "Failed to execute 'read' on 'ReadableStreamBYOBReader'";
@@ -7152,8 +7157,8 @@ class TransformStream {
    */
   constructor(
     transformer = undefined,
-    writableStrategy = { __proto__: null },
-    readableStrategy = { __proto__: null },
+    writableStrategy = undefined,
+    readableStrategy = undefined,
   ) {
     if (transformer === _brand) {
       this[_brand] = _brand;

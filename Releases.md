@@ -6,6 +6,136 @@ https://github.com/denoland/deno/releases
 We also have one-line install commands at:
 https://github.com/denoland/deno_install
 
+### 2.9.9 / 2026.12.07
+
+- BREAKING(check): error on `export =` when targeting ES modules (#35868)
+- feat(check): download the pinned native TypeScript compiler (#36102)
+- feat(check): run native tsc and map its diagnostics (#36104)
+- feat(check): type-check with native tsc by default (#35938)
+- feat(config): add deploy.buildTimeout and deploy.runtime.memoryLimit to the
+  schema (#36938)
+- feat(sync-types): support --allow-import to extend the type-fetch allowlist
+  (#35937)
+- feat(unstable): add deno sync-types subcommand for stock TypeScript config
+  (#35894)
+- feat: drop the TypeScript fork, run on stock typescript@6.0.3 (#35642)
+- feat: support sync-types without node_modules (#35966)
+- fix(check): atomic materialization of npm-compat @types/node to deflake CI
+  (#36697)
+- fix(check): detect transitive @types/node for the single node types copy
+  (#35871)
+- fix(check): load a single @types/node (#35641)
+- fix(check): pin @types/node and resolve it through the configured registry
+  (#36883)
+- fix(check): type-check local wasm imports (#36178)
+- fix(check): write per-file check tsconfig to system temp, not project root
+  (#36171)
+- fix(cli): accept --unstable-tsgo again (#37241)
+- fix(cli): list the lts channel in the deno upgrade usage (#37051)
+- fix(cli): require read permission to resolve source maps from disk (#37274)
+- fix(core): don't re-expose stripped internal ops during fast-op upgrade
+  (#37270)
+- fix(core): errno_location for android bionic (#36890)
+- fix(coverage): match --include and --exclude against decoded paths (#37128)
+- fix(ext/napi): check napi_create_typedarray length overflow (#36991)
+- fix(ext/node): check path permissions in fd-based fstat and futimes (#37243)
+- fix(ext/node): pin the onread user buffer's backing store (#37277)
+- fix(ext/node): retain backing store of zero-copied node:net write chunks
+  (#37273)
+- fix(ext/node): throw on invalid brotli input in brotliDecompressSync (#37084)
+- fix(ext/web): address stream resource sink by resource id, not raw pointer
+  (#37272)
+- fix(ext/web): guard inspection of abort and file prototypes (#37101)
+- fix(ext/web): validate AbortSignal.any() input like Node (#36293)
+- fix(install): correct skipped-script advice for global installs (#37102)
+- fix(node/fs): use stat and group permission bits in access/accessSync (#37296)
+- fix(resolver): scope sloppy import hints to prepared modules (#36221)
+- fix(serde_v8): use backing store byte length in V8Slice (#37306)
+- fix(test): resolve DENO_TSC_BIN in the harness, not a CI env export (#36177)
+- fix: re-check write permission in fd-based fchmod and fchown (#37271)
+- fix: upgrade quinn-proto to 0.11.19 (#37060)
+- fix: upgrade rustls to 0.23.46 (#37059)
+- perf(ext/napi): track and deregister finalizers with BTreeMap instead of Vec
+  (#36895)
+- perf(install): fetch abbreviated packuments under minimumDependencyAge when
+  possible (#36907)
+- perf(install): keep a copy of the lockfile in node_modules to avoid
+  re-resolving (#36909)
+- perf: avoid allocating null-prototype objects for default parameters (#36940)
+- revert: remove the native TypeScript compiler module (#37088)
+- revert: type-check with native tsc by default (#37057)
+
+### 2.9.8 / 2026.10.21
+
+- fix(compile): check read permission for dynamically imported local files
+  (#36925)
+- fix(completions): complete script paths for bare deno run in zsh (#36976)
+- fix(core): keep op contexts alive until the isolate is disposed (#37026)
+- fix(coverage): skip the V8 code cache while collecting coverage (#36901)
+- fix(ext/fetch): bump hyper-util to 0.1.21 and hyper to 1.11.1 to cancel idle
+  interval when pool empties (#36968)
+- fix(ext/napi): check napi_create_dataview bounds for overflow (#36962)
+- fix(ext/napi): ignore the callback return value while an exception is pending
+  (#36942)
+- fix(ext/node): align X.509v1 certificate handling with OpenSSL (#36933)
+- fix(ext/node): mock.reset() restores mock.method() implementations (#36886)
+- fix(ext/node): support assert message functions and format arguments (#36944)
+- fix(npm): validate package link names (#37047)
+- fix(tls): distrust compromised eMudhra certificate authorities (#37046)
+- fix: bump rand 0.9.x to patched version
+
+### 2.9.7 / 2026.09.16
+
+- fix(audit): honor configured CA stores (#36728)
+- fix(cache): make HTTP authority paths unambiguous (#36356)
+- fix(cli): accept all valid sys permission descriptors (#36753)
+- fix(cli): don't duplicate passthrough args for deno deploy/sandbox (#36722)
+- fix(cli): generate valid bash completions (#36736)
+- fix(cli): preserve double dash before the entrypoint (#36835)
+- fix(cli): restore optional-value semantics for deno bundle --sourcemap
+  (#36723)
+- fix(completions): keep the dash on short flags in zsh completions (#36720)
+- fix(desktop): complete deferred window close and fix NAPI symbol export on
+  Linux (#36718)
+- fix(ext/http): extract traceparent from Deno.serve regardless of header name
+  case (#36840)
+- fix(ext/node): allow repeated child process signals (#36644)
+- fix(ext/node): check resolved IP against net deny list in tcp_wrap bind
+  (#36482)
+- fix(ext/node): don't panic on prime sizes below 2 bits (#36400)
+- fix(ext/node): improve node:dns error codes and lookupService/setLocalAddress
+  compat (#36552)
+- fix(ext/node): normalize resourceUsage maxRSS on macOS (#36784)
+- fix(install): validate lockfile tarball registry paths (#36473)
+- fix(lsp): resolve the newest prerelease of jsr packages that have no stable
+  release (#36655)
+- fix(net): check permissions for multicast membership (#36529)
+- fix(node): align IncomingMessage header map prototypes (#36438)
+- fix(node): preserve AsyncLocalStorage exit context (#36464)
+- fix(npm): correct the pnpm lockfile import against real-world lockfiles
+  (#36727)
+- fix(npm): validate lockfile tarball origins (#36430)
+- fix(permissions): fold unix socket paths for case-insensitive filesystems
+  (#36553)
+- fix(permissions): parse unix: net rules as POSIX paths (#36785)
+- fix(process): clear supplementary groups before changing identity (#36433)
+- fix(sqlite): refuse symlink database paths (#36357)
+- fix(transpile): don't report diagnostics from bundled assets in declaration
+  emit (#36716)
+- fix(web): avoid flushing compression streams on every write (#36744)
+- fix: add missing property desktop.app.identifier (#36774)
+- fix: hash source contents for V8 code cache (#36743)
+- fix: point JSON schema $id values at the maintained GitHub raw endpoint
+  (#36747)
+- fix: toplevel fetch/cron leak its spans (#36757)
+- fix: validate --ignore-scripts package selectors (#36742)
+- perf(core): drop dead module-graph retention (#36683)
+- perf(core): make extension op tables const in static memory (#36696)
+- perf(core): split OpCtx into shared OpCommonCtx + borrowed op declarations
+  (#36693)
+- perf(ext/node): Buffer hex paths via native Uint8Array toHex/setFromHex
+  (#36531)
+
 ### 2.9.6 / 2026.08.27
 
 - feat(compressible): add support for 'text/x-component' content type (#36450)

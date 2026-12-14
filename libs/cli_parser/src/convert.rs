@@ -205,7 +205,6 @@ pub fn convert(result: ParseResult) -> Result<Flags, CliError> {
     Some("list") => list_parse(&result, &mut flags),
     Some("link") => link_parse(&result, &mut flags),
     Some("unlink") => unlink_parse(&result, &mut flags),
-    Some("sync-types") => sync_types_parse(&result, &mut flags),
     Some("approve-scripts" | "approve-builds") => {
       approve_scripts_parse(&result, &mut flags)
     }
@@ -936,6 +935,10 @@ fn unstable_args_parse(result: &ParseResult, flags: &mut Flags) {
     (
       "unstable-raw-imports",
       Some(|c: &mut UnstableConfig| c.raw_imports = true),
+    ),
+    (
+      "unstable-tsgo",
+      Some(|c: &mut UnstableConfig| c.tsgo = true),
     ),
     ("unstable-ffi", None),
     ("unstable-worker-options", None),
@@ -2587,6 +2590,7 @@ fn publish_parse(result: &ParseResult, flags: &mut Flags) {
   no_check_arg_parse(result, flags);
   check_arg_parse(result, flags);
   config_args_parse(result, flags);
+  ca_file_arg_parse(result, flags);
 
   flags.subcommand = DenoSubcommand::Publish(PublishFlags {
     token: result.get_one("token").map(|s| s.to_string()),
@@ -2905,16 +2909,6 @@ fn link_parse(result: &ParseResult, flags: &mut Flags) {
       .map(|v| v.iter().map(|s| s.to_string()).collect())
       .unwrap_or_default(),
     lockfile_only: result.get_bool("lockfile-only"),
-  });
-}
-
-fn sync_types_parse(result: &ParseResult, flags: &mut Flags) {
-  allow_and_deny_import_parse(result, flags);
-  flags.subcommand = DenoSubcommand::SyncTypes(SyncTypesFlags {
-    roots: result
-      .get_many("roots")
-      .map(|v| v.iter().map(|s| s.to_string()).collect())
-      .unwrap_or_default(),
   });
 }
 
