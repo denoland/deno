@@ -1551,13 +1551,12 @@ pub(crate) unsafe fn poll_tcp_handle(
             let mut probe = [0u8; 1];
             recv(socket, probe.as_mut_ptr() as *mut c_void, 1, MSG_PEEK)
           };
-          if n == 0 {
-            // EOF — the connection is broken.
-            // Drain the entire write queue with EPIPE.
-            while let Some(pw) = (*tcp_ptr).internal_write_queue.pop_front() {
-              completed_writes.push((pw.req, pw.cb, UV_EPIPE));
-            }
-          } else if n < 0 {
+          // n == 0 is EOF: the peer stopped sending, as Node's
+          // `socket.end()` does, even if it never sent a byte. It can still
+          // receive, so like libuv, fail no write here. A peer that is
+          // really gone answers the next write with RST, which that write
+          // reports.
+          if n < 0 {
             let err =
               std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             #[cfg(unix)]
