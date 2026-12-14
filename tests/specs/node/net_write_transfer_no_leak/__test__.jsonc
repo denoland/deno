@@ -1,0 +1,8 @@
+{
+  "tests": {
+    "net_write_transfer_no_leak": {
+      "args": "run --allow-net main.ts",
+      "output": "main.out"
+    }
+  }
+}

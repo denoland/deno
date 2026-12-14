@@ -14,6 +14,7 @@ use std::num::NonZeroU8;
 use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 
+use deno_permissions::SysDescriptor;
 use deno_semver::jsr::JsrDepPackageReq;
 use deno_semver::package::PackageKind;
 
@@ -204,15 +205,14 @@ pub fn convert(result: ParseResult) -> Result<Flags, CliError> {
     Some("list") => list_parse(&result, &mut flags),
     Some("link") => link_parse(&result, &mut flags),
     Some("unlink") => unlink_parse(&result, &mut flags),
-    Some("sync-types") => sync_types_parse(&result, &mut flags),
     Some("approve-scripts" | "approve-builds") => {
       approve_scripts_parse(&result, &mut flags)
     }
     Some("types") => types_parse(&mut flags),
     Some("lsp") => lsp_parse(&mut flags),
     Some("vendor") => vendor_parse(&mut flags),
-    Some("deploy") => deploy_parse(&result, &mut flags, false),
-    Some("sandbox") => deploy_parse(&result, &mut flags, true),
+    Some("deploy") => deploy_parse(&mut flags, false),
+    Some("sandbox") => deploy_parse(&mut flags, true),
     Some("bundle") => bundle_parse(&result, &mut flags),
     Some("audit") => audit_parse(&result, &mut flags)?,
     Some("why") => why_parse(&result, &mut flags),
@@ -936,6 +936,10 @@ fn unstable_args_parse(result: &ParseResult, flags: &mut Flags) {
       "unstable-raw-imports",
       Some(|c: &mut UnstableConfig| c.raw_imports = true),
     ),
+    (
+      "unstable-tsgo",
+      Some(|c: &mut UnstableConfig| c.tsgo = true),
+    ),
     ("unstable-ffi", None),
     ("unstable-worker-options", None),
     ("unstable-broadcast-channel", None),
@@ -1019,34 +1023,44 @@ fn allow_scripts_arg_parse(
   Ok(())
 }
 
-fn ignore_scripts_value(result: &ParseResult) -> PackagesAllowedScripts {
+fn ignore_scripts_value(
+  result: &ParseResult,
+) -> Result<PackagesAllowedScripts, CliError> {
   let Some(values) = result.get_many("ignore-scripts") else {
-    return PackagesAllowedScripts::None;
+    return Ok(PackagesAllowedScripts::None);
   };
   if values.is_empty() {
-    PackagesAllowedScripts::All
-  } else {
-    PackagesAllowedScripts::Some(
-      values
-        .iter()
-        .flat_map(|s| {
-          escape_and_split_commas(s.to_string()).unwrap_or_default()
-        })
-        .filter_map(|s| {
-          let value = if s.starts_with("npm:") || s.starts_with("jsr:") {
-            s.to_string()
-          } else {
-            format!("npm:{}", s)
-          };
-          let dep = JsrDepPackageReq::from_str_loose(&value).ok()?;
-          if dep.kind != PackageKind::Npm {
-            return None;
-          }
-          Some(dep.req)
-        })
-        .collect(),
-    )
+    return Ok(PackagesAllowedScripts::All);
   }
+
+  let mut packages = Vec::new();
+  for value in values {
+    for value in escape_and_split_commas(value.to_string())? {
+      let value = if value.starts_with("npm:") || value.starts_with("jsr:") {
+        value
+      } else {
+        format!("npm:{value}")
+      };
+      let dep = JsrDepPackageReq::from_str_loose(&value).map_err(|e| {
+        CliError::new(CliErrorKind::InvalidValue, e.to_string())
+      })?;
+      if dep.kind != PackageKind::Npm {
+        return Err(CliError::new(
+          CliErrorKind::InvalidValue,
+          format!("Only npm package constraints are supported: {value}"),
+        ));
+      }
+      if dep.req.version_req.tag().is_some() {
+        return Err(CliError::new(
+          CliErrorKind::InvalidValue,
+          format!("Tags are not supported in --ignore-scripts: {value}"),
+        ));
+      }
+      packages.push(dep.req);
+    }
+  }
+
+  Ok(PackagesAllowedScripts::Some(packages))
 }
 
 fn no_check_arg_parse(result: &ParseResult, flags: &mut Flags) {
@@ -1183,26 +1197,6 @@ fn watch_arg_parse_with_paths(
 // Subcommand conversion functions
 // ============================================================
 
-/// Known valid sys descriptors.
-const VALID_SYS_DESCRIPTORS: &[&str] = &[
-  "hostname",
-  "osRelease",
-  "osUptime",
-  "loadavg",
-  "networkInterfaces",
-  "systemMemoryInfo",
-  "uid",
-  "gid",
-  "cpus",
-  "homedir",
-  "getegid",
-  "username",
-  "statfs",
-  "getPriority",
-  "setPriority",
-  "userInfo",
-];
-
 fn validate_permission_args(
   _result: &ParseResult,
   flags: &Flags,
@@ -1232,7 +1226,7 @@ fn validate_permission_args(
   // Validate sys descriptor names
   if let Some(ref sys) = flags.permissions.allow_sys {
     for name in sys {
-      if !name.is_empty() && !VALID_SYS_DESCRIPTORS.contains(&name.as_str()) {
+      if !name.is_empty() && SysDescriptor::parse(name.to_string()).is_err() {
         return Err(CliError::new(
           CliErrorKind::InvalidValue,
           format!("unknown sys descriptor: '{name}'"),
@@ -1242,7 +1236,7 @@ fn validate_permission_args(
   }
   if let Some(ref sys) = flags.permissions.deny_sys {
     for name in sys {
-      if !name.is_empty() && !VALID_SYS_DESCRIPTORS.contains(&name.as_str()) {
+      if !name.is_empty() && SysDescriptor::parse(name.to_string()).is_err() {
         return Err(CliError::new(
           CliErrorKind::InvalidValue,
           format!("unknown sys descriptor: '{name}'"),
@@ -2605,6 +2599,7 @@ fn publish_parse(result: &ParseResult, flags: &mut Flags) {
   no_check_arg_parse(result, flags);
   check_arg_parse(result, flags);
   config_args_parse(result, flags);
+  ca_file_arg_parse(result, flags);
 
   flags.subcommand = DenoSubcommand::Publish(PublishFlags {
     token: result.get_one("token").map(|s| s.to_string()),
@@ -2926,16 +2921,6 @@ fn link_parse(result: &ParseResult, flags: &mut Flags) {
   });
 }
 
-fn sync_types_parse(result: &ParseResult, flags: &mut Flags) {
-  allow_and_deny_import_parse(result, flags);
-  flags.subcommand = DenoSubcommand::SyncTypes(SyncTypesFlags {
-    roots: result
-      .get_many("roots")
-      .map(|v| v.iter().map(|s| s.to_string()).collect())
-      .unwrap_or_default(),
-  });
-}
-
 fn unlink_parse(result: &ParseResult, flags: &mut Flags) {
   lock_args_parse(result, flags);
   flags.subcommand = DenoSubcommand::Unlink(UnlinkFlags {
@@ -2969,9 +2954,10 @@ fn vendor_parse(flags: &mut Flags) {
   flags.subcommand = DenoSubcommand::Vendor;
 }
 
-fn deploy_parse(result: &ParseResult, flags: &mut Flags, sandbox: bool) {
-  // deploy/sandbox are passthrough - all args go into argv
-  flags.argv = result.trailing.clone();
+fn deploy_parse(flags: &mut Flags, sandbox: bool) {
+  // deploy/sandbox are passthrough - all args go into argv. Note that argv is
+  // filled in by the shared trailing-arg handling in `flags_from_vec`, so this
+  // must not copy `result.trailing` itself or every arg would be duplicated.
   flags.subcommand = DenoSubcommand::Deploy(DeployFlags { sandbox });
 }
 
@@ -3209,11 +3195,17 @@ fn bundle_parse(result: &ParseResult, flags: &mut Flags) {
     "browser" => BundlePlatform::Browser,
     _ => BundlePlatform::Deno,
   };
-  let sourcemap = result.get_one("sourcemap").map(|s| match s {
-    "inline" => SourceMapType::Inline,
-    "external" => SourceMapType::External,
-    _ => SourceMapType::Linked,
-  });
+  // `--sourcemap` takes an optional value that must be attached with `=`, so a
+  // bare `--sourcemap` means "linked" and never swallows the next argument.
+  let sourcemap = if result.contains("sourcemap") {
+    Some(match result.get_one("sourcemap").unwrap_or("linked") {
+      "inline" => SourceMapType::Inline,
+      "external" => SourceMapType::External,
+      _ => SourceMapType::Linked,
+    })
+  } else {
+    None
+  };
   let external = result
     .get_many("external")
     .map(|v| v.to_vec())
@@ -3308,7 +3300,7 @@ fn x_parse(result: &ParseResult, flags: &mut Flags) -> Result<(), CliError> {
         XFlagsKind::Command(XCommandFlags {
           yes,
           command,
-          ignore_scripts: ignore_scripts_value(result),
+          ignore_scripts: ignore_scripts_value(result)?,
           package: result.get_one("package").map(|s| s.to_string()),
         })
       } else {

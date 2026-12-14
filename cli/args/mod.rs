@@ -593,8 +593,13 @@ impl CliOptions {
     initial_cwd: PathBuf,
     start_dir: Arc<WorkspaceDirectory>,
   ) -> Result<Self, AnyError> {
-    for diagnostic in start_dir.workspace.diagnostics() {
-      log::warn!("{} {}", colors::yellow("Warning"), diagnostic);
+    if !matches!(
+      flags.subcommand,
+      DenoSubcommand::Publish(_) | DenoSubcommand::Pack(_)
+    ) {
+      for diagnostic in start_dir.workspace.diagnostics() {
+        log::warn!("{} {}", colors::yellow("Warning"), diagnostic);
+      }
     }
 
     log::debug!("Finished config loading.");
@@ -1469,6 +1474,10 @@ impl CliOptions {
     self.flags.type_check_mode
   }
 
+  pub fn unstable_tsgo(&self) -> bool {
+    self.flags.unstable_config.tsgo || self.workspace().has_unstable("tsgo")
+  }
+
   pub fn unsafely_ignore_certificate_errors(&self) -> &Option<Vec<String>> {
     &self.flags.unsafely_ignore_certificate_errors
   }
@@ -1563,8 +1572,12 @@ impl CliOptions {
     &self.flags.v8_flags
   }
 
+  /// The code cache is disabled while collecting coverage, because V8
+  /// compiles a module loaded from the code cache without block coverage
+  /// counters, and then reports every line of its top-level code as
+  /// covered.
   pub fn code_cache_enabled(&self) -> bool {
-    self.flags.code_cache_enabled
+    self.flags.code_cache_enabled && self.coverage_dir().is_none()
   }
 
   pub fn watch_paths(&self) -> Vec<PathBuf> {
@@ -1610,6 +1623,11 @@ impl CliOptions {
       denied: self.flags.deny_scripts.clone(),
       initial_cwd: self.initial_cwd.clone(),
       root_dir: self.workspace().root_dir_path(),
+      is_global_install: self.flags.internal.is_global_install
+        || matches!(
+          self.sub_command(),
+          DenoSubcommand::Install(InstallFlags::Global(_))
+        ),
       explicit_install: matches!(
         self.sub_command(),
         DenoSubcommand::Install(_)
@@ -1740,7 +1758,6 @@ pub fn config_to_deno_graph_workspace_member(
 pub fn get_default_v8_flags() -> Vec<String> {
   vec![
     "--stack-size=1024".to_string(),
-    "--inspector-live-edit".to_string(),
     "--external-memory-max-reasonable-size=0".to_string(),
   ]
 }

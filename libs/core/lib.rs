@@ -36,6 +36,7 @@ pub mod reactor;
 #[cfg(feature = "reactor-tokio")]
 pub mod reactor_tokio;
 mod runtime;
+mod snapshot_format;
 mod source_map;
 mod tasks;
 #[allow(
@@ -185,6 +186,7 @@ pub use crate::runtime::CrossIsolateStore;
 pub use crate::runtime::ExternalModuleImportMetaCb;
 pub use crate::runtime::JsRuntime;
 pub use crate::runtime::JsRuntimeForSnapshot;
+pub use crate::runtime::MAX_EMBEDDER_DATA_SLOT_INDEX;
 pub use crate::runtime::MODULE_MAP_SLOT_INDEX;
 pub use crate::runtime::PollEventLoopOptions;
 pub use crate::runtime::RuntimeOptions;
@@ -200,6 +202,7 @@ pub use crate::runtime::host_defined_options::read_host_defined_options_key;
 pub use crate::runtime::host_defined_options::read_host_defined_options_kind;
 pub use crate::runtime::host_defined_options::register_external_module_import_meta_cb;
 pub use crate::runtime::host_defined_options::register_vm_dynamic_import_callback;
+pub use crate::runtime::reserve_embedder_data_slots;
 pub use crate::runtime::stats;
 pub use crate::source_map::SourceMapApplication;
 pub use crate::source_map::SourceMapData;
@@ -229,7 +232,10 @@ pub mod _ops {
   pub use super::extensions::Op;
   pub use super::extensions::OpDecl;
   pub use super::extensions::OpMethodDecl;
+  pub use super::ops::OpCommonCtx;
   pub use super::ops::OpCtx;
+  pub use super::ops::OpCtxs;
+  pub use super::ops::OpDeclStorage;
   #[cfg(debug_assertions)]
   pub use super::ops::reentrancy_check;
   pub use super::ops_metrics::OpMetricsEvent;

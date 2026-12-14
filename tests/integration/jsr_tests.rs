@@ -15,7 +15,6 @@ use util::assert_not_contains;
 use util::test;
 
 #[test]
-#[ignore = "native check delegates to tsc and does not use deno's FastCheck type-check cache (#35946)"]
 fn fast_check_cache() {
   let test_context = TestContextBuilder::for_jsr().use_temp_cwd().build();
   let deno_dir = test_context.deno_dir();
@@ -50,7 +49,8 @@ fn fast_check_cache() {
 
   // modify the file in the vendor folder
   let vendor_dir = temp_dir.path().join("vendor");
-  let pkg_dir = vendor_dir.join("http_127.0.0.1_4250/@denotest/add/1.0.0/");
+  let pkg_dir =
+    vendor_dir.join("http_127.0.0.1_port_4250/@denotest/add/1.0.0/");
   pkg_dir
     .join("mod.ts")
     .append("\nexport * from './other.ts';");

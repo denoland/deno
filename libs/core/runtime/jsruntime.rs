@@ -120,6 +120,7 @@ use crate::modules::SideModuleKind;
 use crate::modules::ValidateImportAttributesCb;
 use crate::modules::recursive_load::RecursiveModuleLoad;
 use crate::modules::script_origin;
+use crate::ops::OpCtxs;
 use crate::ops_metrics::OpMetricsFactoryFn;
 use crate::ops_metrics::dispatch_metrics_async;
 use crate::runtime::ContextState;
@@ -218,6 +219,11 @@ pub(crate) struct InnerIsolateState {
   source_count: usize,
   addl_refs_count: usize,
   main_realm: ManuallyDrop<JsRealm>,
+  /// The main realm's op contexts, handed back by `JsRealmInner::destroy`.
+  /// Function templates with fast-call overloads hold raw pointers into
+  /// them, which concurrent TurboFan jobs may read until the isolate is
+  /// disposed, so they are dropped only after `v8_isolate`.
+  retired_op_ctxs: Option<Rc<OpCtxs>>,
   pub(crate) state: ManuallyDropRc<JsRuntimeState>,
   v8_isolate: ManuallyDrop<v8::OwnedIsolate>,
 }
@@ -260,9 +266,12 @@ impl InnerIsolateState {
     // release the Global<Context> stored in loop.data. If we clear
     // op_state first, the Box<UvLoop> is freed and destroy() would
     // dereference a dangling pointer (use-after-free).
-    unsafe {
-      ManuallyDrop::take(&mut self.main_realm).0.destroy();
-    }
+    //
+    // The op contexts it returns are kept until the isolate has been disposed
+    // (see `retired_op_ctxs`).
+    // SAFETY: `main_realm` is taken exactly once, here, and never used again.
+    let main_realm = unsafe { ManuallyDrop::take(&mut self.main_realm) };
+    self.retired_op_ctxs = Some(main_realm.0.destroy());
 
     // Now safe to clear op_state (drops Box<UvLoop> etc.) since
     // destroy() has already released the Global from loop.data.
@@ -280,6 +289,10 @@ impl InnerIsolateState {
 
   pub fn prepare_for_snapshot(mut self) -> v8::OwnedIsolate {
     self.cleanup();
+    // Templates built for a snapshot have no fast-call overloads (see
+    // `op_ctx_template`), so nothing in the isolate points into the op
+    // contexts. Drop them here rather than leaking them with `self`.
+    drop(self.retired_op_ctxs.take());
 
     // SAFETY: We're copying out of self and then immediately forgetting self
     unsafe {
@@ -314,6 +327,10 @@ impl Drop for InnerIsolateState {
         ManuallyDrop::drop(&mut self.v8_isolate);
       }
     }
+    // Only now that the isolate is disposed (and with it every concurrent
+    // compilation job that could read a fast-call `CFunction`) is it safe to
+    // free the op contexts.
+    drop(self.retired_op_ctxs.take());
   }
 }
 
@@ -787,8 +804,8 @@ impl JsRuntime {
   pub fn op_metadata(&self, name: &str) -> Option<OpMetadata> {
     let state = &self.inner.main_realm.0.context_state;
     state.op_ctxs.iter().find_map(|ctx| {
-      if ctx.decl.name == name {
-        Some(ctx.decl.metadata)
+      if ctx.decl().name == name {
+        Some(ctx.decl().metadata)
       } else {
         None
       }
@@ -909,7 +926,7 @@ impl JsRuntime {
     let op_driver = Rc::new(OpDriverImpl::default());
     let op_metrics_factory_fn = options.op_metrics_factory_fn.take();
 
-    let (mut op_ctxs, methods_ctx_offset) = extension_set::create_op_ctxs(
+    let (op_ctxs, methods_ctx_offset) = extension_set::create_op_ctxs(
       op_decls,
       &mut op_method_decls,
       op_metrics_factory_fn,
@@ -1001,9 +1018,7 @@ impl JsRuntime {
 
     // ...isolate is fully set up, we can forward its pointer to the ops to finish
     // their' setup...
-    for op_ctx in op_ctxs.iter_mut() {
-      op_ctx.isolate = isolate_ptr;
-    }
+    op_ctxs.set_isolate(isolate_ptr);
 
     op_state.borrow_mut().put(isolate_ptr);
 
@@ -1239,6 +1254,7 @@ impl JsRuntime {
         source_count,
         addl_refs_count,
         main_realm: ManuallyDrop::new(main_realm),
+        retired_op_ctxs: None,
         state: ManuallyDropRc(ManuallyDrop::new(state_rc)),
         v8_isolate: ManuallyDrop::new(isolate),
       },
@@ -1997,7 +2013,7 @@ impl JsRuntime {
   /// Returns the runtime's op names, ordered by OpId.
   pub fn op_names(&self) -> Vec<&'static str> {
     let state = &self.inner.main_realm.0.context_state;
-    state.op_ctxs.iter().map(|o| o.decl.name).collect()
+    state.op_ctxs.iter().map(|o| o.decl().name).collect()
   }
 
   /// Executes traditional, non-ECMAScript-module JavaScript code, This code executes in
@@ -2091,7 +2107,7 @@ impl JsRuntime {
   ) -> impl Future<Output = Result<v8::Global<v8::Value>, Box<JsError>>> + use<>
   {
     v8::tc_scope!(let scope, scope);
-    let cb = function.open(scope);
+    let cb = v8::Local::new(scope, function);
     let this = v8::undefined(scope).into();
     let promise = if args.is_empty() {
       cb.call(scope, this, &[])
@@ -2652,6 +2668,37 @@ impl JsRuntime {
       return Poll::Ready(Ok(()));
     }
 
+    // Arm a wakeup for the next pending libuv (N-API) timer deadline. The uv
+    // timer phase (Phase 1) fires expired timers at the top of each tick, but
+    // nothing else re-polls the event loop *at* a timer's deadline. A native
+    // `uv_timer_t` that is the only pending work would therefore never fire
+    // until some unrelated event happened to wake the loop. Mirror libuv's
+    // `uv__next_timeout`: schedule a sleep for the earliest deadline and let it
+    // re-poll us. Only re-arm when the earliest deadline changes to avoid
+    // recreating the timer on every tick. See #36454.
+    if let Some(uv_inner_ptr) = context_state.uv_loop_inner.get() {
+      match unsafe { (*uv_inner_ptr).next_timeout() } {
+        Some((deadline, delay)) => {
+          if context_state.uv_timer_wake_deadline.get() != Some(deadline) {
+            context_state.uv_timer_wake.schedule(delay);
+            context_state.uv_timer_wake_deadline.set(Some(deadline));
+          }
+          // Keep this task's waker registered with the sleep. If the deadline
+          // has already elapsed, re-poll immediately so Phase 1 fires it on the
+          // next tick rather than waiting for another wakeup.
+          if context_state.uv_timer_wake.poll_ready(cx).is_ready() {
+            self.inner.state.waker.wake();
+          }
+        }
+        None => {
+          if context_state.uv_timer_wake_deadline.get().is_some() {
+            context_state.uv_timer_wake.clear();
+            context_state.uv_timer_wake_deadline.set(None);
+          }
+        }
+      }
+    }
+
     // Re-wake logic for next iteration
     #[allow(
       clippy::suspicious_else_formatting,
@@ -2832,6 +2879,8 @@ fn create_context<'s, 'i>(
     )
   };
 
+  super::jsrealm::reserve_embedder_data_slots(context);
+
   let scope = &mut v8::ContextScope::new(scope, context);
 
   let global = context.global(scope);
@@ -2933,7 +2982,13 @@ impl JsRuntimeForSnapshot {
       let mut data_store = SnapshotStoreDataStore::default();
       let module_map_data = {
         let module_map = realm.0.module_map();
-        module_map.serialize_for_snapshotting(&mut data_store)
+        // Modules already instantiated in the snapshot don't need their import
+        // edges persisted; nothing reads them after rehydration.
+        let instantiated = {
+          jsrealm::context_scope!(scope, realm, self.v8_isolate());
+          module_map.instantiated_flags(scope)
+        };
+        module_map.serialize_for_snapshotting(&mut data_store, &instantiated)
       };
       let function_templates_data = {
         let function_templates = realm.0.function_templates();
@@ -3371,7 +3426,7 @@ impl JsRuntime {
     let run_immediate_callbacks_cb =
       context_state.run_immediate_callbacks_cb.borrow();
     let run_immediate_callbacks_cb =
-      run_immediate_callbacks_cb.as_ref().unwrap().open(tc_scope);
+      v8::Local::new(tc_scope, run_immediate_callbacks_cb.as_ref().unwrap());
 
     run_immediate_callbacks_cb.call(tc_scope, undefined, &[]);
 
@@ -3441,7 +3496,8 @@ impl JsRuntime {
     v8::tc_scope!(let tc_scope, scope);
 
     let process_timers_cb = context_state.js_process_timers_cb.borrow();
-    let process_timers_fn = process_timers_cb.as_ref().unwrap().open(tc_scope);
+    let process_timers_fn =
+      v8::Local::new(tc_scope, process_timers_cb.as_ref().unwrap());
     let now_val = v8::Number::new(tc_scope, now);
     let undefined: v8::Local<v8::Value> = v8::undefined(tc_scope).into();
 
@@ -3552,7 +3608,7 @@ impl JsRuntime {
     v8::tc_scope!(let tc_scope, scope);
 
     let tick_cb = context_state.js_event_loop_tick_cb.borrow();
-    let tick_fn = tick_cb.as_ref().unwrap().open(tc_scope);
+    let tick_fn = v8::Local::new(tc_scope, tick_cb.as_ref().unwrap());
     tick_fn.call(tc_scope, undefined, args.as_slice());
 
     if let Some(exception) = tc_scope.exception() {
@@ -3584,7 +3640,7 @@ impl JsRuntime {
         .borrow()
         .as_ref()
       {
-        let function = handler.open(scope);
+        let function = v8::Local::new(scope, handler);
         let args = [
           v8::Local::new(scope, promise).into(),
           v8::Local::new(scope, result),
@@ -3630,7 +3686,7 @@ impl JsRuntime {
 
     let handle_rejections_cb = context_state.js_handle_rejections_cb.borrow();
     let handle_rejections_fn =
-      handle_rejections_cb.as_ref().unwrap().open(tc_scope);
+      v8::Local::new(tc_scope, handle_rejections_cb.as_ref().unwrap());
     let undefined: v8::Local<v8::Value> = v8::undefined(tc_scope).into();
     handle_rejections_fn.call(tc_scope, undefined, args.as_slice());
 
@@ -3677,7 +3733,7 @@ impl JsRuntime {
     v8::tc_scope!(let tc_scope, scope);
 
     let drain_cb = context_state.js_drain_next_tick_and_macrotasks_cb.borrow();
-    let drain_fn = drain_cb.as_ref().unwrap().open(tc_scope);
+    let drain_fn = v8::Local::new(tc_scope, drain_cb.as_ref().unwrap());
     drain_fn.call(tc_scope, undefined, &[]);
 
     if let Some(exception) = tc_scope.exception() {

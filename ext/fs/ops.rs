@@ -112,16 +112,6 @@ impl Resource for ReadDirResource {
   }
 }
 
-fn open_options_to_access_kind(open_options: &OpenOptions) -> OpenAccessKind {
-  let read = open_options.read;
-  let write = open_options.write || open_options.append;
-  match (read, write) {
-    (true, true) => OpenAccessKind::ReadWrite,
-    (false, true) => OpenAccessKind::Write,
-    (true, false) | (false, false) => OpenAccessKind::Read,
-  }
-}
-
 #[op2]
 #[string]
 pub fn op_fs_cwd(state: &mut OpState) -> Result<String, FsOpsError> {
@@ -213,7 +203,7 @@ pub fn op_fs_open_sync(
     .borrow_mut::<deno_permissions::PermissionsContainer>()
     .check_open(
       Cow::Borrowed(path),
-      open_options_to_access_kind(&options),
+      options.access_kind(),
       Some("Deno.openSync()"),
     )?;
   let file = fs.open_sync(&path, options).context_path("open", &path)?;
@@ -244,7 +234,7 @@ pub async fn op_fs_open_async(
         .borrow_mut::<deno_permissions::PermissionsContainer>()
         .check_open(
           Cow::Owned(path),
-          open_options_to_access_kind(&options),
+          options.access_kind(),
           Some("Deno.open()"),
         )?,
     )
@@ -451,6 +441,12 @@ pub fn op_fs_fchmod_sync(
 ) -> Result<(), FsOpsError> {
   let file =
     FileResource::get_file(state, rid).map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chmodSync()",
+  )?;
   file.chmod_sync(mode)?;
   Ok(())
 }
@@ -463,6 +459,12 @@ pub async fn op_fs_fchmod_async(
 ) -> Result<(), FsOpsError> {
   let file = FileResource::get_file(&state.borrow(), rid)
     .map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    &state.borrow(),
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chmod()",
+  )?;
   file.chmod_async(mode).await?;
   Ok(())
 }
@@ -476,6 +478,12 @@ pub fn op_fs_fchown_sync(
 ) -> Result<(), FsOpsError> {
   let file =
     FileResource::get_file(state, rid).map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chownSync()",
+  )?;
   file.chown_sync(uid, gid)?;
   Ok(())
 }
@@ -489,6 +497,12 @@ pub async fn op_fs_fchown_async(
 ) -> Result<(), FsOpsError> {
   let file = FileResource::get_file(&state.borrow(), rid)
     .map_err(FsOpsErrorKind::Resource)?;
+  check_opened_file(
+    &state.borrow(),
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.chown()",
+  )?;
   file.chown_async(uid, gid).await?;
   Ok(())
 }
@@ -1552,7 +1566,7 @@ pub fn op_fs_read_file_sync(
     .borrow::<deno_permissions::PermissionsContainer>()
     .check_open(
       Cow::Borrowed(path),
-      open_options_to_access_kind(&options),
+      options.access_kind(),
       Some("Deno.readFileSync()"),
     )?;
 
@@ -1586,7 +1600,7 @@ pub async fn op_fs_read_file_async(
       .borrow::<deno_permissions::PermissionsContainer>()
       .check_open(
         Cow::Owned(path),
-        open_options_to_access_kind(&options),
+        options.access_kind(),
         Some("Deno.readFile()"),
       )?;
     (state.borrow::<FileSystemRc>().clone(), cancel_handle, path)
@@ -1766,6 +1780,27 @@ pub async fn op_fs_file_sync_async(
   Ok(())
 }
 
+/// Re-checks permissions for an fd-based op against the path(s) the file was
+/// opened with. Files without a known path (stdio, pipes) are not checked.
+fn check_opened_file(
+  state: &OpState,
+  file: &dyn deno_io::fs::File,
+  access_kind: OpenAccessKind,
+  api_name: &str,
+) -> Result<(), FsOpsError> {
+  if let Some(path) = file.maybe_path() {
+    state
+      .borrow::<deno_permissions::PermissionsContainer>()
+      .check_opened_file(
+        path,
+        file.maybe_resolved_path(),
+        access_kind,
+        Some(api_name),
+      )?;
+  }
+  Ok(())
+}
+
 #[op2(fast)]
 pub fn op_fs_file_stat_sync(
   state: &mut OpState,
@@ -1774,15 +1809,12 @@ pub fn op_fs_file_stat_sync(
 ) -> Result<(), FsOpsError> {
   let file =
     FileResource::get_file(state, rid).map_err(FsOpsErrorKind::Resource)?;
-  if let Some(path) = file.maybe_path() {
-    _ = state
-      .borrow::<deno_permissions::PermissionsContainer>()
-      .check_open(
-        Cow::Borrowed(path),
-        OpenAccessKind::Read,
-        Some("Deno.FsFile.prototype.statSync()"),
-      )?;
-  }
+  check_opened_file(
+    state,
+    &*file,
+    OpenAccessKind::Read,
+    "Deno.FsFile.prototype.statSync()",
+  )?;
   let stat = file.stat_sync()?;
   let serializable_stat = SerializableStat::from(stat);
   serializable_stat.write(stat_out_buf);
@@ -1796,16 +1828,12 @@ pub async fn op_fs_file_stat_async(
 ) -> Result<SerializableStat, FsOpsError> {
   let file = FileResource::get_file(&state.borrow(), rid)
     .map_err(FsOpsErrorKind::Resource)?;
-  if let Some(path) = file.maybe_path() {
-    _ = state
-      .borrow()
-      .borrow::<deno_permissions::PermissionsContainer>()
-      .check_open(
-        Cow::Borrowed(path),
-        OpenAccessKind::Read,
-        Some("Deno.FsFile.prototype.stat()"),
-      )?;
-  }
+  check_opened_file(
+    &state.borrow(),
+    &*file,
+    OpenAccessKind::Read,
+    "Deno.FsFile.prototype.stat()",
+  )?;
   let stat = file.stat_async().await?;
   Ok(stat.into())
 }
@@ -1913,15 +1941,12 @@ pub fn op_fs_futime_sync(
 ) -> Result<(), FsOpsError> {
   let file =
     FileResource::get_file(state, rid).map_err(FsOpsErrorKind::Resource)?;
-  if let Some(path) = file.maybe_path() {
-    _ = state
-      .borrow::<deno_permissions::PermissionsContainer>()
-      .check_open(
-        Cow::Borrowed(path),
-        OpenAccessKind::WriteNoFollow,
-        Some("Deno.FsFile.prototype.utimeSync()"),
-      )?;
-  }
+  check_opened_file(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.utimeSync()",
+  )?;
   file.utime_sync(atime_secs, atime_nanos, mtime_secs, mtime_nanos)?;
   Ok(())
 }
@@ -1937,16 +1962,12 @@ pub async fn op_fs_futime_async(
 ) -> Result<(), FsOpsError> {
   let file = FileResource::get_file(&state.borrow(), rid)
     .map_err(FsOpsErrorKind::Resource)?;
-  if let Some(path) = file.maybe_path() {
-    _ = state
-      .borrow()
-      .borrow::<deno_permissions::PermissionsContainer>()
-      .check_open(
-        Cow::Borrowed(path),
-        OpenAccessKind::WriteNoFollow,
-        Some("Deno.FsFile.prototype.utime()"),
-      )?;
-  }
+  check_opened_file(
+    &state.borrow(),
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "Deno.FsFile.prototype.utime()",
+  )?;
   file
     .utime_async(atime_secs, atime_nanos, mtime_secs, mtime_nanos)
     .await?;

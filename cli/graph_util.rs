@@ -498,10 +498,6 @@ impl ModuleGraphCreator {
     }
   }
 
-  pub fn module_graph_builder(&self) -> &Arc<ModuleGraphBuilder> {
-    &self.module_graph_builder
-  }
-
   pub async fn create_graph(
     &self,
     graph_kind: GraphKind,
@@ -740,6 +736,7 @@ impl ModuleGraphCreator {
         lib: self.options.ts_type_lib_window(),
         reload: self.options.reload_flag(),
         type_check_mode: self.options.type_check_mode(),
+        log_roots: true,
       },
     )
   }
@@ -953,9 +950,10 @@ impl ModuleGraphBuilder {
           resolver: Some($resolver),
           locker: locker.as_mut().map(|l| l as _),
           unstable_bytes_imports: self.cli_options.unstable_raw_imports(),
-          unstable_text_imports: true,
           unstable_css_imports: self.cli_options.unstable_raw_imports(),
           unstable_config_imports: false,
+          prefer_cached_jsr_versions: self.cli_options.cache_setting()
+            == deno_cache_dir::file_fetcher::CacheSetting::Only,
         }
       };
     }
@@ -1300,7 +1298,7 @@ impl ModuleGraphBuilder {
     }
   }
 
-  pub(crate) fn maybe_resolve_ts_config_imports(
+  fn maybe_resolve_ts_config_imports(
     &self,
     graph_kind: GraphKind,
   ) -> Vec<deno_graph::ReferrerImports> {

@@ -306,21 +306,41 @@ pub struct CheckedPath<'a> {
   // these are private to prevent someone constructing this outside the crate
   path: PathWithRequested<'a>,
   canonicalized: bool,
+  /// The path permissions were checked against, before it was canonicalized.
+  /// Only set when canonicalization changed the path.
+  unresolved: Option<Cow<'a, Path>>,
 }
 
 impl<'a> CheckedPath<'a> {
-  pub fn unsafe_new(path: Cow<'a, Path>) -> Self {
+  fn new(path: PathWithRequested<'a>, canonicalized: bool) -> Self {
     Self {
-      path: PathWithRequested {
-        path,
-        requested: None,
-      },
-      canonicalized: false,
+      path,
+      canonicalized,
+      unresolved: None,
     }
+  }
+
+  pub fn unsafe_new(path: Cow<'a, Path>) -> Self {
+    Self::new(PathWithRequested::only_path(path), false)
   }
 
   pub fn canonicalized(&self) -> bool {
     self.canonicalized
+  }
+
+  /// The path to use when re-checking permissions later on (ex. for an
+  /// already opened file) with `PermissionsContainer::check_opened_file`.
+  /// Deny and allow rules are matched against paths before symlinks and
+  /// Windows short names are resolved, so re-checking the canonicalized path
+  /// could miss a rule that matched the original query.
+  pub fn permission_check_path(&self) -> &Path {
+    self.unresolved.as_deref().unwrap_or(&self.path.path)
+  }
+
+  /// The canonicalized path, if it differs from `permission_check_path()`.
+  /// Used to also enforce deny rules that name the resolved target.
+  pub fn resolved_permission_check_path(&self) -> Option<&Path> {
+    self.unresolved.as_ref().map(|_| &*self.path.path)
   }
 
   pub fn display(&self) -> std::path::Display<'_> {
@@ -335,6 +355,7 @@ impl<'a> CheckedPath<'a> {
     CheckedPathBuf {
       path: self.path.as_owned(),
       canonicalized: self.canonicalized,
+      unresolved: self.unresolved.as_ref().map(|p| p.to_path_buf()),
     }
   }
 
@@ -342,6 +363,7 @@ impl<'a> CheckedPath<'a> {
     CheckedPathBuf {
       path: self.path.into_owned(),
       canonicalized: self.canonicalized,
+      unresolved: self.unresolved.map(|p| p.into_owned()),
     }
   }
 
@@ -378,6 +400,7 @@ impl AsRef<Path> for CheckedPath<'_> {
 pub struct CheckedPathBuf {
   path: PathBufWithRequested,
   canonicalized: bool,
+  unresolved: Option<PathBuf>,
 }
 
 impl CheckedPathBuf {
@@ -385,6 +408,7 @@ impl CheckedPathBuf {
     Self {
       path: PathBufWithRequested::only_path(path),
       canonicalized: false,
+      unresolved: None,
     }
   }
 
@@ -392,6 +416,7 @@ impl CheckedPathBuf {
     CheckedPath {
       path: self.path.as_path_with_requested(),
       canonicalized: self.canonicalized,
+      unresolved: self.unresolved.as_deref().map(Cow::Borrowed),
     }
   }
 
@@ -1023,6 +1048,27 @@ impl<
       }
     }
     result
+  }
+
+  /// Errors only when `desc` is explicitly denied or ignored. Never prompts
+  /// and doesn't require `desc` to be granted.
+  fn check_desc_not_denied(
+    &self,
+    desc: &TAllowDesc::QueryDesc<'_>,
+  ) -> Result<(), PermissionDeniedError> {
+    match self.query_allowed_desc_for_exact_match(
+      Some(desc),
+      AllowPartial::TreatAsGranted,
+    ) {
+      Some(state @ (PermissionState::Denied | PermissionState::Ignored)) => {
+        Err(PermissionState::permission_denied_error(
+          TAllowDesc::QueryDesc::flag_name(),
+          Some(&format_display_name(desc.display_name())),
+          state,
+        ))
+      }
+      _ => Ok(()),
+    }
   }
 
   fn query_desc(
@@ -1823,6 +1869,72 @@ pub enum HostParseError {
   },
 }
 
+/// `--allow-net=unix:<path>` rules.
+///
+/// A leading `/` is an absolute POSIX path on every host, including
+/// `deno compile --target=<unix>` from Windows (`Path::is_absolute()` on
+/// Windows requires a drive letter, so `/var/run/docker.sock` would be
+/// rejected). Otherwise fall back to host semantics so Windows named pipes
+/// (`\\.\pipe\foo`) remain expressible as a scoped rule.
+///
+/// Host-side paths follow `PathQueryDescriptor`: `\\?\` verbatim prefixes
+/// are stripped when lossless, and `\\.\` device paths are passed through
+/// without `normalize_path` (that helper does not preserve the device
+/// prefix). On Windows a leading `\` without a drive (`unix:\foo`) is not
+/// absolute — use a drive letter, `\\.\pipe\name`, or a POSIX `/path`.
+fn parse_unix_socket_allow_path(
+  hostname: &str,
+  rest: &str,
+) -> Result<PathBuf, NetDescriptorParseError> {
+  if rest.is_empty() {
+    return Err(NetDescriptorParseError::InvalidUnixSocket(
+      hostname.to_string(),
+    ));
+  }
+  if rest.starts_with('/') {
+    return Ok(normalize_posix_unix_socket_path(rest));
+  }
+  let path = strip_verbatim_prefix(Cow::Owned(PathBuf::from(rest)));
+  let path_bytes = path.as_os_str().as_encoded_bytes();
+  let is_windows_device_path = cfg!(windows)
+    && path_bytes.starts_with(br"\\.\")
+    && !path_bytes.contains(&b':');
+  if is_windows_device_path {
+    return Ok(path.into_owned());
+  }
+  if path.is_absolute() {
+    return Ok(normalize_path(path).into_owned());
+  }
+  #[cfg(windows)]
+  if rest.starts_with('\\') {
+    return Err(NetDescriptorParseError::InvalidUnixSocketWindowsSlash(
+      hostname.to_string(),
+    ));
+  }
+  Err(NetDescriptorParseError::InvalidUnixSocket(
+    hostname.to_string(),
+  ))
+}
+
+fn normalize_posix_unix_socket_path(path: &str) -> PathBuf {
+  debug_assert!(path.starts_with('/'));
+  let mut out: Vec<&str> = Vec::new();
+  for part in path.split('/') {
+    match part {
+      "" | "." => {}
+      ".." => {
+        let _ = out.pop();
+      }
+      p => out.push(p),
+    }
+  }
+  if out.is_empty() {
+    PathBuf::from("/")
+  } else {
+    PathBuf::from(format!("/{}", out.join("/")))
+  }
+}
+
 /// Strip IPv6 zone index from an address string if present.
 /// (e.g., fe80::1%eth0 or fe80::1%18)
 fn strip_ipv6_zone_index(addr: &str) -> &str {
@@ -1963,6 +2075,9 @@ impl QueryDescriptor for NetDescriptor {
       ) => a == b,
       (Host::Ip(a), Host::Ip(b)) => a == b,
       (Host::Vsock(a), Host::Vsock(b)) => a == b,
+      // Allow rules must use the exact spelling. macOS volumes may be either
+      // case-sensitive or case-insensitive, and folding here would broaden an
+      // allow rule on a case-sensitive volume.
       (Host::UnixSocket(a), Host::UnixSocket(b)) => a == b,
       (Host::IpSubnet(a), Host::Ip(b)) => a.contains(b),
       _ => false,
@@ -1970,7 +2085,18 @@ impl QueryDescriptor for NetDescriptor {
   }
 
   fn matches_deny(&self, other: &Self::DenyDesc) -> bool {
-    self.matches_allow(other)
+    if other.1.is_some() && self.1 != other.1 {
+      return false;
+    }
+    match (&other.0, &self.0) {
+      // Deny rules conservatively fold socket paths on platforms whose usual
+      // filesystems are case-insensitive, preventing a case-variant spelling
+      // from bypassing the rule.
+      (Host::UnixSocket(a), Host::UnixSocket(b)) => {
+        comparison_path(a) == comparison_path(b)
+      }
+      _ => self.matches_allow(other),
+    }
   }
 
   fn revokes(&self, other: &Self::AllowDesc) -> bool {
@@ -2041,6 +2167,10 @@ pub enum NetDescriptorParseError {
   InvalidVsock(String),
   #[error("invalid unix socket: '{0}' (path must be absolute and non-empty)")]
   InvalidUnixSocket(String),
+  #[error(
+    "invalid unix socket: '{0}' (on Windows a leading '\\' is not an absolute path; use a drive letter, \\\\.\\pipe\\name, or a POSIX /path)"
+  )]
+  InvalidUnixSocketWindowsSlash(String),
 }
 
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
@@ -2089,17 +2219,7 @@ impl NetDescriptor {
     }
 
     if let Some(rest) = hostname.strip_prefix("unix:") {
-      let path = PathBuf::from(rest);
-      if rest.is_empty() || !path.is_absolute() {
-        return Err(NetDescriptorParseError::InvalidUnixSocket(
-          hostname.to_string(),
-        ));
-      }
-      // Lexically normalize `.`/`..` components (without resolving symlinks)
-      // so the rule matches the path produced by the call side, which goes
-      // through the same `normalize_path` in `PathQueryDescriptor`. Otherwise
-      // `unix:/var/run/../run/foo.sock` would silently never match.
-      let path = normalize_path(Cow::Owned(path)).into_owned();
+      let path = parse_unix_socket_allow_path(hostname, rest)?;
       return Ok(NetDescriptor(Host::UnixSocket(path), None));
     }
 
@@ -2875,6 +2995,8 @@ pub struct SpecialFilePathQueryDescriptor<'a> {
   path: Cow<'a, Path>,
   requested: Option<String>,
   canonicalized: bool,
+  /// The path before canonicalization, when canonicalization changed it.
+  unresolved: Option<Cow<'a, Path>>,
 }
 
 impl<'a> SpecialFilePathQueryDescriptor<'a> {
@@ -2894,6 +3016,7 @@ impl<'a> SpecialFilePathQueryDescriptor<'a> {
       path,
       requested,
       canonicalized: false,
+      unresolved: None,
     }
   }
 
@@ -2919,17 +3042,21 @@ impl<'a> SpecialFilePathQueryDescriptor<'a> {
         &original_path,
       )
       .map_err(PathResolveError::Canonicalize)?;
+      let requested = requested
+        .or_else(|| Some(original_path.to_string_lossy().into_owned()));
+      let unresolved = (new_path != original_path).then_some(original_path);
       Ok(Self {
-        requested: requested
-          .or_else(|| Some(original_path.to_string_lossy().into_owned())),
+        requested,
         path: Cow::Owned(new_path),
         canonicalized: true,
+        unresolved,
       })
     } else {
       Ok(Self {
         path,
         requested,
         canonicalized: false,
+        unresolved: None,
       })
     }
   }
@@ -4278,13 +4405,13 @@ impl PermissionsContainer {
       if inner.all_granted() {
         write_audit(ReadQueryDescriptor::flag_name(), &path);
         write_audit(WriteQueryDescriptor::flag_name(), &path);
-        return Ok(CheckedPath {
-          path: PathWithRequested {
+        return Ok(CheckedPath::new(
+          PathWithRequested {
             path,
             requested: None,
           },
-          canonicalized: false,
-        });
+          false,
+        ));
       }
       let should_check_read =
         access_kind.is_read() && !inner.read.is_allow_all();
@@ -4331,7 +4458,7 @@ impl PermissionsContainer {
       }
     };
 
-    let special_path = if access_kind.is_no_follow() {
+    let mut special_path = if access_kind.is_no_follow() {
       // Don't canonicalize: lstat/readlink/readdir need to operate on the
       // un-resolved path. The /proc, /dev, /sys prefix guard inside
       // `check_special_file` still fires when the caller-supplied path is
@@ -4340,7 +4467,70 @@ impl PermissionsContainer {
     } else {
       self.descriptor_parser.parse_special_file_descriptor(path)?
     };
-    self.check_special_file(special_path, access_kind, api_name)
+    let unresolved = special_path.unresolved.take();
+    let mut checked =
+      self.check_special_file(special_path, access_kind, api_name)?;
+    checked.unresolved = unresolved;
+    Ok(checked)
+  }
+
+  /// Re-checks permissions for a file that was already opened, using the paths
+  /// from `CheckedPath::permission_check_path()` and
+  /// `CheckedPath::resolved_permission_check_path()` captured at open time.
+  ///
+  /// The original path is checked as in `check_open()`. The resolved path, if
+  /// any, is only checked against deny rules, so that a deny rule naming
+  /// either the symlink or its target applies, while an allow rule that only
+  /// matched the original path keeps working. Neither path is canonicalized
+  /// again, so retargeting a symlink after opening has no effect.
+  pub fn check_opened_file(
+    &self,
+    path: &Path,
+    resolved_path: Option<&Path>,
+    access_kind: OpenAccessKind,
+    api_name: Option<&str>,
+  ) -> Result<(), PermissionCheckError> {
+    let mut inner = self.inner.lock();
+    if inner.all_granted() {
+      write_audit(ReadQueryDescriptor::flag_name(), path);
+      write_audit(WriteQueryDescriptor::flag_name(), path);
+      return Ok(());
+    }
+    let should_check_read = access_kind.is_read() && !inner.read.is_allow_all();
+    let should_check_write =
+      access_kind.is_write() && !inner.write.is_allow_all();
+    if !should_check_read && !should_check_write {
+      write_audit(ReadQueryDescriptor::flag_name(), path);
+      write_audit(WriteQueryDescriptor::flag_name(), path);
+      return Ok(());
+    }
+    let desc = self
+      .descriptor_parser
+      .parse_path_query(Cow::Borrowed(path))?;
+    let resolved_desc = resolved_path
+      .map(|p| self.descriptor_parser.parse_path_query(Cow::Borrowed(p)))
+      .transpose()?;
+    if should_check_read {
+      inner
+        .read
+        .check_partial(&desc.clone().into_read(), api_name)
+        .map_err(ignored_to_not_found)?;
+      if let Some(resolved_desc) = &resolved_desc {
+        inner
+          .read
+          .check_desc_not_denied(&resolved_desc.clone().into_read())
+          .map_err(ignored_to_not_found)?;
+      }
+    }
+    if should_check_write {
+      inner.write.check_partial(&desc.into_write(), api_name)?;
+      if let Some(resolved_desc) = resolved_desc {
+        inner
+          .write
+          .check_desc_not_denied(&resolved_desc.into_write())?;
+      }
+    }
+    Ok(())
   }
 
   #[inline(always)]
@@ -4380,26 +4570,26 @@ impl PermissionsContainer {
     let inner = &mut inner.write;
     if inner.is_allow_all() {
       write_audit(WriteQueryDescriptor::flag_name(), &path);
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: None,
         },
-        canonicalized: false,
-      })
+        false,
+      ))
     } else {
       let desc = self.descriptor_parser.parse_path_query(path)?.into_write();
       inner.check_partial(&desc, Some(api_name))?;
       // skip checking for special permissions because we consider
       // write_partial as WriteNoFollow because it's only used for
       // fs::remove
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path: desc.0.path,
           requested: desc.0.requested.map(Cow::Owned),
         },
-        canonicalized: false,
-      })
+        false,
+      ))
     }
   }
 
@@ -4418,25 +4608,25 @@ impl PermissionsContainer {
     let inner = &mut inner.write;
     if inner.is_allow_all() {
       write_audit(WriteQueryDescriptor::flag_name(), &path);
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: None,
         },
-        canonicalized: false,
-      })
+        false,
+      ))
     } else {
       let desc = self.descriptor_parser.parse_path_query(path)?.into_write();
       inner.check(&desc, Some(api_name))?;
       // skip checking for special permissions because this is treated as
       // WriteNoFollow (it's only used for the recursive `fs::remove` path)
-      Ok(CheckedPath {
-        path: PathWithRequested {
+      Ok(CheckedPath::new(
+        PathWithRequested {
           path: desc.0.path,
           requested: desc.0.requested.map(Cow::Owned),
         },
-        canonicalized: false,
-      })
+        false,
+      ))
     }
   }
 
@@ -4542,25 +4732,25 @@ impl PermissionsContainer {
         || path == OsStr::new("/dev/zero")
         || path == OsStr::new("/dev/null"))
     {
-      return Ok(CheckedPath {
-        path: PathWithRequested {
+      return Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: requested.map(Cow::Owned),
         },
         canonicalized,
-      });
+      ));
     }
 
     // We allow /dev/tty access specifically for checking isatty() or reading input,
     // but we BLOCK write access to prevent permission prompt spoofing attacks.
     if cfg!(unix) && path == OsStr::new("/dev/tty") && !access_kind.is_write() {
-      return Ok(CheckedPath {
-        path: PathWithRequested {
+      return Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: requested.map(Cow::Owned),
         },
         canonicalized,
-      });
+      ));
     }
 
     /// We'll allow opening /proc/self/fd/{n} without additional permissions under the following conditions:
@@ -4591,13 +4781,13 @@ impl PermissionsContainer {
     // are pipes.
     #[cfg(unix)]
     if path.starts_with("/dev/fd") && is_fd_file_is_pipe(&path) {
-      return Ok(CheckedPath {
-        path: PathWithRequested {
+      return Ok(CheckedPath::new(
+        PathWithRequested {
           path,
           requested: requested.map(Cow::Owned),
         },
         canonicalized,
-      });
+      ));
     }
 
     if cfg!(target_os = "linux") {
@@ -4605,13 +4795,13 @@ impl PermissionsContainer {
       // are pipes.
       #[cfg(unix)]
       if path.starts_with("/proc/self/fd") && is_fd_file_is_pipe(&path) {
-        return Ok(CheckedPath {
-          path: PathWithRequested {
+        return Ok(CheckedPath::new(
+          PathWithRequested {
             path,
             requested: requested.map(Cow::Owned),
           },
           canonicalized,
-        });
+        ));
       }
       if path.starts_with("/dev")
         || path.starts_with("/proc")
@@ -4634,13 +4824,13 @@ impl PermissionsContainer {
       // \\.\nul is allowed
       let s = path.as_os_str().as_encoded_bytes();
       if s.eq_ignore_ascii_case(br#"\\.\nul"#) {
-        return Ok(CheckedPath {
-          path: PathWithRequested {
+        return Ok(CheckedPath::new(
+          PathWithRequested {
             path,
             requested: requested.map(Cow::Owned),
           },
           canonicalized,
-        });
+        ));
       }
 
       fn is_normalized_windows_drive_path(path: &Path) -> bool {
@@ -4666,13 +4856,13 @@ impl PermissionsContainer {
     } else {
       unimplemented!()
     }
-    Ok(CheckedPath {
-      path: PathWithRequested {
+    Ok(CheckedPath::new(
+      PathWithRequested {
         path,
         requested: requested.map(Cow::Owned),
       },
       canonicalized,
-    })
+    ))
   }
 
   #[inline(always)]
@@ -4728,7 +4918,8 @@ impl PermissionsContainer {
     _api_name: &str,
   ) -> Result<(), PermissionCheckError> {
     let mut inner = self.inner.lock();
-    let desc = NetDescriptor(Host::Ip(*resolved_ip), Some(port.into()));
+    let desc =
+      NetDescriptor(Host::Ip(normalize_ip(*resolved_ip)), Some(port.into()));
     inner.net.check_resolved_ip_deny(&desc)?;
     Ok(())
   }
@@ -5886,6 +6077,7 @@ mod tests {
         path: path.path,
         requested: None,
         canonicalized: false,
+        unresolved: None,
       })
     }
   }
@@ -6321,6 +6513,56 @@ mod tests {
       perms.net.check_resolved_ip_deny(&desc).is_ok(),
       "resolved 192.168.1.1 should not be denied"
     );
+  }
+
+  #[test]
+  fn test_check_net_resolved_ipv4_mapped_ipv6() {
+    for deny_rule in ["127.0.0.1", "127.0.0.0/8", "127.0.0.1:8080"] {
+      let parser = TestPermissionDescriptorParser;
+      let perms = Permissions::from_options(
+        &parser,
+        &PermissionsOptions {
+          allow_net: Some(svec!["example.com"]),
+          deny_net: Some(vec![deny_rule.to_string()]),
+          prompt: false,
+          ..Default::default()
+        },
+      )
+      .unwrap();
+      let mut perms = PermissionsContainer::new(Arc::new(parser), perms);
+
+      // The hostname is allowed before DNS resolution.
+      assert!(perms.check_net(&("example.com", Some(8080)), "api").is_ok());
+      for ip in ["127.0.0.1", "::ffff:127.0.0.1"] {
+        assert!(
+          perms
+            .check_net_resolved(&ip.parse().unwrap(), 8080, "api")
+            .is_err(),
+          "resolved {ip}:8080 should be denied by {deny_rule}"
+        );
+      }
+
+      // Unrelated addresses remain allowed by the post-resolution check.
+      for ip in ["192.168.1.1", "::ffff:192.168.1.1", "::1"] {
+        assert!(
+          perms
+            .check_net_resolved(&ip.parse().unwrap(), 8080, "api")
+            .is_ok(),
+          "resolved {ip}:8080 should not be denied by {deny_rule}"
+        );
+      }
+      if deny_rule == "127.0.0.1:8080" {
+        assert!(
+          perms
+            .check_net_resolved(
+              &"::ffff:127.0.0.1".parse().unwrap(),
+              9090,
+              "api"
+            )
+            .is_ok()
+        );
+      }
+    }
   }
 
   #[test]
@@ -8378,10 +8620,9 @@ mod tests {
           Some(8080),
         )),
       ),
-      // Unix socket rules are lexically normalized at parse time (`.`/`..`
-      // removed, symlinks not resolved) to match the call-side path, which
-      // goes through the same normalization in `check_open`.
-      #[cfg(unix)]
+      // Unix socket rules are POSIX paths on every host (including Windows
+      // `deno compile --target=linux`). Lexically normalize `.`/`..` at parse
+      // time so the rule matches the call-side path.
       (
         "unix:/var/run/docker.sock",
         Some(NetDescriptor(
@@ -8389,7 +8630,6 @@ mod tests {
           None,
         )),
       ),
-      #[cfg(unix)]
       (
         "unix:/var/run/../run/./docker.sock",
         Some(NetDescriptor(
@@ -8399,6 +8639,29 @@ mod tests {
       ),
       ("unix:", None),
       ("unix:relative.sock", None),
+      #[cfg(unix)]
+      ("unix:C:\\sockets\\app.sock", None),
+      #[cfg(windows)]
+      (
+        r"unix:C:\sockets\app.sock",
+        Some(NetDescriptor(
+          Host::UnixSocket(
+            normalize_path(Cow::Owned(PathBuf::from(r"C:\sockets\app.sock")))
+              .into_owned(),
+          ),
+          None,
+        )),
+      ),
+      #[cfg(windows)]
+      (
+        r"unix:\\.\pipe\app",
+        Some(NetDescriptor(
+          Host::UnixSocket(PathBuf::from(r"\\.\pipe\app")),
+          None,
+        )),
+      ),
+      #[cfg(windows)]
+      (r"unix:\foo", None),
     ];
 
     for (input, expected) in cases {
@@ -8408,6 +8671,31 @@ mod tests {
         "'{input}'"
       );
     }
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn test_net_unix_named_pipe_match() {
+    // Same construction as PermissionsContainer::check_net_unix_socket:
+    // the query is the call-side path, not re-parsed as a unix: rule.
+    let allow = NetDescriptor::parse_for_list(r"unix:\\.\pipe\app").unwrap();
+    let query_hit =
+      NetDescriptor(Host::UnixSocket(PathBuf::from(r"\\.\pipe\app")), None);
+    let query_miss =
+      NetDescriptor(Host::UnixSocket(PathBuf::from(r"\\.\pipe\other")), None);
+    assert!(query_hit.matches_allow(&allow));
+    assert!(!query_miss.matches_allow(&allow));
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn test_unix_leading_backslash_error() {
+    let err = NetDescriptor::parse_for_list(r"unix:\foo").unwrap_err();
+    let msg = err.to_string();
+    assert!(
+      msg.contains("leading '\\' is not an absolute path"),
+      "{msg}"
+    );
   }
 
   #[test]
@@ -10857,6 +11145,72 @@ mod tests {
     // Unrelated domain should prompt (denied since no-prompt by default
     // in test)
     assert!(perms.check_net(&("other.com", None), "api").is_err());
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn test_net_unix_socket_path_equivalence() {
+    // Regression test: on case-insensitive filesystems a case-variant
+    // spelling of a socket path names the same socket, so it must not slip
+    // past a `--deny-net=unix:<path>` rule.
+    set_prompter(Box::new(TestPrompter));
+    let parser = TestPermissionDescriptorParser;
+    let perms = Permissions::from_options(
+      &parser,
+      &PermissionsOptions {
+        allow_net: Some(svec![]),
+        deny_net: Some(svec!["unix:/run/app/Control.sock"]),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    let mut perms = PermissionsContainer::new(Arc::new(parser), perms);
+
+    // Exact spelling is denied.
+    assert!(
+      perms
+        .check_net_unix_socket(Path::new("/run/app/Control.sock"), None)
+        .is_err()
+    );
+
+    // A case-variant spelling resolves to the same socket where the
+    // filesystem is case-insensitive, so it must be denied there too. On
+    // case-sensitive platforms it is a genuinely different path.
+    let case_variant_result = perms
+      .check_net_unix_socket(Path::new("/run/app/control.sock"), None)
+      .is_err();
+    if cfg!(any(target_os = "macos", windows)) {
+      assert!(case_variant_result, "case variant must not bypass the deny");
+    }
+
+    // Allow matching remains exact because macOS also supports case-sensitive
+    // volumes, where the case variant may name a different socket.
+    let parser = TestPermissionDescriptorParser;
+    let perms = Permissions::from_options(
+      &parser,
+      &PermissionsOptions {
+        allow_net: Some(svec!["unix:/run/app/Control.sock"]),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    let mut perms = PermissionsContainer::new(Arc::new(parser), perms);
+
+    assert!(
+      perms
+        .check_net_unix_socket(Path::new("/run/app/Control.sock"), None)
+        .is_ok()
+    );
+    assert!(
+      perms
+        .check_net_unix_socket(Path::new("/run/app/control.sock"), None)
+        .is_err()
+    );
+    assert!(
+      perms
+        .check_net_unix_socket(Path::new("/run/app/other.sock"), None)
+        .is_err()
+    );
   }
 
   #[test]

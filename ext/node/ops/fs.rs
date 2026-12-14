@@ -156,6 +156,26 @@ fn file_for_fd(
     .ok_or_else(ebadf)
 }
 
+/// Re-check permissions for an fd-based op against the path(s) the fd was
+/// opened with, mirroring the checks done by `Deno.FsFile` ops. Fds without
+/// a known path (stdio, pipes) are not checked.
+fn check_fd_permission(
+  state: &OpState,
+  file: &dyn deno_io::fs::File,
+  access_kind: OpenAccessKind,
+  api_name: &'static str,
+) -> Result<(), FsError> {
+  if let Some(path) = file.maybe_path() {
+    state.borrow::<PermissionsContainer>().check_opened_file(
+      path,
+      file.maybe_resolved_path(),
+      access_kind,
+      Some(api_name),
+    )?;
+  }
+  Ok(())
+}
+
 /// When `sync_fs` is enabled, `FileSystemRc` is `Arc` (Send) and we can
 /// offload work to a blocking thread. Otherwise, run inline.
 macro_rules! maybe_spawn_blocking {
@@ -351,16 +371,6 @@ fn get_open_options(flags: i32, mode: Option<u32>) -> OpenOptions {
   options
 }
 
-fn open_options_to_access_kind(open_options: &OpenOptions) -> OpenAccessKind {
-  let read = open_options.read;
-  let write = open_options.write || open_options.append || open_options.create;
-  match (read, write) {
-    (true, true) => OpenAccessKind::ReadWrite,
-    (false, true) => OpenAccessKind::Write,
-    (true, false) | (false, false) => OpenAccessKind::Read,
-  }
-}
-
 #[op2(fast, stack_trace)]
 #[smi]
 pub fn op_node_open_sync(
@@ -375,7 +385,7 @@ pub fn op_node_open_sync(
   let fs = state.borrow::<FileSystemRc>().clone();
   let path = state.borrow_mut::<PermissionsContainer>().check_open(
     Cow::Borrowed(path),
-    open_options_to_access_kind(&options),
+    options.access_kind(),
     Some("node:fs.openSync"),
   )?;
 
@@ -438,7 +448,7 @@ pub async fn op_node_open(
       state.borrow::<FileSystemRc>().clone(),
       state.borrow_mut::<PermissionsContainer>().check_open(
         Cow::Owned(path),
-        open_options_to_access_kind(&options),
+        options.access_kind(),
         Some("node:fs.open"),
       )?,
     )
@@ -1154,6 +1164,12 @@ pub fn op_node_fs_fstat_sync(
   fd: i32,
 ) -> Result<NodeFsStat, FsError> {
   let file = file_for_fd(state, fd)?;
+  check_fd_permission(
+    state,
+    &*file,
+    OpenAccessKind::Read,
+    "node:fs.fstatSync()",
+  )?;
   let stat = file.stat_sync()?;
   Ok(NodeFsStat::from(stat))
 }
@@ -1163,7 +1179,17 @@ pub async fn op_node_fs_fstat(
   state: Rc<RefCell<OpState>>,
   fd: i32,
 ) -> Result<NodeFsStat, FsError> {
-  let file = file_for_fd(&state.borrow(), fd)?;
+  let file = {
+    let state = state.borrow();
+    let file = file_for_fd(&state, fd)?;
+    check_fd_permission(
+      &state,
+      &*file,
+      OpenAccessKind::Read,
+      "node:fs.fstat()",
+    )?;
+    file
+  };
   let stat = file.stat_async().await?;
   Ok(NodeFsStat::from(stat))
 }
@@ -1240,6 +1266,12 @@ pub fn op_node_fs_futimes_sync(
   #[smi] mtime_nanos: u32,
 ) -> Result<(), FsError> {
   let file = file_for_fd(state, fd)?;
+  check_fd_permission(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "node:fs.futimesSync()",
+  )?;
   file.utime_sync(atime_secs, atime_nanos, mtime_secs, mtime_nanos)?;
   Ok(())
 }
@@ -1253,7 +1285,17 @@ pub async fn op_node_fs_futimes(
   #[number] mtime_secs: i64,
   #[smi] mtime_nanos: u32,
 ) -> Result<(), FsError> {
-  let file = file_for_fd(&state.borrow(), fd)?;
+  let file = {
+    let state = state.borrow();
+    let file = file_for_fd(&state, fd)?;
+    check_fd_permission(
+      &state,
+      &*file,
+      OpenAccessKind::WriteNoFollow,
+      "node:fs.futimes()",
+    )?;
+    file
+  };
   file
     .utime_async(atime_secs, atime_nanos, mtime_secs, mtime_nanos)
     .await?;
@@ -1267,6 +1309,12 @@ pub fn op_node_fs_fchmod_sync(
   #[smi] mode: u32,
 ) -> Result<(), FsError> {
   let file = file_for_fd(state, fd)?;
+  check_fd_permission(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "node:fs.fchmodSync()",
+  )?;
   file.chmod_sync(mode)?;
   Ok(())
 }
@@ -1277,7 +1325,17 @@ pub async fn op_node_fs_fchmod(
   fd: i32,
   #[smi] mode: u32,
 ) -> Result<(), FsError> {
-  let file = file_for_fd(&state.borrow(), fd)?;
+  let file = {
+    let state = state.borrow();
+    let file = file_for_fd(&state, fd)?;
+    check_fd_permission(
+      &state,
+      &*file,
+      OpenAccessKind::WriteNoFollow,
+      "node:fs.fchmod()",
+    )?;
+    file
+  };
   file.chmod_async(mode).await?;
   Ok(())
 }
@@ -1290,6 +1348,12 @@ pub fn op_node_fs_fchown_sync(
   #[smi] gid: u32,
 ) -> Result<(), FsError> {
   let file = file_for_fd(state, fd)?;
+  check_fd_permission(
+    state,
+    &*file,
+    OpenAccessKind::WriteNoFollow,
+    "node:fs.fchownSync()",
+  )?;
   file.chown_sync(Some(uid), Some(gid))?;
   Ok(())
 }
@@ -1301,7 +1365,17 @@ pub async fn op_node_fs_fchown(
   #[smi] uid: u32,
   #[smi] gid: u32,
 ) -> Result<(), FsError> {
-  let file = file_for_fd(&state.borrow(), fd)?;
+  let file = {
+    let state = state.borrow();
+    let file = file_for_fd(&state, fd)?;
+    check_fd_permission(
+      &state,
+      &*file,
+      OpenAccessKind::WriteNoFollow,
+      "node:fs.fchown()",
+    )?;
+    file
+  };
   file.chown_async(Some(uid), Some(gid)).await?;
   Ok(())
 }

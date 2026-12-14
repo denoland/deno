@@ -46,15 +46,14 @@ fn generate_bash(cmd: &CommandDef) -> Vec<u8> {
   // Add subcommand detection
   for sub in cmd.subcommands {
     out.push_str(&format!(
-            "            \"{name},{}\")\\n                cmd=\"{name}__{}\"\n                ;;\n",
+            "            \"{name},{}\")\n                cmd=\"{name}__{}\"\n                ;;\n",
             sub.name,
             sub.name.replace('-', "__"),
         ));
   }
 
-  out.push_str(
-    "            *)\\n                ;;\n        esac\n    done\n\n",
-  );
+  out
+    .push_str("            *)\n                ;;\n        esac\n    done\n\n");
 
   // Root command completions
   let root_flags: Vec<String> = cmd
@@ -107,6 +106,48 @@ fn generate_bash(cmd: &CommandDef) -> Vec<u8> {
   out.into_bytes()
 }
 
+/// Render an arg's help text as the `[description]` suffix of a zsh
+/// `_arguments` spec, ready to be embedded in a single-quoted shell string.
+///
+/// Returns an empty string when there is no help text: `'-h[]'` is accepted by
+/// zsh, but an empty description is noise, and only the full spec matters.
+/// Descriptions are truncated to the first line (Deno's help strings are often
+/// multi-line, and a raw newline inside `_arguments` breaks the spec) and `[`,
+/// `]` and `\` are backslash-escaped so the description can't terminate early.
+fn zsh_description(help: &str) -> String {
+  let first_line = help.lines().next().unwrap_or_default().trim();
+  if first_line.is_empty() {
+    return String::new();
+  }
+  let mut escaped = String::with_capacity(first_line.len() + 2);
+  escaped.push('[');
+  for c in first_line.chars() {
+    match c {
+      '\\' | '[' | ']' => {
+        escaped.push('\\');
+        escaped.push(c);
+      }
+      // Escape for the surrounding single-quoted shell string.
+      '\'' => escaped.push_str("'\\''"),
+      _ => escaped.push(c),
+    }
+  }
+  escaped.push(']');
+  escaped
+}
+
+/// Render a flag as a single-quoted zsh `_arguments` spec, including its short
+/// form when it has one.
+fn zsh_flag_spec(arg: &ArgDef, long: &str) -> String {
+  let desc = zsh_description(arg.help);
+  match arg.short {
+    Some(short) => {
+      format!("'(-{short} --{long})'{{-{short},--{long}}}'{desc}'")
+    }
+    None => format!("'--{long}{desc}'"),
+  }
+}
+
 fn generate_zsh(cmd: &CommandDef) -> Vec<u8> {
   let name = cmd.name;
   let mut out = String::new();
@@ -119,33 +160,56 @@ fn generate_zsh(cmd: &CommandDef) -> Vec<u8> {
     if sub.name == "help" {
       continue;
     }
-    let about = sub.about.replace('\'', "'\\''");
+    // `_describe` entries are `name:description` on a single line, so only the
+    // first line of the (often multi-paragraph) about text is usable.
+    let about = sub
+      .about
+      .lines()
+      .next()
+      .unwrap_or_default()
+      .trim()
+      .replace('\'', "'\\''");
     out.push_str(&format!("        '{}:{}'\n", sub.name, about));
   }
   out.push_str(
     "    )\n    _describe -t commands 'deno commands' commands\n}\n\n",
   );
 
+  // `deno [flags] <script>` runs the default subcommand, so the first
+  // positional can be either a subcommand or a script file.
+  let default_sub = cmd
+    .default_subcommand
+    .and_then(|name| cmd.find_subcommand(name));
+  if default_sub.is_some() {
+    out.push_str(
+      "_deno_commands_or_files() {\n    _alternative \\\n        'commands:command:_deno_commands' \\\n        'files:file:_files'\n}\n\n",
+    );
+  }
+
   // Main function
   out.push_str(&format!("_{name}() {{\n"));
   out.push_str("    local line state\n\n");
   out.push_str("    _arguments -C \\\n");
 
-  // Global flags
-  for arg in cmd.all_args().filter(|a| !a.hidden && !a.positional) {
-    if let Some(long) = arg.long {
-      let help = arg.help.replace('\'', "'\\''");
-      if let Some(short) = arg.short {
-        out.push_str(&format!(
-          "        '(-{short} --{long})'{{{short},--{long}}}'[{help}]' \\\n"
-        ));
-      } else {
-        out.push_str(&format!("        '--{long}[{help}]' \\\n"));
-      }
+  // Global flags, plus the default subcommand's flags since they are accepted
+  // before the script in a bare invocation (e.g. `deno -A main.ts`).
+  let mut seen = std::collections::HashSet::new();
+  let root_args = cmd
+    .all_args()
+    .chain(default_sub.into_iter().flat_map(|sub| sub.all_args()));
+  for arg in root_args.filter(|a| !a.hidden && !a.positional) {
+    if let Some(long) = arg.long
+      && seen.insert(long)
+    {
+      out.push_str(&format!("        {} \\\n", zsh_flag_spec(arg, long)));
     }
   }
 
-  out.push_str("        \":: :_deno_commands\" \\\n");
+  if default_sub.is_some() {
+    out.push_str("        \":: :_deno_commands_or_files\" \\\n");
+  } else {
+    out.push_str("        \":: :_deno_commands\" \\\n");
+  }
   out.push_str("        \"*::arg:->args\" \\\n");
   out.push_str("        && ret=0\n\n");
 
@@ -163,11 +227,21 @@ fn generate_zsh(cmd: &CommandDef) -> Vec<u8> {
     ));
     for arg in sub.all_args().filter(|a| !a.hidden && !a.positional) {
       if let Some(long) = arg.long {
-        let help = arg.help.replace('\'', "'\\''");
-        out.push_str(&format!("                '--{long}[{help}]' \\\n"));
+        out.push_str(&format!(
+          "                {} \\\n",
+          zsh_flag_spec(arg, long)
+        ));
       }
     }
     out.push_str("                '*:file:_files'\n            ;;\n");
+  }
+  if default_sub.is_some() {
+    // Anything else in the first position is a script for the default
+    // subcommand; complete its arguments as files. The script itself is
+    // already handled by `_deno_commands_or_files` above.
+    out.push_str(
+      "        *)\n            (( CURRENT > 1 )) && _files\n            ;;\n",
+    );
   }
 
   out.push_str("        esac\n    ;;\n    esac\n}\n\n");
@@ -707,6 +781,82 @@ mod tests {
     assert_eq!(&v[0..2], &["build", "test"], "{v:?}");
     // ...then the subcommand's long flags (e.g. --config) are also offered.
     assert!(v.iter().any(|f| f.starts_with("--")), "{v:?}");
+  }
+
+  #[test]
+  fn generate_bash_uses_real_newlines() {
+    let s = String::from_utf8(generate("bash", &DENO_ROOT)).unwrap();
+    assert!(
+      s.contains("\"deno,run\")\n                cmd=\"deno__run\""),
+      "{s}"
+    );
+    assert!(s.contains("            *)\n                ;;"), "{s}");
+  }
+
+  #[test]
+  fn generate_zsh_short_flags_keep_their_dash() {
+    // Regression test for #36713: the brace expansion dropped the `-` on the
+    // short form, so `deno <TAB>` made zsh bail out with
+    // `_arguments:comparguments:327: invalid argument: (-h --help)h[]`.
+    let s =
+      String::from_utf8(generate("zsh", &crate::defs::DENO_ROOT)).unwrap();
+    assert!(s.contains("'(-h --help)'{-h,--help}'"), "{s}");
+    assert!(!s.contains("'(-h --help)'{h,--help}'"), "{s}");
+    for line in s.lines() {
+      let line = line.trim();
+      assert!(
+        !line.starts_with("'(-") || line.contains("'{-"),
+        "short flag lost its dash: {line}"
+      );
+    }
+  }
+
+  #[test]
+  fn generate_zsh_completes_files_for_bare_run() {
+    // Regression test for #36959: `deno -A ./<TAB>` only offered subcommands
+    // for the first positional and nothing after a non-subcommand word, so
+    // script paths never completed for a bare `deno [flags] <script>`.
+    let s =
+      String::from_utf8(generate("zsh", &crate::defs::DENO_ROOT)).unwrap();
+    assert!(s.contains("_deno_commands_or_files() {"), "{s}");
+    assert!(s.contains("'files:file:_files'"), "{s}");
+    assert!(s.contains("\":: :_deno_commands_or_files\""), "{s}");
+    assert!(
+      s.contains("        *)\n            (( CURRENT > 1 )) && _files\n"),
+      "{s}"
+    );
+    // The default subcommand's flags are accepted at the root.
+    let root = &s[s.find("_deno() {").unwrap()..s.find("case $state").unwrap()];
+    assert!(root.contains("'--watch["), "{root}");
+    assert_eq!(root.matches("'--env-file[").count(), 1, "{root}");
+  }
+
+  #[test]
+  fn generate_zsh_descriptions_are_single_line_and_escaped() {
+    let s =
+      String::from_utf8(generate("zsh", &crate::defs::DENO_ROOT)).unwrap();
+    // A spec line must be exactly one line, so no description may leak a
+    // newline out of its `_arguments` entry.
+    for line in s.lines() {
+      let line = line.trim();
+      if line.starts_with('\'') {
+        assert!(line.ends_with("' \\") || line.ends_with('\''), "{line}");
+      }
+    }
+    // `--help` has no help text, so it gets no `[]` description at all.
+    assert!(s.contains("'(-h --help)'{-h,--help}'' \\"), "{s}");
+  }
+
+  #[test]
+  fn zsh_description_escapes_and_truncates() {
+    assert_eq!(zsh_description(""), "");
+    assert_eq!(zsh_description("Print version"), "[Print version]");
+    assert_eq!(zsh_description("first\nsecond"), "[first]");
+    assert_eq!(
+      zsh_description("[possible values: a, b]"),
+      "[\\[possible values: a, b\\]]"
+    );
+    assert_eq!(zsh_description("don't"), "[don'\\''t]");
   }
 
   #[test]
