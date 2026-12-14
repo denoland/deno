@@ -523,12 +523,15 @@ pub(crate) fn create_image_from_raw_bytes(
   height: u32,
   buffer: &[u8],
 ) -> Result<DynamicImage, ImageError> {
-  let total_pixels = (width * height) as usize;
-  // avoid to divide by zero
-  let bytes_per_pixel = buffer
-    .len()
-    .checked_div(total_pixels)
-    .ok_or(ImageError::InvalidSizeZero(width, height))?;
+  let total_pixels = usize::try_from(width as u64 * height as u64)
+    .map_err(|_| ImageError::NotBigEnoughChunk(width, height))?;
+  if total_pixels == 0 {
+    return Err(ImageError::InvalidSizeZero(width, height));
+  }
+  if buffer.len() < total_pixels || buffer.len() % total_pixels != 0 {
+    return Err(ImageError::NotBigEnoughChunk(width, height));
+  }
+  let bytes_per_pixel = buffer.len() / total_pixels;
   // convert from a bytes per pixel to the color type of the image
   // https://github.com/image-rs/image/blob/2c986d353333d2604f0c3f1fcef262cc763c0001/src/color.rs#L38-L49
   match bytes_per_pixel {
@@ -619,6 +622,27 @@ mod tests {
     let rgba = Rgba::<u8>([255, 0, 0, 0]);
     let rgba = rgba.unpremultiply_alpha();
     assert_eq!(rgba, Rgba::<u8>([255, 0, 0, 0]));
+  }
+
+  #[test]
+  fn test_create_image_from_raw_bytes_valid() {
+    let buffer = &[1, 2, 3, 4, 5, 6, 7, 8];
+    let image = create_image_from_raw_bytes(2, 1, buffer).unwrap();
+    assert_eq!(image.width(), 2);
+    assert_eq!(image.height(), 1);
+    assert_eq!(image.to_rgba8().get_pixel(1, 0), &Rgba::<u8>([5, 6, 7, 8]));
+  }
+
+  #[test]
+  fn test_create_image_from_raw_bytes_rejects_size_overflow() {
+    let err = create_image_from_raw_bytes(u32::MAX, 2, &[]).unwrap_err();
+    assert!(matches!(err, ImageError::NotBigEnoughChunk(..)));
+  }
+
+  #[test]
+  fn test_create_image_from_raw_bytes_rejects_misaligned_buffer() {
+    let err = create_image_from_raw_bytes(2, 2, &[0; 5]).unwrap_err();
+    assert!(matches!(err, ImageError::NotBigEnoughChunk(2, 2)));
   }
 
   #[test]
