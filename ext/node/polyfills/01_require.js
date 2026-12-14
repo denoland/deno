@@ -14,6 +14,7 @@ import {
   op_module_hooks_respond_load,
   op_napi_open,
   op_node_has_child_ipc_pipe,
+  op_node_in_npm_package,
   op_node_strip_typescript_types,
   op_require_as_file_path,
   op_require_break_on_next_statement,
@@ -1549,7 +1550,7 @@ Module._load = function (request, parent, isMain) {
       }
     }
 
-    maybeEmitNativeModuleDeprecation(id);
+    maybeEmitNativeModuleDeprecation(id, parent);
     const module = loadNativeModule(id, id);
     if (!module) {
       // TODO:
@@ -1571,7 +1572,7 @@ Module._load = function (request, parent, isMain) {
   // A resolve hook that redirected `require('zlib')` to a file path must
   // not silently fall back to the native module via the original request.
   if (!SetPrototypeHas(cjsHookResolvedFilenames, filename)) {
-    maybeEmitNativeModuleDeprecation(filename);
+    maybeEmitNativeModuleDeprecation(filename, parent);
     const mod = loadNativeModule(filename, request);
     if (mod) {
       return mod.exports;
@@ -2660,11 +2661,20 @@ deprecatedNativeModules.punycode = [
 ];
 
 const emittedNativeModuleDeprecations = new SafeSet();
-function maybeEmitNativeModuleDeprecation(request) {
+function maybeEmitNativeModuleDeprecation(request, parent) {
   const deprecation = deprecatedNativeModules[request];
   if (deprecation === undefined) return;
   if (SetPrototypeHas(emittedNativeModuleDeprecations, request)) return;
   SetPrototypeAdd(emittedNativeModuleDeprecations, request);
+  // Like Node, don't warn about `punycode` when the module that first loads
+  // it is part of an npm package. Node checks this only on the first load,
+  // so a later `require("punycode")` from user code doesn't warn either.
+  if (
+    request === "punycode" && typeof parent?.filename === "string" &&
+    op_node_in_npm_package(parent.filename)
+  ) {
+    return;
+  }
   process.emitWarning(
     deprecation[0],
     "DeprecationWarning",
