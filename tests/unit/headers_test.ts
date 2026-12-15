@@ -459,3 +459,31 @@ Deno.test(function invalidHeadersFlaky() {
     'Invalid header value: "\u0000x"',
   );
 });
+
+Deno.test(function headersInitIteratorNextReadOnce() {
+  let nextReads = 0;
+  const init = {
+    [Symbol.iterator]() {
+      let i = 0;
+      return {
+        get next() {
+          nextReads++;
+          return () =>
+            i++ < 2
+              ? { done: false, value: ["a", String(i)] }
+              : { done: true, value: undefined };
+        },
+      };
+    },
+  };
+  const headers = new Headers(init);
+  assertEquals(nextReads, 1);
+  assertEquals(headers.get("a"), "1, 2");
+
+  assertThrows(
+    // deno-lint-ignore no-explicit-any
+    () => new Headers({ [Symbol.iterator]: () => ({}) } as any),
+    TypeError,
+    "can not be converted to sequence",
+  );
+});
