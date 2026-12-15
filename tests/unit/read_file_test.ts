@@ -2,6 +2,7 @@
 import {
   assert,
   assertEquals,
+  assertIsError,
   assertRejects,
   assertThrows,
   pathToAbsoluteFileUrl,
@@ -161,7 +162,8 @@ Deno.test(
     try {
       await Deno.readFile("definitely-not-found.json");
     } catch (e) {
-      assertEquals((e as { code: string }).code, "ENOENT");
+      assertIsError(e, Deno.errors.NotFound);
+      assertEquals(e.code, "ENOENT");
     }
   },
 );
