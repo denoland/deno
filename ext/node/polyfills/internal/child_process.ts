@@ -15,6 +15,7 @@ const {
   DataViewPrototypeGetByteLength,
   DataViewPrototypeGetByteOffset,
   Error,
+  ObjectAssign,
   ObjectEntries,
   ObjectKeys,
   ObjectPrototype,
@@ -1058,12 +1059,13 @@ function copyProcessEnvToEnv(
   name,
   optionEnv,
 ) {
+  const process = lazyProcess().default;
   if (
-    Deno.env.get(name) &&
+    process.env[name] &&
     (!optionEnv ||
       !ObjectHasOwn(optionEnv, name))
   ) {
-    env[name] = Deno.env.get(name);
+    env[name] = process.env[name];
   }
 }
 
@@ -1380,7 +1382,10 @@ function normalizeSpawnArguments(
     ArrayPrototypeUnshift(args, file);
   }
 
-  const env = options.env || Deno.env.toObject();
+  // Like Node, default to the calling thread's `process.env`, which in a
+  // worker is the worker's own copy, not the process environment. It is
+  // copied because `spawnSync` adds variables to the `env` it gets.
+  const env = options.env || ObjectAssign({}, process.env);
   const envPairs = [];
 
   // process.env.NODE_V8_COVERAGE always propagates, making it possible to
