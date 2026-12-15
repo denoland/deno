@@ -144,3 +144,58 @@ Deno.test("WebTransport ignores overridden URL toString", async () => {
     server.close();
   }
 });
+
+Deno.test("WebTransport uses primordial Promise.withResolvers", async () => {
+  const server = new Deno.QuicEndpoint({
+    hostname: "localhost",
+    port: 0,
+  });
+  const listener = server.listen({
+    cert,
+    key: Deno.readTextFileSync("../../../testdata/tls/localhost.key"),
+    alpnProtocols: ["h3"],
+  });
+  const expectedUrl = `https://localhost:${server.addr.port}/path`;
+
+  const serverDone = (async () => {
+    for await (const incoming of listener) {
+      const conn = await incoming.accept();
+      const wt = await Deno.upgradeWebTransport(conn);
+      await wt.ready;
+      return;
+    }
+  })();
+
+  const originalWithResolvers = Promise.withResolvers;
+  let globalCalls = 0;
+
+  try {
+    Promise.withResolvers = () => {
+      globalCalls++;
+      throw new Error("mutable global Promise.withResolvers was called");
+    };
+
+    const client = new WebTransport(expectedUrl, {
+      serverCertificateHashes: [{
+        algorithm: "sha-256",
+        value: certHash,
+      }],
+    });
+    const reader = client.datagrams.readable.getReader();
+    const pendingRead = reader.read();
+    pendingRead.catch(() => {});
+
+    Promise.withResolvers = originalWithResolvers;
+
+    await client.ready;
+    client.close();
+    await client.closed.catch(() => {});
+    await pendingRead;
+    await serverDone;
+
+    assertEquals(globalCalls, 0);
+  } finally {
+    Promise.withResolvers = originalWithResolvers;
+    server.close();
+  }
+});
