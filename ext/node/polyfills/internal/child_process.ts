@@ -660,7 +660,8 @@ class ChildProcess extends EventEmitter {
         setupChannel(this, pipeRid, serialization);
         this[kClosesNeeded]++;
         this.on("disconnect", () => {
-          maybeClose(this);
+          // Let all disconnect listeners run before maybeClose emits close.
+          nextTick(maybeClose, this);
         });
       }
 
