@@ -2154,6 +2154,25 @@ dbTest("Invalid backoffSchedule", async (db) => {
   );
 });
 
+dbTest("queue keysIfUndelivered key validation", async (db) => {
+  await assertRejects(
+    async () => {
+      await db.enqueue("test", { keysIfUndelivered: [[]] });
+    },
+    TypeError,
+    "key cannot be empty",
+  );
+  await assertRejects(
+    async () => {
+      await db.enqueue("test", {
+        keysIfUndelivered: [["x".repeat(3000)]],
+      });
+    },
+    TypeError,
+    "Key too large for write (max 2048 bytes)",
+  );
+});
+
 dbTest("atomic operation is exposed", (db) => {
   assert(Deno.AtomicOperation);
   const ao = db.atomic();
