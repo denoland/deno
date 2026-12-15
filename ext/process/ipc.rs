@@ -371,6 +371,25 @@ impl IpcAdvancedStream {
     let mut raw_fd = None;
 
     loop {
+      // A zero-length frame is complete as soon as its four-byte length has
+      // been consumed, which can leave the read buffer exhausted. Return it
+      // before waiting for more bytes or reporting an unexpected EOF.
+      if length_buffer
+        .message_len()
+        .is_some_and(|len| out_buf.len() >= len)
+      {
+        if let Some(fd) = self.read_buffer.take_raw_fd() {
+          debug_assert!(raw_fd.is_none());
+          if raw_fd.is_none() {
+            raw_fd = Some(fd);
+          }
+        }
+        return Ok(Some((
+          std::mem::take(&mut out_buf),
+          raw_fd.map(into_raw_fd_i32),
+        )));
+      }
+
       if self.read_buffer.needs_fill() {
         self
           .read_buffer
@@ -468,6 +487,36 @@ impl IpcAdvancedStreamResource {
   ) -> Result<(), io::Error> {
     let mut write_half = RcRef::map(self, |r| &r.write_half).borrow_mut().await;
     write_with_optional_fd(&mut write_half, msg, raw_fd).await
+  }
+
+  #[cfg(all(unix, test))]
+  pub fn from_stream(
+    stream: tokio::net::UnixStream,
+    ref_tracker: IpcRefTracker,
+  ) -> Self {
+    let (read_half, write_half) = stream.into_split();
+    Self {
+      read_half: AsyncRefCell::new(IpcAdvancedStream::new(read_half.into())),
+      write_half: AsyncRefCell::new(write_half.into()),
+      cancel: Default::default(),
+      queued_bytes: Default::default(),
+      ref_tracker,
+    }
+  }
+
+  #[cfg(all(windows, test))]
+  pub fn from_stream(
+    pipe: tokio::net::windows::named_pipe::NamedPipeClient,
+    ref_tracker: IpcRefTracker,
+  ) -> Self {
+    let (read_half, write_half) = tokio::io::split(pipe);
+    Self {
+      read_half: AsyncRefCell::new(IpcAdvancedStream::new(read_half.into())),
+      write_half: AsyncRefCell::new(write_half.into()),
+      cancel: Default::default(),
+      queued_bytes: Default::default(),
+      ref_tracker,
+    }
   }
 }
 
@@ -582,6 +631,9 @@ mod tests {
   use deno_core::RcRef;
   use deno_core::serde_json::json;
 
+  use std::time::Duration;
+
+  use super::IpcAdvancedStreamResource;
   use super::IpcJsonStreamResource;
 
   #[allow(clippy::unused_async, reason = "async on windows")]
@@ -618,6 +670,63 @@ mod tests {
       super::IpcRefTracker::new_test(),
     ));
     (client, server)
+  }
+
+  #[cfg(unix)]
+  pub async fn pair_advanced()
+  -> (Rc<IpcAdvancedStreamResource>, tokio::net::UnixStream) {
+    let (a, b) = tokio::net::UnixStream::pair().unwrap();
+    let a = Rc::new(IpcAdvancedStreamResource::from_stream(
+      a,
+      super::IpcRefTracker::new_test(),
+    ));
+    (a, b)
+  }
+
+  #[cfg(windows)]
+  pub async fn pair_advanced() -> (
+    Rc<IpcAdvancedStreamResource>,
+    tokio::net::windows::named_pipe::NamedPipeServer,
+  ) {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let name = format!(
+      r"\\.\pipe\deno-named-pipe-test-advanced-{}",
+      rand::random::<u32>()
+    );
+    let server = ServerOptions::new().create(name.clone()).unwrap();
+    let client = ClientOptions::new().open(name).unwrap();
+    server.connect().await.unwrap();
+    let client = Rc::new(IpcAdvancedStreamResource::from_stream(
+      client,
+      super::IpcRefTracker::new_test(),
+    ));
+    (client, server)
+  }
+
+  #[tokio::test]
+  async fn ipc_advanced_zero_length_frame()
+  -> Result<(), Box<dyn std::error::Error>> {
+    let (ipc, mut peer) = pair_advanced().await;
+    let child = tokio::spawn(async move {
+      tokio::io::AsyncWriteExt::write_all(&mut peer, &[0, 0, 0, 0]).await?;
+      // Keep the channel open: the empty frame must be delivered without
+      // waiting for EOF or more bytes.
+      tokio::time::sleep(Duration::from_millis(500)).await;
+      Ok::<_, std::io::Error>(())
+    });
+
+    let mut ipc = RcRef::map(&ipc, |r| &r.read_half).borrow_mut().await;
+    let msg = tokio::time::timeout(
+      Duration::from_millis(200),
+      ipc.read_msg_bytes_and_raw_fd(),
+    )
+    .await??;
+    assert!(matches!(msg, Some((ref bytes, _)) if bytes.is_empty()));
+
+    child.await??;
+    Ok(())
   }
 
   #[tokio::test]
