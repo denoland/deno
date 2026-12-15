@@ -944,3 +944,68 @@ Deno.test({
     w.terminate();
   },
 });
+
+Deno.test({
+  name: "worker self getter validates receiver",
+  fn: async function () {
+    const workerCode = `
+      const getSelf = Object.getOwnPropertyDescriptor(globalThis, "self")?.get;
+      const results = {
+        isFn: typeof getSelf === "function",
+        name: getSelf.name,
+        global: getSelf.call(globalThis) === globalThis,
+        nullVal: getSelf.call(null) === globalThis,
+        undefVal: getSelf.call(undefined) === globalThis,
+        noReceiver: getSelf() === globalThis,
+        errors: [],
+      };
+      for (
+        const receiver of [
+          {},
+          0,
+          "",
+          false,
+          Symbol(),
+          Object.create(globalThis),
+          Object.create(Object.getPrototypeOf(globalThis)),
+          new Proxy(globalThis, {}),
+        ]
+      ) {
+        try {
+          getSelf.call(receiver);
+          results.errors.push("no-throw");
+        } catch (err) {
+          results.errors.push(
+            err instanceof TypeError ? err.message : String(err),
+          );
+        }
+      }
+      postMessage(results);
+      close();
+    `;
+    const w = new Worker(
+      `data:application/javascript,${encodeURIComponent(workerCode)}`,
+      { type: "module" },
+    );
+
+    // deno-lint-ignore no-explicit-any
+    const { promise, resolve, reject } = Promise.withResolvers<any>();
+    w.onmessage = (e) => resolve(e.data);
+    w.onerror = (e) => {
+      e.preventDefault();
+      reject(new Error(e.message));
+    };
+
+    const results = await promise;
+    assertEquals(results, {
+      isFn: true,
+      name: "get self",
+      global: true,
+      nullVal: true,
+      undefVal: true,
+      noReceiver: true,
+      errors: Array(8).fill("Illegal invocation"),
+    });
+    w.terminate();
+  },
+});
