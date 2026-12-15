@@ -30,6 +30,9 @@ const {
   ArrayPrototypePush,
   DataView,
   DataViewPrototype,
+  DataViewPrototypeGetBuffer,
+  DataViewPrototypeGetByteLength,
+  DataViewPrototypeGetByteOffset,
   DataViewPrototypeGetUint16,
   DataViewPrototypeGetUint32,
   DataViewPrototypeGetBigUint64,
@@ -940,12 +943,26 @@ class WebTransportDatagramDuplexStream {
           ) {
             return PromiseReject(new TypeError("Invalid BYOB view"));
           }
-          if (data.length > this.maxDatagramSize) {
+          let bytes;
+          if (ObjectPrototypeIsPrototypeOf(DataViewPrototype, data)) {
+            bytes = new Uint8Array(
+              DataViewPrototypeGetBuffer(data),
+              DataViewPrototypeGetByteOffset(data),
+              DataViewPrototypeGetByteLength(data),
+            );
+          } else if (ArrayBufferIsView(data)) {
+            bytes = new Uint8Array(
+              TypedArrayPrototypeGetBuffer(data),
+              TypedArrayPrototypeGetByteOffset(data),
+              TypedArrayPrototypeGetByteLength(data),
+            );
+          } else {
+            bytes = new Uint8Array(data);
+          }
+          if (bytes.length > this.maxDatagramSize) {
             return PromiseResolve(undefined);
           }
           return new Promise((resolve, reject) => {
-            const bytes = new Uint8Array(data.length);
-            bytes.set(data);
             const chunk = {
               bytes,
               timestamp: DateNow(),
