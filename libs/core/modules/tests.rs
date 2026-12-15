@@ -999,6 +999,28 @@ fn test_json_text_bytes_modules() {
 }
 
 #[test]
+fn test_json_text_modules_too_long() {
+  let mut runtime = JsRuntime::new(RuntimeOptions::default());
+  let module_map = runtime.module_map().clone();
+  deno_core::scope!(scope, runtime);
+  let code = " ".repeat(v8::String::MAX_LENGTH + 1);
+
+  let err = module_map
+    .new_json_module(scope, ascii_str!("file:///a.json"), code.clone())
+    .unwrap_err();
+  assert!(
+    matches!(err, ModuleError::Core(e) if e.to_string() == "string too long")
+  );
+
+  let err = module_map
+    .new_text_module(scope, ascii_str!("file:///a.txt"), code)
+    .unwrap_err();
+  assert!(
+    matches!(err, ModuleError::Core(e) if e.to_string() == "string too long")
+  );
+}
+
+#[test]
 fn test_validate_import_attributes_default() {
   // Verify that unless `validate_import_attributes_cb` is passed all import
   // are allowed and don't have any problem executing "invalid" code.

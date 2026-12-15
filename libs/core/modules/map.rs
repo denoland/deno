@@ -1093,7 +1093,9 @@ impl ModuleMap {
       strip_bom(code.as_bytes()),
       v8::NewStringType::Normal,
     )
-    .unwrap();
+    .ok_or_else(|| {
+      ModuleError::Core(JsErrorBox::range_error("string too long").into())
+    })?;
     v8::tc_scope!(let tc_scope, scope);
 
     let parsed_json = match v8::json::parse(tc_scope, source_str) {
@@ -1128,7 +1130,9 @@ impl ModuleMap {
       strip_bom(code.as_bytes()),
       v8::NewStringType::Normal,
     )
-    .unwrap();
+    .ok_or_else(|| {
+      ModuleError::Core(JsErrorBox::range_error("string too long").into())
+    })?;
     let source_str_local = v8::Local::new(scope, source_str);
     let source_value_local = v8::Local::<v8::Value>::from(source_str_local);
     let exports = vec![(ascii_str!("default"), source_value_local)];
