@@ -1,0 +1,16 @@
+{
+  "tests": {
+    "deno_parent_with_node_child": {
+      "if": "unix",
+      "args": "run --allow-all main.mjs deno-parent",
+      "output": "main.out",
+      "exitCode": 0
+    },
+    "node_parent_with_deno_child": {
+      "if": "unix",
+      "args": "run --allow-all main.mjs node-parent",
+      "output": "main.out",
+      "exitCode": 0
+    }
+  }
+}
