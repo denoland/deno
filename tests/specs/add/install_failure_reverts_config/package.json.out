@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@denotest/basic": "1.0.0"
+  }
+}
