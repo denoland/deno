@@ -1984,6 +1984,16 @@ function spawnSync(
   includeNpmProcessState = builtCommand[2];
   const input_ = normalizeInput(input);
 
+  // Route stdin through toDenoStdio so numeric fds and "inherit" are
+  // preserved for the child, matching the async spawn path and Node.js.
+  // spawnSync has no live stdin writer, so a piped stdin without `input`
+  // would leave the child blocked on read; map that case to "null"
+  // (empty stdin), matching Node.js.
+  let stdinDeno = toDenoStdio(stdin_);
+  if (stdinDeno === "piped" && input_ == null) {
+    stdinDeno = "null";
+  }
+
   const result = {};
   try {
     const output = nodeSpawnSyncChild({
@@ -1994,7 +2004,7 @@ function spawnSync(
       argv0: argv0 !== command ? argv0 : undefined,
       stdout: toDenoStdio(stdout_),
       stderr: toDenoStdio(stderr_),
-      stdin: stdin_ == "inherit" ? "inherit" : "null",
+      stdin: stdinDeno,
       uid,
       gid,
       clearEnv: false,
