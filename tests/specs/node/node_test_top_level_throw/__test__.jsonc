@@ -1,0 +1,34 @@
+{
+  "tests": {
+    "top_level_throw_test": {
+      "args": "test top_level_throw.js",
+      "output": "top_level_throw_test.out",
+      "exitCode": 1
+    },
+    "top_level_throw_run": {
+      "args": "run top_level_throw.js",
+      "output": "top_level_throw_run.out",
+      "exitCode": 1
+    },
+    "top_level_throw_after_describe": {
+      "args": "test top_level_throw_after_describe.js",
+      "output": "top_level_throw_after_describe.out",
+      "exitCode": 1
+    },
+    "top_level_rejection_test": {
+      "args": "test top_level_rejection.js",
+      "output": "top_level_rejection_test.out",
+      "exitCode": 1
+    },
+    "top_level_rejection_run": {
+      "args": "run top_level_rejection.js",
+      "output": "top_level_rejection_run.out",
+      "exitCode": 1
+    },
+    "uncaught_in_running_test": {
+      "args": "test uncaught_in_running_test.js",
+      "output": "uncaught_in_running_test.out",
+      "exitCode": 1
+    }
+  }
+}

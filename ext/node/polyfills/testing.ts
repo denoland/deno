@@ -67,7 +67,7 @@ const {
 // real time. We cannot read these at module-init time: this polyfill is baked
 // into the startup snapshot, where the module body runs before the timer APIs
 // exist on `globalThis`. Instead we capture lazily on the first `test()` /
-// `suite()` registration (see installErrorHandlers), which always runs after
+// `suite()` registration (see ensureRealTimers), which always runs after
 // the runtime is booted and before any test body can call mock.timers.enable().
 let realSetTimeout = null;
 let realClearTimeout = null;
@@ -157,8 +157,6 @@ function sanitizeThrowValue(err) {
 }
 
 function installErrorHandlers() {
-  // Capture the genuine timers now, before any test body runs and before any
-  // mock clock can replace the globals.
   ensureRealTimers();
   if (errorHandlersInstalled) return;
   errorHandlersInstalled = true;
@@ -175,7 +173,7 @@ function installErrorHandlers() {
       return;
     }
     // Preserve the prior behavior of swallowing rejections while Deno.test
-    // backed node tests are pending but no body is actively running.
+    // backed node tests are pending (handlers are installed once tests run).
     if (activeNodeTests > 0) {
       event.preventDefault();
     }
@@ -186,8 +184,8 @@ function installErrorHandlers() {
     // throw in a test body is already caught by the body wrapper, and Node does
     // not treat every uncaught `error` event (for example warnings surfaced as
     // errors) as a test failure. We keep the original behavior of swallowing
-    // the error while node tests are pending and forwarding to a pending
-    // callback-style `done` reject.
+    // the error while node tests are pending (once tests start running) and
+    // forwarding to a pending callback-style `done` reject.
     if (activeNodeTests > 0) {
       event.preventDefault();
     }
@@ -1170,7 +1168,7 @@ function assertExpectedFailure(err, expectFailure) {
 // `opts.abort(reason)` is invoked on timeout/abort so the test's own
 // AbortSignal (`t.signal`) is aborted and user code can react.
 async function runWithTestGuards(invoke, opts) {
-  ensureRealTimers();
+  installErrorHandlers();
   const timeout = opts?.timeout;
   const signal = opts?.signal;
   const abort = opts?.abort;
@@ -1936,6 +1934,7 @@ function prepareOptions(name, options, fn, overrides) {
 
 function wrapTestFn(fn, resolve, name, options) {
   return async function (t) {
+    installErrorHandlers();
     const nodeTestContext = new NodeTestContext(
       t,
       undefined,
@@ -2006,6 +2005,7 @@ function prepareDenoTest(name, options, fn, overrides) {
 
 function wrapSuiteFn(fn, resolve, name, parentNodeContext, parentSuite, tags) {
   return async function (t) {
+    installErrorHandlers();
     const isTopLevel = parentNodeContext === undefined;
     if (isTopLevel) await runRootBeforeOnce();
     const suiteNodeContext = new NodeTestContext(
@@ -2082,7 +2082,9 @@ function prepareDenoTestForSuite(name, options, fn, overrides) {
 }
 
 function test(name, options, fn, overrides) {
-  installErrorHandlers();
+  // Capture real timers now, but defer error handlers until test execution so
+  // top-level throws/rejections after registration are not swallowed (#37139).
+  ensureRealTimers();
   if (isTapMode()) {
     return queueTapTest(name, options, fn, overrides);
   }
@@ -2120,7 +2122,7 @@ test.expectFailure = function expectFailure(name, options, fn) {
 };
 
 function suite(name, options, fn, overrides) {
-  installErrorHandlers();
+  ensureRealTimers();
   if (isTapMode()) {
     return queueTapSuite(name, options, fn, overrides);
   }
