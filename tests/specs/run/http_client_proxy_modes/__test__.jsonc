@@ -1,0 +1,4 @@
+{
+  "args": "run --allow-env --allow-net main.ts",
+  "output": "default: proxy\ninherit: proxy\ndisable: origin\nexplicit: proxy\n"
+}

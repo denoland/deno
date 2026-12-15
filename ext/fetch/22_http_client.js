@@ -27,7 +27,10 @@ function createHttpClient(options) {
   // (denoland/deno#29347).
   options = ObjectAssign({ __proto__: null }, options);
   options.caCerts = options.caCerts ?? [];
-  if (options.proxy) {
+  const useEnvProxy = options.proxy !== "disable";
+  if (!useEnvProxy || options.proxy === "inherit") {
+    options.proxy = undefined;
+  } else if (options.proxy) {
     const proxy = ObjectAssign({ __proto__: null }, options.proxy);
     options.proxy = proxy;
     if (ObjectHasOwn(proxy, "transport")) {
@@ -95,6 +98,7 @@ function createHttpClient(options) {
     op_fetch_custom_client(
       options,
       keyPair,
+      useEnvProxy,
     ),
   );
 }
