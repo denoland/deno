@@ -1,0 +1,6 @@
+running 2 tests from ./main.ts
+datagram setters reject NaN with RangeError ... ok ([WILDCARD])
+datagram readable supports BYOB reads ... ok ([WILDCARD])
+
+ok | 2 passed | 0 failed ([WILDCARD])
+
