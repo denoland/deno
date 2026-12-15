@@ -1,0 +1,18 @@
+{
+  "tests": {
+    "disabled_by_default": {
+      "args": "run -A main.ts",
+      "envs": {
+        "NODE_OPTIONS": "--no-warnings"
+      },
+      "output": "disabled_by_default.out"
+    },
+    "pending_deprecation": {
+      "args": "run -A main.ts",
+      "envs": {
+        "NODE_OPTIONS": "--no-warnings --pending-deprecation"
+      },
+      "output": "pending_deprecation.out"
+    }
+  }
+}
