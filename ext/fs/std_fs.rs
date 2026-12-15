@@ -1340,7 +1340,7 @@ pub fn open_with_checked_path(
   // exist, then open for reading). Handle this by creating the file first
   // if needed, then opening for read only.
   if opts.create && !opts.write && !opts.append {
-    if !path.exists() {
+    if opts.create_new || !path.exists() {
       let create_opts = OpenOptions {
         read: false,
         write: true,
