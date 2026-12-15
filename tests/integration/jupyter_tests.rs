@@ -1060,6 +1060,127 @@ async fn jupyter_interrupt_running_code() -> Result<()> {
   Ok(())
 }
 
+// Reads IOPub messages until the kernel is idle for `parent`. Returns all
+// messages that it reads, also messages for other requests.
+async fn recv_iopub_until_idle(
+  client: &JupyterClient,
+  parent: &JupyterMsg,
+) -> Result<Vec<JupyterMsg>> {
+  let parent = parent.header.to_json();
+  let mut msgs = Vec::new();
+  loop {
+    let msg = client.recv(IoPub).await?;
+    let done = msg.parent_header == parent
+      && msg.content.get("execution_state") == Some(&json!("idle"));
+    msgs.push(msg);
+    if done {
+      return Ok(msgs);
+    }
+  }
+}
+
+// Regression test for https://github.com/denoland/deno/issues/37285: an
+// interrupt of a cell that awaits a pending promise must end that cell. Before
+// the fix, the cell never ended and the kernel answered no later request.
+#[test]
+async fn jupyter_interrupt_awaiting_cell() -> Result<()> {
+  let (_ctx, client, _process) = setup().await;
+
+  let old_cell = client
+    .send(
+      Shell,
+      "execute_request",
+      json!({
+        "silent": false,
+        "store_history": true,
+        "code": "await new Promise((r) => { globalThis.resolveOld = r; }); \
+          console.log('old cell resumed'); 'old result'",
+      }),
+    )
+    .await?;
+
+  tokio::time::sleep(Duration::from_millis(500)).await;
+
+  client.send(Control, "interrupt_request", json!({})).await?;
+  let interrupt_reply = client.recv(Control).await?;
+  assert_eq!(interrupt_reply.header.msg_type, "interrupt_reply");
+
+  let reply = client.recv(Shell).await?;
+  assert_eq!(reply.header.msg_type, "execute_reply");
+  assert_eq!(reply.parent_header, old_cell.header.to_json());
+  assert_json_subset(
+    reply.content,
+    json!({ "status": "error", "ename": "Interrupted" }),
+  );
+  let msgs = recv_iopub_until_idle(&client, &old_cell).await?;
+  let error = msgs
+    .iter()
+    .find(|msg| msg.header.msg_type == "error")
+    .expect("error not found");
+  assert_json_subset(error.content.clone(), json!({ "ename": "Interrupted" }));
+
+  // The next cell settles the promise that the old cell awaits.
+  let new_cell = client
+    .send(
+      Shell,
+      "execute_request",
+      json!({
+        "silent": false,
+        "store_history": true,
+        "code": "resolveOld(); await null; await null; 40 + 2",
+      }),
+    )
+    .await?;
+  let reply = client.recv(Shell).await?;
+  assert_eq!(reply.header.msg_type, "execute_reply");
+  assert_eq!(reply.parent_header, new_cell.header.to_json());
+  assert_json_subset(reply.content, json!({ "status": "ok" }));
+  let mut msgs = recv_iopub_until_idle(&client, &new_cell).await?;
+  let result = msgs
+    .iter()
+    .find(|msg| msg.header.msg_type == "execute_result")
+    .expect("execute_result not found");
+  assert_eq!(result.parent_header, new_cell.header.to_json());
+  let text = result.content["data"]["text/plain"].as_str().unwrap();
+  assert!(text.contains("42"), "unexpected result: {text}");
+
+  // The kernel continues to answer requests.
+  let last_cell = client
+    .send(
+      Shell,
+      "execute_request",
+      json!({
+        "silent": false,
+        "store_history": true,
+        "code": "'still alive'",
+      }),
+    )
+    .await?;
+  let reply = client.recv(Shell).await?;
+  assert_eq!(reply.parent_header, last_cell.header.to_json());
+  assert_json_subset(reply.content, json!({ "status": "ok" }));
+  msgs.extend(recv_iopub_until_idle(&client, &last_cell).await?);
+
+  // After its `idle` status, the kernel sends nothing more for the old cell.
+  let old_parent = old_cell.header.to_json();
+  for msg in &msgs {
+    assert_ne!(
+      msg.parent_header, old_parent,
+      "unexpected {} for the interrupted cell",
+      msg.header.msg_type
+    );
+  }
+  for msg in msgs
+    .iter()
+    .filter(|m| m.header.msg_type == "execute_result")
+  {
+    let text = msg.content["data"]["text/plain"].as_str().unwrap();
+    assert!(!text.contains("old result"), "unexpected result: {text}");
+  }
+
+  Ok(())
+}
+
 // Regression test for https://github.com/denoland/deno/issues/26816
 #[test]
 async fn jupyter_relative_import() -> Result<()> {
