@@ -482,18 +482,8 @@ pub struct NapiState {
 // on the same thread that created them.
 unsafe impl Send for NapiState {}
 
-impl Drop for NapiState {
-  fn drop(&mut self) {
-    // External string resources can outlive their Env until V8 disposes the
-    // isolate. Stop exposing each Env to those eventual callbacks. Callbacks
-    // whose V8 resource was already disposed are completed here with their
-    // original Env; the rest keep their registry entry, which the isolate's
-    // disposal reclaims by firing the V8 destructor with a null Env. They
-    // cannot be swept here because V8 still reads their buffers.
-    for env_ptr in &self.env_ptrs {
-      crate::js_native_api::detach_external_string_env(*env_ptr);
-    }
-
+impl NapiState {
+  fn run_cleanup_hooks(&mut self) {
     let hooks = {
       let h = self.env_cleanup_hooks.borrow_mut();
       h.clone()
@@ -522,6 +512,42 @@ impl Drop for NapiState {
           !(std::ptr::fn_addr_eq(pair.0, hook.0) && pair.1 == hook.1)
         });
       }
+    }
+  }
+}
+
+impl Drop for NapiState {
+  fn drop(&mut self) {
+    // External string resources can outlive their Env until V8 disposes the
+    // isolate. Stop exposing each Env to those eventual callbacks. Callbacks
+    // whose V8 resource was already disposed are completed here with their
+    // original Env; the rest keep their registry entry, which the isolate's
+    // disposal reclaims by firing the V8 destructor with a null Env. They
+    // cannot be swept here because V8 still reads their buffers.
+    for env_ptr in &self.env_ptrs {
+      crate::js_native_api::detach_external_string_env(*env_ptr);
+    }
+
+    // Node-API cleanup hooks may call back into Node-API. Run them with a
+    // HandleScope and context open: the op state is dropped after the main
+    // realm has been destroyed, so there is otherwise no active scope here
+    // even though the isolate is still alive.
+    if !self.env_cleanup_hooks.borrow().is_empty()
+      && let Some(env_ptr) = self.env_ptrs.first()
+    {
+      // SAFETY: env pointers are created in op_napi_open and outlive NapiState;
+      // the isolate is disposed after the op state is dropped.
+      let env = unsafe { &mut **env_ptr };
+      // SAFETY: the isolate pointer belongs to the isolate being torn down and
+      // remains valid until after the op state is dropped.
+      let mut isolate =
+        unsafe { v8::Isolate::from_raw_isolate_ptr(env.isolate_ptr) };
+      v8::scope!(let handle_scope, &mut isolate);
+      let context = env.context();
+      let _scope = v8::ContextScope::new(handle_scope, context);
+      self.run_cleanup_hooks();
+    } else {
+      self.run_cleanup_hooks();
     }
 
     // Note: remaining ref tracker entries are not finalized here because

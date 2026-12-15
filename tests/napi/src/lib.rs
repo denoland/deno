@@ -108,6 +108,17 @@ extern "C" fn cleanup(arg: *mut c_void) {
   println!("cleanup({})", arg as i64);
 }
 
+struct AsyncDestroyCleanupHook {
+  env: napi_env,
+  context: napi_async_context,
+}
+
+extern "C" fn cleanup_async_destroy(arg: *mut c_void) {
+  let hook = unsafe { Box::from_raw(arg as *mut AsyncDestroyCleanupHook) };
+  let status = unsafe { napi_async_destroy(hook.env, hook.context) };
+  println!("cleanup_async_destroy({status})");
+}
+
 extern "C" fn remove_this_hook(arg: *mut c_void) {
   let env = arg as napi_env;
   unsafe { napi_remove_env_cleanup_hook(env, Some(remove_this_hook), arg) };
@@ -139,12 +150,46 @@ extern "C" fn install_cleanup_hook(
   std::ptr::null_mut()
 }
 
-pub fn init_cleanup_hook(env: napi_env, exports: napi_value) {
-  let properties = &[napi_new_property!(
+extern "C" fn install_async_destroy_cleanup_hook(
+  env: napi_env,
+  info: napi_callback_info,
+) -> napi_value {
+  let (_args, argc, _) = napi_get_callback_info!(env, info, 1);
+  assert_eq!(argc, 0);
+
+  let mut resource: napi_value = std::ptr::null_mut();
+  assert_napi_ok!(napi_create_object(env, &mut resource));
+
+  let mut name: napi_value = std::ptr::null_mut();
+  assert_napi_ok!(napi_create_string_utf8(
     env,
-    "installCleanupHook",
-    install_cleanup_hook
-  )];
+    c"cleanup_async_destroy".as_ptr(),
+    usize::MAX,
+    &mut name,
+  ));
+
+  let mut context: napi_async_context = std::ptr::null_mut();
+  assert_napi_ok!(napi_async_init(env, resource, name, &mut context));
+
+  let hook = Box::into_raw(Box::new(AsyncDestroyCleanupHook { env, context }));
+  assert_napi_ok!(napi_add_env_cleanup_hook(
+    env,
+    Some(cleanup_async_destroy),
+    hook as *mut c_void,
+  ));
+
+  std::ptr::null_mut()
+}
+
+pub fn init_cleanup_hook(env: napi_env, exports: napi_value) {
+  let properties = &[
+    napi_new_property!(env, "installCleanupHook", install_cleanup_hook),
+    napi_new_property!(
+      env,
+      "installAsyncDestroyCleanupHook",
+      install_async_destroy_cleanup_hook
+    ),
+  ];
 
   assert_napi_ok!(napi_define_properties(
     env,
