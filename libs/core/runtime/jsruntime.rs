@@ -3546,8 +3546,14 @@ impl JsRuntime {
     dispatched
   }
 
-  /// Phase 2c: Resolve completed async ops in a single Rust-to-JS call via
+  /// Phase 2c: Resolve completed async ops via
   /// `__eventLoopTick(promiseId, isOk, res, ...)`.
+  ///
+  /// Every op that has completed by now is resolved, in batches of at most
+  /// `MAX_VEC_SIZE_FOR_OPS / 3` ops per Rust-to-JS call. Resolving only one
+  /// batch per event loop iteration lets completed ops pile up without bound
+  /// when ops complete faster than the event loop iterates, e.g. when
+  /// `Deno.serve` dispatches requests to JS directly from connection tasks.
   ///
   /// If no ops are ready, returns Ok(false) and the
   /// caller should use drain_next_tick_and_macrotasks for any pending ticks.
@@ -3558,6 +3564,7 @@ impl JsRuntime {
   ) -> Result<bool, Box<JsError>> {
     const MAX_VEC_SIZE_FOR_OPS: usize = 1024;
 
+    let mut has_ops = false;
     let mut args: SmallVec<[v8::Local<v8::Value>; 32]> =
       SmallVec::with_capacity(32);
 
@@ -3565,8 +3572,11 @@ impl JsRuntime {
     loop {
       // Ensure there is room for the next (promiseId, isOk, res) triplet
       if args.len() + 3 > MAX_VEC_SIZE_FOR_OPS {
-        cx.waker().wake_by_ref();
-        break;
+        has_ops = true;
+        if !Self::call_event_loop_tick(scope, context_state, &args)? {
+          return Ok(false);
+        }
+        args.clear();
       }
 
       let Poll::Ready((promise_id, op_id, res)) =
@@ -3598,18 +3608,27 @@ impl JsRuntime {
     }
 
     // Skip the call if no ops completed.
-    let has_ops = !args.is_empty();
-    if !has_ops {
-      return Ok(false);
+    if args.is_empty() {
+      return Ok(has_ops);
     }
 
+    Self::call_event_loop_tick(scope, context_state, &args)
+  }
+
+  /// Call `__eventLoopTick` with a batch of (promiseId, isOk, res) triplets.
+  /// Returns Ok(false) if execution was terminated.
+  fn call_event_loop_tick<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    context_state: &ContextState,
+    args: &[v8::Local<'s, v8::Value>],
+  ) -> Result<bool, Box<JsError>> {
     let undefined: v8::Local<v8::Value> = v8::undefined(scope).into();
 
     v8::tc_scope!(let tc_scope, scope);
 
     let tick_cb = context_state.js_event_loop_tick_cb.borrow();
     let tick_fn = v8::Local::new(tc_scope, tick_cb.as_ref().unwrap());
-    tick_fn.call(tc_scope, undefined, args.as_slice());
+    tick_fn.call(tc_scope, undefined, args);
 
     if let Some(exception) = tc_scope.exception() {
       return exception_to_err_result(tc_scope, exception, false, true);
@@ -3618,7 +3637,7 @@ impl JsRuntime {
       return Ok(false);
     }
 
-    Ok(has_ops)
+    Ok(true)
   }
 
   /// Dispatch "rejectionhandled" events for promises that were previously
