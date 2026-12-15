@@ -302,15 +302,24 @@ impl ModuleMap {
       return false;
     }
 
-    let pending = self.pending_dyn_mod_evaluations.take();
+    // IMPORTANT: Put the still pending evaluations back before resolving any
+    // import. Resolving runs microtasks, which may `import()` a module with a
+    // pending TLA, and `load_dynamic_import` looks it up in this list.
+    let (still_pending, settled): (Vec<_>, Vec<_>) = self
+      .pending_dyn_mod_evaluations
+      .take()
+      .into_iter()
+      .partition(|eval| {
+        v8::Local::new(scope, &eval.promise).state()
+          == v8::PromiseState::Pending
+      });
+    self.pending_dyn_mod_evaluations.set(still_pending);
+
     let mut resolved_any = false;
-    let mut still_pending = vec![];
-    for eval in pending {
+    for eval in settled {
       let promise = v8::Local::new(scope, &eval.promise);
       match promise.state() {
-        v8::PromiseState::Pending => {
-          still_pending.push(eval);
-        }
+        v8::PromiseState::Pending => unreachable!(),
         v8::PromiseState::Fulfilled => {
           resolved_any = true;
           self.dynamic_import_resolve(scope, eval.load_id, eval.module_id);
@@ -324,19 +333,21 @@ impl ModuleMap {
         }
       }
     }
-    self.pending_dyn_mod_evaluations.set(still_pending);
     resolved_any
   }
 
   /// Resolve all waiters that are waiting for a module's TLA to complete.
   fn resolve_tla_waiters(&self, scope: &mut v8::PinScope, module_id: ModuleId) {
     let waiters = self.pending_tla_waiters.borrow_mut().remove(&module_id);
+    // Release the borrow of `data` before resolving: the microtask checkpoint
+    // below may run an `import()`, which borrows `data` mutably.
+    let module = self
+      .data
+      .borrow()
+      .get_handle(module_id)
+      .map(|handle| v8::Local::new(scope, handle));
     if let Some(waiters) = waiters
-      && let Some(module) = self
-        .data
-        .borrow()
-        .get_handle(module_id)
-        .map(|handle| v8::Local::new(scope, handle))
+      && let Some(module) = module
     {
       let module_namespace = module.get_module_namespace();
 
