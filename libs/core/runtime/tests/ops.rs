@@ -698,3 +698,65 @@ op_async_arg_error Dispatched
 op_async_arg_error Error"#
   );
 }
+
+struct MetricsCounter {
+  value: std::cell::Cell<u32>,
+}
+
+// SAFETY: holds no GC references.
+unsafe impl GarbageCollected for MetricsCounter {
+  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"MetricsCounter"
+  }
+}
+
+#[op2]
+impl MetricsCounter {
+  #[constructor]
+  #[cppgc]
+  fn new(value: u32) -> MetricsCounter {
+    MetricsCounter {
+      value: std::cell::Cell::new(value),
+    }
+  }
+
+  #[getter]
+  fn value(&self) -> u32 {
+    self.value.get()
+  }
+
+  #[setter]
+  fn value(&self, value: u32) {
+    self.value.set(value)
+  }
+}
+
+deno_core::extension!(test_accessor_metrics_ext, objects = [MetricsCounter]);
+
+// https://github.com/denoland/deno/issues/37284
+#[test]
+pub fn test_op_metrics_accessor_with_same_name() {
+  // Without a snapshot, with metrics enabled: the getter must not dispatch to
+  // the setter of the same name (or vice versa).
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    extensions: vec![test_accessor_metrics_ext::init()],
+    op_metrics_factory_fn: Some(Box::new(|_, _, _| {
+      Some(Rc::new(|_, _, _| {}))
+    })),
+    ..Default::default()
+  });
+
+  runtime
+    .execute_script(
+      "filename.js",
+      r#"
+      const counter = new Deno.core.ops.MetricsCounter(3);
+      if (counter.value !== 3) throw new Error(`got ${counter.value}`);
+      counter.value = 5;
+      if (counter.value !== 5) throw new Error(`got ${counter.value}`);
+      "#,
+    )
+    .unwrap();
+}
