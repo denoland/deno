@@ -3492,3 +3492,82 @@ async fn test_dyn_import_async_graph_with_lazy_esm_no_stall() {
   let v = g.get(scope, key.into()).unwrap();
   assert!(v.is_true(), "main.js await import never resolved");
 }
+
+/// Regression test for https://github.com/denoland/deno/issues/37261
+///
+/// An `import()` of a module with a pending TLA must wait for that TLA when
+/// the module is being evaluated as a static dependency of another dynamic
+/// import.
+#[tokio::test]
+async fn test_dyn_import_pending_tla_of_static_dependency() {
+  struct Loader;
+  impl ModuleLoader for Loader {
+    fn resolve(
+      &self,
+      specifier: &str,
+      referrer: &str,
+      _kind: ResolutionKind,
+    ) -> Result<ModuleSpecifier, ModuleLoaderError> {
+      resolve_import(specifier, referrer)
+        .map_err(|e| deno_error::JsErrorBox::generic(e.to_string()))
+    }
+    fn load(
+      &self,
+      module_specifier: &ModuleSpecifier,
+      _maybe_referrer: Option<&ModuleLoadReferrer>,
+      _options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+      let s = module_specifier.as_str();
+      let code = match s {
+        "file:///main.js" => {
+          r#"
+          const first = import("./parent.js");
+          await import("./other.js");
+          const second = import("./slow.js").then(
+            () => globalThis.slowEvaluated === true,
+          );
+          globalThis.releaseSlow();
+          globalThis.secondWaited = await second;
+          await first;
+          "#
+        }
+        "file:///parent.js" => r#"import "./slow.js";"#,
+        "file:///slow.js" => {
+          r#"
+          await new Promise((resolve) => globalThis.releaseSlow = resolve);
+          globalThis.slowEvaluated = true;
+          export default class Slow {}
+          "#
+        }
+        "file:///other.js" => r#"export default class Other {}"#,
+        _ => panic!("unexpected: {s}"),
+      };
+      ModuleLoadResponse::Sync(Ok(ModuleSource::new(
+        ModuleType::JavaScript,
+        ModuleSourceCode::String(FastString::from_static(code)),
+        module_specifier,
+        None,
+      )))
+    }
+  }
+
+  let mut runtime = JsRuntime::new(RuntimeOptions {
+    module_loader: Some(Rc::new(Loader)),
+    ..Default::default()
+  });
+
+  let main_url = Url::parse("file:///main.js").unwrap();
+  let mod_id = runtime.load_main_es_module(&main_url).await.unwrap();
+  let receiver = runtime.mod_evaluate(mod_id);
+  runtime.run_event_loop(Default::default()).await.unwrap();
+  receiver.await.unwrap();
+
+  deno_core::scope!(scope, runtime);
+  let g = scope.get_current_context().global(scope);
+  let key = v8::String::new(scope, "secondWaited").unwrap();
+  let v = g.get(scope, key.into()).unwrap();
+  assert!(
+    v.is_true(),
+    "import() of a module in its top-level await resolved before it finished evaluating"
+  );
+}

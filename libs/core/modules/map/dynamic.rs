@@ -97,12 +97,22 @@ impl ModuleMap {
           return false;
         }
 
-        // No pending TLA, safe to resolve immediately
-        let resolver = v8::Local::new(scope, &resolver_handle);
-        let module_namespace = module.get_module_namespace();
-        resolver.resolve(scope, module_namespace).unwrap();
+        // A module evaluated as a static dependency is not in that list. If
+        // its evaluation promise is still pending, take the regular load
+        // path, which waits for it.
+        let is_evaluating = module
+          .evaluate(scope)
+          .and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok())
+          .is_some_and(|promise| promise.state() == v8::PromiseState::Pending);
 
-        return false;
+        if !is_evaluating {
+          // No pending TLA, safe to resolve immediately
+          let resolver = v8::Local::new(scope, &resolver_handle);
+          let module_namespace = module.get_module_namespace();
+          resolver.resolve(scope, module_namespace).unwrap();
+
+          return false;
+        }
       }
     }
 
