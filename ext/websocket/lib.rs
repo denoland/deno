@@ -75,6 +75,23 @@ static USE_WRITEV: Lazy<bool> = Lazy::new(|| {
   false
 });
 
+/// The maximum time that [`op_ws_close`] waits to write the Close frame.
+///
+/// The Close frame goes out after all the frames that are already in the
+/// queue. If the peer stays connected but stops reading, these writes never
+/// complete. When this time is over, all the pending writes are abandoned, so
+/// that the connection can be torn down. `ws` for Node.js uses the same value
+/// for its `closeTimeout`.
+///
+/// `DENO_WEBSOCKET_CLOSE_TIMEOUT_MS` changes the value. The tests use it.
+static CLOSE_TIMEOUT: Lazy<std::time::Duration> = Lazy::new(|| {
+  let millis = std::env::var("DENO_WEBSOCKET_CLOSE_TIMEOUT_MS")
+    .ok()
+    .and_then(|val| val.parse().ok())
+    .unwrap_or(30_000);
+  std::time::Duration::from_millis(millis)
+});
+
 #[derive(Debug, thiserror::Error, deno_error::JsError)]
 pub enum WebsocketError {
   #[class(inherit)]
@@ -615,6 +632,10 @@ pub struct ServerWebSocket {
   /// the embedder (e.g. the HTTP server) needs to interrupt the read half
   /// during a server-initiated shutdown after a close frame has been sent.
   read_cancel: Rc<CancelHandle>,
+  /// Cancel handle for all the pending writes. Triggered when the Close
+  /// frame cannot be written in [`CLOSE_TIMEOUT`], because the peer does not
+  /// read.
+  write_cancel: Rc<CancelHandle>,
   /// Opaque lifetime token attached by the embedder when the websocket was
   /// created. Holding it keeps the embedder's shutdown coordination alive
   /// (e.g. the HTTP server's `SignallingRc<HttpServerState>`); dropping it
@@ -643,6 +664,7 @@ impl ServerWebSocket {
       ws_read: AsyncRefCell::new(FragmentCollectorRead::new(ws_read)),
       ws_write: AsyncRefCell::new(ws_write),
       read_cancel: CancelHandle::new_rc(),
+      write_cancel: CancelHandle::new_rc(),
       lifetime_guard: Cell::new(lifetime_guard),
     }
   }
@@ -722,12 +744,16 @@ impl ServerWebSocket {
     lock: AsyncMutFuture<WebSocketWrite<WriteHalf<WebSocketStream>>>,
     frame: Frame<'_>,
   ) -> Result<(), WebsocketError> {
-    let mut ws = lock.await;
-    if ws.is_closed() {
-      return Ok(());
+    async {
+      let mut ws = lock.await;
+      if ws.is_closed() {
+        return Ok(());
+      }
+      ws.write_frame(frame).await?;
+      Ok(())
     }
-    ws.write_frame(frame).await?;
-    Ok(())
+    .try_or_cancel(self.write_cancel.clone())
+    .await
   }
 }
 
@@ -953,7 +979,20 @@ pub async fn op_ws_close(
 
   resource.closed.set(true);
   let lock = resource.reserve_lock();
-  resource.write_frame(lock, frame).await
+  match tokio::time::timeout(*CLOSE_TIMEOUT, resource.write_frame(lock, frame))
+    .await
+  {
+    Ok(result) => result,
+    Err(_) => {
+      // The peer does not read. Abandon all the pending writes, so that the
+      // connection is torn down when the resource closes.
+      resource.write_cancel.cancel();
+      Err(WebsocketError::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "WebSocket Close frame could not be written in time",
+      )))
+    }
+  }
 }
 
 #[op2]
