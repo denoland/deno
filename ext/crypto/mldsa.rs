@@ -374,23 +374,26 @@ pub(crate) fn mldsa_sign(
 
 /// ML-DSA verify. `public_key_bytes` is the raw FIPS 204 public key.
 /// Matches the sign-side limitation that only empty `context` is
-/// accepted. Called from [`crate::subtle_verify::run`].
+/// accepted: a non-empty one is an error, not an invalid signature.
+/// Called from [`crate::subtle_verify::run`].
 pub(crate) fn mldsa_verify(
   variant: u8,
   public_key_bytes: &[u8],
   data: &[u8],
   signature: &[u8],
   context: Option<&[u8]>,
-) -> bool {
+) -> Result<bool, MlDsaError> {
   let Ok(p) = params(variant) else {
-    return false;
+    return Ok(false);
   };
   if context.is_some_and(|c| !c.is_empty()) {
-    return false;
+    return Err(MlDsaError::ContextNotSupported);
   }
-  UnparsedPublicKey::new(p.verifying, public_key_bytes)
-    .verify(data, signature)
-    .is_ok()
+  Ok(
+    UnparsedPublicKey::new(p.verifying, public_key_bytes)
+      .verify(data, signature)
+      .is_ok(),
+  )
 }
 
 trait AsRawBytesVec {
