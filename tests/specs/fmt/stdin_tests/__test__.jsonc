@@ -10,6 +10,11 @@
       "input": "# Hello      Markdown\n```ts\nconsole.log( \"text\")\n```\n\n```cts\nconsole.log( 5 )\n```",
       "output": "# Hello Markdown\n\n```ts\nconsole.log(\"text\");\n```\n\n```cts\nconsole.log(5);\n```\n"
     },
+    "fmt_stdin_markdown_stable": {
+      "args": "fmt --ext=md -",
+      "input": "# [x] Task\n\nFirst paragraph line\nlast line with (target.md). <!-- cyborg:issue unresolved-reference | x -->\n",
+      "output": "# [x] Task\n\nFirst paragraph line last line with (target.md).\n\n<!-- cyborg:issue unresolved-reference | x -->\n"
+    },
     "fmt_stdin_json": {
       "args": "fmt --ext=json -",
       "input": "{    \"key\":   \"value\"}",
