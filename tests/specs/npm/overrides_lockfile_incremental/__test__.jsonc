@@ -1,0 +1,91 @@
+{
+  "tempDir": true,
+  "tests": {
+    "added_override_updates_lockfile": {
+      // https://github.com/denoland/deno/issues/37339
+      // An existing deno.lock must be re-resolved when package.json overrides
+      // are added or removed. `deno install --frozen` must fail while the
+      // lockfile still pins a version that violates the override, and succeed
+      // after `deno install` updates it.
+      "steps": [
+        {
+          "args": "install",
+          "output": "[WILDCARD]"
+        },
+        {
+          "args": [
+            "eval",
+            "const lock = JSON.parse(Deno.readTextFileSync('deno.lock')); console.log(Object.keys(lock.npm).filter((key) => key.startsWith('@denotest/different-nested-dep-child@')).sort().join('\\n'));"
+          ],
+          "output": "child_1.out"
+        },
+        {
+          "args": "run main.ts",
+          "output": "run_1.out"
+        },
+        {
+          "args": [
+            "eval",
+            "const pkg = JSON.parse(Deno.readTextFileSync('package.json')); pkg.overrides = { '@denotest/different-nested-dep-child': '2.0.0' }; Deno.writeTextFileSync('package.json', JSON.stringify(pkg, null, 2));"
+          ],
+          "output": ""
+        },
+        {
+          "args": "install --frozen",
+          "output": "[WILDCARD]The lockfile is out of date[WILDCARD]",
+          "exitCode": 1
+        },
+        {
+          "args": "install",
+          "output": "[WILDCARD]"
+        },
+        {
+          "args": [
+            "eval",
+            "const lock = JSON.parse(Deno.readTextFileSync('deno.lock')); console.log(Object.keys(lock.npm).filter((key) => key.startsWith('@denotest/different-nested-dep-child@')).sort().join('\\n'));"
+          ],
+          "output": "child_2.out"
+        },
+        {
+          "args": "install --frozen",
+          "output": "[WILDCARD]"
+        },
+        {
+          "args": "run main.ts",
+          "output": "run_2.out"
+        },
+        {
+          "args": [
+            "eval",
+            "const pkg = JSON.parse(Deno.readTextFileSync('package.json')); delete pkg.overrides; Deno.writeTextFileSync('package.json', JSON.stringify(pkg, null, 2));"
+          ],
+          "output": ""
+        },
+        {
+          "args": "install --frozen",
+          "output": "[WILDCARD]The lockfile is out of date[WILDCARD]",
+          "exitCode": 1
+        },
+        {
+          "args": "install",
+          "output": "[WILDCARD]"
+        },
+        {
+          "args": [
+            "eval",
+            "const lock = JSON.parse(Deno.readTextFileSync('deno.lock')); console.log(Object.keys(lock.npm).filter((key) => key.startsWith('@denotest/different-nested-dep-child@')).sort().join('\\n'));"
+          ],
+          "output": "child_1.out"
+        },
+        {
+          "args": "install --frozen",
+          "output": "[WILDCARD]"
+        },
+        {
+          "args": "run main.ts",
+          "output": "run_1.out"
+        }
+      ]
+    }
+  }
+}

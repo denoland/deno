@@ -605,6 +605,7 @@ impl<TSys: LockfileSys> LockfileLock<TSys> {
     let copy = Lockfile {
       overwrite: true,
       has_content_changed: true,
+      npm_overrides_changed: false,
       content,
       filename: node_modules_lockfile_path(node_modules_dir),
     };
