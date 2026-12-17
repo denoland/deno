@@ -762,6 +762,7 @@ Deno.test({
     assertEquals(bufExplicit, Buffer.alloc(4));
 
     const bufDirect = Buffer.alloc(4);
+    // @ts-expect-error Buffer.prototype.utf8Write is an undocumented API
     assertEquals(bufDirect.utf8Write("ab", 0, 0), 0);
     assertEquals(bufDirect, Buffer.alloc(4));
 
