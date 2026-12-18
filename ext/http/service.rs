@@ -339,42 +339,51 @@ pub struct DirectResponse {
   pub body: DirectResponseBody,
 }
 
+/// A GC-managed handle wrapping a [`DirectResponse`] that is pending pickup
+/// by native code.
+///
+/// Earlier versions of this type were plumbed through JS as a raw pointer
+/// (`Rc::into_raw`/`Rc::from_raw`), which made its safety depend on JS code
+/// calling the corresponding ops exactly once per handle -- something script
+/// (malicious or merely buggy) does not actually have to honor, since the
+/// "pointer" was just an opaque number under full script control. Calling
+/// the drop/take/set ops twice on the same handle was a use-after-free /
+/// double-free.
+///
+/// Instead, this is now a `deno_core` cppgc object: JS only ever holds a
+/// real wrapped object whose lifetime is owned by V8's GC, so an op can
+/// never be handed a stale or already-freed pointer -- `deno_core` validates
+/// the handle's identity and type before an op's `&NativeResponseCell`
+/// argument is bound. The only remaining "double call" concern is purely
+/// logical (taking the inner `DirectResponse` twice), which is handled by
+/// making `take`/`clear` idempotent through the `RefCell<Option<_>>`.
 pub struct NativeResponseCell(RefCell<Option<DirectResponse>>);
 
+// SAFETY: `NativeResponseCell` has no V8 values to trace; the inner
+// `DirectResponse` holds only owned bytes/strings.
+unsafe impl deno_core::GarbageCollected for NativeResponseCell {
+  fn trace(&self, _visitor: &mut v8::cppgc::Visitor) {}
+
+  fn get_name(&self) -> &'static std::ffi::CStr {
+    c"NativeResponseCell"
+  }
+}
+
 impl NativeResponseCell {
-  #[allow(
-    clippy::new_ret_no_self,
-    reason = "returns an opaque pointer consumed by JS finalizers"
-  )]
-  pub fn new(response: DirectResponse) -> *const c_void {
-    Rc::into_raw(Rc::new(Self(RefCell::new(Some(response))))) as *const c_void
+  pub fn new(response: DirectResponse) -> Self {
+    Self(RefCell::new(Some(response)))
   }
 
-  /// # Safety
-  ///
-  /// `ptr` must have been returned by [`NativeResponseCell::new`], and the
-  /// associated JS finalizer must still own one `Rc` strong reference.
-  pub unsafe fn take(ptr: *const c_void) -> Option<DirectResponse> {
-    if ptr.is_null() {
-      return None;
-    }
-    // SAFETY: caller guarantees this is a valid NativeResponseCell pointer.
-    let rc = unsafe { Rc::from_raw(ptr as *const Self) };
-    let response = rc.0.borrow_mut().take();
-    let _ = Rc::into_raw(rc);
-    response
+  /// Takes the inner response, if it hasn't already been taken or cleared.
+  /// Idempotent: a second call (e.g. the handle being passed to another op
+  /// after it was already consumed) simply returns `None`.
+  pub fn take(&self) -> Option<DirectResponse> {
+    self.0.borrow_mut().take()
   }
 
-  /// # Safety
-  ///
-  /// `ptr` must have been returned by [`NativeResponseCell::new`] and must be
-  /// dropped exactly once for the JS-owned strong reference.
-  pub unsafe fn drop(ptr: *const c_void) {
-    if ptr.is_null() {
-      return;
-    }
-    // SAFETY: caller guarantees this is the JS-owned strong reference.
-    drop(unsafe { Rc::from_raw(ptr as *const Self) });
+  /// Discards the inner response without returning it. Idempotent.
+  pub fn clear(&self) {
+    self.0.borrow_mut().take();
   }
 }
 
@@ -446,9 +455,11 @@ impl ServerCallback {
 
     let native_key = v8::Local::new(scope, &self.serve_native_response_key);
     let native = response.get(scope, native_key)?;
-    if let Ok(native) = v8::Local::<v8::External>::try_from(native) {
-      // SAFETY: this external is created by op_http_new_response_native_*.
-      let response_value = unsafe { NativeResponseCell::take(native.value()) };
+    if let Some(cell) = deno_core::cppgc::try_unwrap_cppgc_object::<
+      NativeResponseCell,
+    >(scope, native)
+    {
+      let response_value = cell.take();
       let null = v8::null(scope);
       let _ = response.set(scope, native_key, null.into());
       if response_value.is_some() {
