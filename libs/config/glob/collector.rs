@@ -225,6 +225,7 @@ mod test {
 
   use super::*;
   use crate::glob::FilePatterns;
+  use crate::glob::PathGlobMatch;
   use crate::glob::PathOrPattern;
   use crate::glob::PathOrPatternSet;
 
@@ -233,6 +234,88 @@ mod test {
     for f in files {
       RealSys.fs_write(dir_path.join(f), "").unwrap();
     }
+  }
+
+  #[test]
+  fn collect_unexcluded_directory_with_mixed_includes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    create_files(root, &["top.json", "ignored.ts"]);
+    create_files(&root.join("src"), &["plain.ts"]);
+    create_files(&root.join("src/excluded"), &["nested.ts", "skip.ts"]);
+    create_files(&root.join("src-other"), &["unrelated.ts", "unrelated.json"]);
+
+    let parse = |values: &[&str]| {
+      PathOrPatternSet::new(
+        values
+          .iter()
+          .map(|value| PathOrPattern::from_relative(root, value).unwrap())
+          .collect(),
+      )
+    };
+    for includes in [
+      vec!["./src/", "./*.json"],
+      vec!["./src/", "./*.json", "./src/**/*.json"],
+    ] {
+      let patterns = FilePatterns {
+        base: root.to_path_buf(),
+        include: Some(parse(&includes)),
+        exclude: parse(&[
+          "./src/excluded/",
+          "!./src/excluded/",
+          "./src/excluded/skip.ts",
+          "!./src-other/",
+        ]),
+      };
+      let mut files =
+        FileCollector::new(|_| true).collect_file_patterns(&RealSys, &patterns);
+      files.sort();
+      assert_eq!(
+        files,
+        [
+          root.join("src/excluded/nested.ts"),
+          root.join("src/plain.ts"),
+          root.join("top.json"),
+        ],
+        "includes: {includes:?}",
+      );
+    }
+  }
+
+  #[test]
+  fn collect_files_preserves_glob_opt_in_under_literal_include() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    create_files(&root.join("src/nested"), &["case_custom.ts", "helper.ts"]);
+
+    let patterns = FilePatterns {
+      base: root.to_path_buf(),
+      include: Some(
+        PathOrPatternSet::from_include_relative_path_or_patterns(
+          root,
+          &["./src/".to_string(), "./src/nested/case*.ts".to_string()],
+        )
+        .unwrap(),
+      ),
+      exclude: Default::default(),
+    };
+
+    // Like test and bench discovery, opt nonstandard names in via a matching
+    // glob or exact file path, not via a literal directory include.
+    let collector = FileCollector::new(|entry| {
+      entry.patterns.include.as_ref().is_some_and(|includes| {
+        includes.inner().iter().any(|pattern| match pattern {
+          PathOrPattern::Path(path) => path == entry.path,
+          PathOrPattern::Pattern(_) => {
+            pattern.matches_path(entry.path) == PathGlobMatch::Matched
+          }
+          _ => false,
+        })
+      })
+    });
+    let mut files = collector.collect_file_patterns(&RealSys, &patterns);
+    files.sort();
+    assert_eq!(files, [root.join("src/nested/case_custom.ts")],);
   }
 
   #[test]
