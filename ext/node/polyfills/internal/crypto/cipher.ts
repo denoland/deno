@@ -327,7 +327,9 @@ Cipheriv.prototype.setAAD = function (
   if (this._finalized) {
     throw new ERR_CRYPTO_INVALID_STATE("setAAD");
   }
-  op_node_cipheriv_set_aad(this._context, buffer);
+  if (!op_node_cipheriv_set_aad(this._context, buffer)) {
+    throw new ERR_CRYPTO_INVALID_STATE("setAAD");
+  }
   return this;
 };
 
@@ -634,7 +636,9 @@ Decipheriv.prototype.setAAD = function (
   if (this._finalized) {
     throw new ERR_CRYPTO_INVALID_STATE("setAAD");
   }
-  op_node_decipheriv_set_aad(this._context, buffer);
+  if (!op_node_decipheriv_set_aad(this._context, buffer)) {
+    throw new ERR_CRYPTO_INVALID_STATE("setAAD");
+  }
   return this;
 };
 

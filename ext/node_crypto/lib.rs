@@ -665,8 +665,7 @@ pub fn op_node_cipheriv_set_aad(
     Ok(context) => context,
     Err(_) => return false,
   };
-  context.set_aad(aad);
-  true
+  context.set_aad(aad)
 }
 
 #[op2(fast)]
@@ -754,8 +753,7 @@ pub fn op_node_decipheriv_set_aad(
     Ok(context) => context,
     Err(_) => return false,
   };
-  context.set_aad(aad);
-  true
+  context.set_aad(aad)
 }
 
 #[op2(fast)]
