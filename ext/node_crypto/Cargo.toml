@@ -13,7 +13,6 @@ description = "Node crypto compatibility for Deno"
 path = "lib.rs"
 
 [dependencies]
-aead-gcm-stream.workspace = true
 aes.workspace = true
 aws-lc-rs.workspace = true
 aws-lc-sys.workspace = true
@@ -21,7 +20,6 @@ base64.workspace = true
 blake2.workspace = true
 cbc.workspace = true
 const-oid.workspace = true
-ctr.workspace = true
 data-encoding.workspace = true
 deno_core.workspace = true
 deno_crypto_provider.workspace = true
@@ -30,7 +28,6 @@ der = { workspace = true, features = ["derive"] }
 des.workspace = true
 digest = { workspace = true, features = ["core-api", "std"] }
 dsa.workspace = true
-ecb.workspace = true
 ecdsa.workspace = true
 ed25519-dalek = { workspace = true, features = ["digest", "pkcs8", "rand_core", "signature"] }
 ed448-goldilocks = { workspace = true }
