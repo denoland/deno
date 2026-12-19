@@ -1,0 +1,14 @@
+{
+  "if": "unix",
+  "tempDir": true,
+  "envs": {
+    "LD_LIBRARY_PATH": ""
+  },
+  "steps": [{
+    "args": "compile --no-check --output main main.ts",
+    "output": "[WILDCARD]"
+  }, {
+    "args": "run --allow-run=./main run.ts",
+    "output": "from esm\n"
+  }]
+}
