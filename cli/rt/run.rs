@@ -1456,10 +1456,13 @@ pub async fn run_with_options(
     }
   };
   let npm_global_cache_dir = root_path.join(".deno_compile_node_modules");
-  let pkg_json_resolver = Arc::new(PackageJsonResolver::new(
-    sys.clone(),
-    Some(Arc::new(PackageJsonThreadLocalCache)),
-  ));
+  let pkg_json_resolver = Arc::new(
+    PackageJsonResolver::new(
+      sys.clone(),
+      Some(Arc::new(PackageJsonThreadLocalCache)),
+    )
+    .with_search_root(root_path.clone()),
+  );
   let npm_registry_permission_checker = {
     let mode = match &metadata.node_modules {
       Some(NodeModules::Managed {
