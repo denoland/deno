@@ -1116,6 +1116,9 @@ class EventTarget {
     // Stores the flag for checking whether unload is dispatched or not.
     // This prevents the recursive dispatches of unload events.
     // See https://github.com/denoland/deno/issues/9201.
+    if (event.type === "beforeunload" && self === globalThis_) {
+      globalThis_[SymbolFor("Deno.isBeforeUnloadDispatched")] = true;
+    }
     if (event.type === "unload" && self === globalThis_) {
       globalThis_[SymbolFor("Deno.isUnloadDispatched")] = true;
     }
