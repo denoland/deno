@@ -61,6 +61,7 @@ use crate::message_port::op_message_port_post_message;
 use crate::message_port::op_message_port_post_message_raw;
 use crate::message_port::op_message_port_recv_message;
 use crate::message_port::op_message_port_recv_message_sync;
+pub use crate::message_port::queued_message_port_messages;
 pub use crate::message_port::serialize_transferables;
 pub use crate::timers::StartTime;
 use crate::timers::op_defer;

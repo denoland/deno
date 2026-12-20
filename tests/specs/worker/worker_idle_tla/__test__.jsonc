@@ -1,0 +1,22 @@
+{
+  "tests": {
+    "worker_idle_tla": {
+      "args": "run -A --quiet main.ts",
+      "output": "main.out",
+      "exitCode": 1
+    },
+    "main_idle_tla": {
+      "args": "run --quiet idle.ts",
+      "output": "idle.out",
+      "exitCode": 1
+    },
+    "worker_timer_keeps_process_alive": {
+      "args": "run -A --quiet timer_main.ts",
+      "output": "timer_main.out"
+    },
+    "worker_tla_resolved_by_parent": {
+      "args": "run -A --quiet resolve_main.ts",
+      "output": "resolve_main.out"
+    }
+  }
+}

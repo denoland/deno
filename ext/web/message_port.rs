@@ -4,6 +4,9 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use deno_core::CancelFuture;
 use deno_core::CancelHandle;
@@ -53,9 +56,30 @@ pub enum Transferable {
 
 type MessagePortMessage = (DetachedBuffer, Vec<Transferable>);
 
+/// Messages posted to any MessagePort in this process and not yet received.
+/// A parent isolate cannot see a transferred port's queue, so idle exit
+/// consults this process-wide count.
+static QUEUED_MESSAGE_PORT_MESSAGES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn queued_message_port_messages() -> usize {
+  QUEUED_MESSAGE_PORT_MESSAGES.load(Ordering::SeqCst)
+}
+
+fn note_message_port_queued() {
+  QUEUED_MESSAGE_PORT_MESSAGES.fetch_add(1, Ordering::SeqCst);
+}
+
+fn note_message_port_received() {
+  QUEUED_MESSAGE_PORT_MESSAGES.fetch_sub(1, Ordering::SeqCst);
+}
+
 pub struct MessagePort {
   pub rx: RefCell<UnboundedReceiver<MessagePortMessage>>,
   pub tx: RefCell<Option<UnboundedSender<MessagePortMessage>>>,
+  /// Messages queued for this port and not yet received.
+  inbound_queued: Arc<AtomicUsize>,
+  /// Messages queued for the entangled peer and not yet received.
+  peer_inbound_queued: Arc<AtomicUsize>,
 }
 
 impl MessagePort {
@@ -72,11 +96,33 @@ impl MessagePort {
 
     // Swallow the failed to send error. It means the channel was disentangled,
     // but not cleaned up.
-    if let Some(tx) = &*self.tx.borrow() {
-      tx.send((data.data, transferables)).ok();
-    }
+    self.send_parts(data.data, transferables);
 
     Ok(())
+  }
+
+  /// Fast-path send used by raw postMessage ops. Keeps the peer queue count
+  /// in sync with the channel.
+  pub fn send_raw(&self, data: DetachedBuffer) {
+    self.send_parts(data, vec![]);
+  }
+
+  fn send_parts(&self, data: DetachedBuffer, transferables: Vec<Transferable>) {
+    if let Some(tx) = &*self.tx.borrow() {
+      // Count before send so the peer cannot receive the message while the
+      // queue still looks empty.
+      self.peer_inbound_queued.fetch_add(1, Ordering::SeqCst);
+      note_message_port_queued();
+      if tx.send((data, transferables)).is_err() {
+        self.peer_inbound_queued.fetch_sub(1, Ordering::SeqCst);
+        note_message_port_received();
+      }
+    }
+  }
+
+  fn note_received(&self) {
+    self.inbound_queued.fetch_sub(1, Ordering::SeqCst);
+    note_message_port_received();
   }
 
   pub async fn recv(
@@ -92,6 +138,7 @@ impl MessagePort {
     .await;
 
     if let Some((data, transferables)) = maybe_data {
+      self.note_received();
       // Fast path: no transferables -> hand the buffer to JS directly.
       if transferables.is_empty() {
         return Ok(Some(RecvMessageData::Raw(data)));
@@ -104,6 +151,19 @@ impl MessagePort {
       })));
     }
     Ok(None)
+  }
+
+  /// Returns true when a message is already queued for this port.
+  pub fn has_queued_message(&self) -> bool {
+    self.inbound_queued.load(Ordering::SeqCst) > 0
+      || !self.rx.borrow().is_empty()
+  }
+
+  /// Returns true when a message is already queued for the entangled peer.
+  /// The parent uses this to see a message it just posted to a worker before
+  /// that worker has republished its idle state.
+  pub fn has_peer_queued_message(&self) -> bool {
+    self.peer_inbound_queued.load(Ordering::SeqCst) > 0
   }
 
   /// Try to receive a message synchronously without blocking.
@@ -119,6 +179,7 @@ impl MessagePort {
     let mut rx = self.rx.borrow_mut();
     match rx.try_recv() {
       Ok((data, transferables)) => {
+        self.note_received();
         let js_transferables = if transferables.is_empty() {
           vec![]
         } else {
@@ -142,18 +203,35 @@ impl MessagePort {
   }
 }
 
+impl Drop for MessagePort {
+  fn drop(&mut self) {
+    // A closed or discarded port may still hold unread messages. Drop them
+    // from the process-wide queue so idle exit is not blocked forever.
+    let leftover = self.inbound_queued.swap(0, Ordering::SeqCst);
+    if leftover > 0 {
+      QUEUED_MESSAGE_PORT_MESSAGES.fetch_sub(leftover, Ordering::SeqCst);
+    }
+  }
+}
+
 pub fn create_entangled_message_port() -> (MessagePort, MessagePort) {
   let (port1_tx, port2_rx) = unbounded_channel::<MessagePortMessage>();
   let (port2_tx, port1_rx) = unbounded_channel::<MessagePortMessage>();
+  let port1_queued = Arc::new(AtomicUsize::new(0));
+  let port2_queued = Arc::new(AtomicUsize::new(0));
 
   let port1 = MessagePort {
     rx: RefCell::new(port1_rx),
     tx: RefCell::new(Some(port1_tx)),
+    inbound_queued: port1_queued.clone(),
+    peer_inbound_queued: port2_queued.clone(),
   };
 
   let port2 = MessagePort {
     rx: RefCell::new(port2_rx),
     tx: RefCell::new(Some(port2_tx)),
+    inbound_queued: port2_queued,
+    peer_inbound_queued: port1_queued,
   };
 
   (port1, port2)
@@ -377,7 +455,17 @@ pub async fn op_message_port_recv_message(
     }
   };
   let cancel = RcRef::map(resource.clone(), |r| &r.cancel);
-  resource.port.recv(state).or_cancel(cancel).await?
+  let message = resource.port.recv(state.clone()).or_cancel(cancel).await?;
+  if matches!(message, Ok(Some(_))) {
+    mark_message_port_isolate_busy(&state.borrow());
+  }
+  message
+}
+
+fn mark_message_port_isolate_busy(state: &OpState) {
+  if let Some(marker) = state.try_borrow::<deno_core::IsolateBusyMarker>() {
+    marker.mark_busy();
+  }
 }
 
 #[op2]
@@ -389,7 +477,11 @@ pub fn op_message_port_recv_message_sync(
     .resource_table
     .get::<MessagePortResource>(rid)
     .map_err(MessagePortError::Resource)?;
-  resource.port.try_recv_sync(state)
+  let message = resource.port.try_recv_sync(state)?;
+  if message.is_some() {
+    mark_message_port_isolate_busy(state);
+  }
+  Ok(message)
 }
 
 /// Fast-path post: takes a pre-serialized buffer directly, bypassing
@@ -405,8 +497,6 @@ pub fn op_message_port_post_message_raw(
     .get::<MessagePortResource>(rid)
     .map_err(MessagePortError::Resource)?;
   let detached = DetachedBuffer::from_v8slice(data.into_parts());
-  if let Some(tx) = &*resource.port.tx.borrow() {
-    tx.send((detached, vec![])).ok();
-  }
+  resource.port.send_raw(detached);
   Ok(())
 }
