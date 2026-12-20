@@ -344,6 +344,7 @@ pub async fn bundle(
       &bundle_flags.entrypoints,
       CollectSpecifiersOptions {
         include_ignored_specified: false,
+        use_gitignore: false,
       },
     )?;
     main_graph_container

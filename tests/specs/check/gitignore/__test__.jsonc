@@ -1,0 +1,15 @@
+{
+  "tempDir": true,
+  "tests": {
+    "directory_walk_skips_gitignored": {
+      "args": "check",
+      "output": "Check [WILDCARD]main.ts\n",
+      "exitCode": 0
+    },
+    "explicit_gitignored_path_still_checked": {
+      "args": "check ignore/invalid.ts",
+      "output": "Check [WILDCARD]ignore/invalid.ts\nTS2322[WILDCARD]",
+      "exitCode": 1
+    }
+  }
+}
