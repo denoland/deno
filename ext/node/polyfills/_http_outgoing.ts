@@ -69,6 +69,7 @@ const {
   ERR_INVALID_CHAR,
   ERR_INVALID_HTTP_TOKEN,
   ERR_METHOD_NOT_IMPLEMENTED,
+  ERR_STREAM_ALREADY_FINISHED,
   ERR_STREAM_CANNOT_PIPE,
   ERR_STREAM_DESTROYED,
   ERR_STREAM_NULL_VALUES,
@@ -589,7 +590,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
           if (!this.writableFinished) {
             this.on("finish", callback);
           } else {
-            callback(new Error("end already called"));
+            callback(new ERR_STREAM_ALREADY_FINISHED("end"));
           }
         }
         return this;
@@ -633,8 +634,7 @@ ObjectDefineProperties(OutgoingMessage.prototype, {
         this.socket._writableState.corked = 1;
         this.socket.uncork();
       }
-      this[kCorked] = 1;
-      this.uncork();
+      this[kCorked] = 0;
 
       this.finished = true;
 
