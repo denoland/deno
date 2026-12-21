@@ -706,11 +706,15 @@ enum ParseError {
   #[property("bytesParsed" = self.bytes_parsed())]
   PausedH2Upgrade { bytes_parsed: i32 },
   #[class(generic)]
-  #[error("Parse Error")]
-  #[property("code" = "HPE_ERROR")]
-  #[property("reason" = "Parse Error")]
+  #[error("Parse Error: {reason}")]
+  #[property("code" = self.code())]
+  #[property("reason" = self.reason())]
   #[property("bytesParsed" = self.bytes_parsed())]
-  Generic { bytes_parsed: i32 },
+  Generic {
+    bytes_parsed: i32,
+    code: String,
+    reason: String,
+  },
 }
 
 impl ParseError {
@@ -718,9 +722,47 @@ impl ParseError {
     match self {
       ParseError::HeaderOverflow { bytes_parsed } => *bytes_parsed,
       ParseError::PausedH2Upgrade { bytes_parsed } => *bytes_parsed,
-      ParseError::Generic { bytes_parsed } => *bytes_parsed,
+      ParseError::Generic { bytes_parsed, .. } => *bytes_parsed,
     }
   }
+
+  fn code(&self) -> &str {
+    match self {
+      ParseError::HeaderOverflow { .. } => "HPE_HEADER_OVERFLOW",
+      ParseError::PausedH2Upgrade { .. } => "HPE_PAUSED_H2_UPGRADE",
+      ParseError::Generic { code, .. } => code,
+    }
+  }
+
+  fn reason(&self) -> &str {
+    match self {
+      ParseError::HeaderOverflow { .. } => "Header overflow",
+      ParseError::PausedH2Upgrade { .. } => "Pause on PRI/Upgrade",
+      ParseError::Generic { reason, .. } => reason,
+    }
+  }
+}
+
+/// llhttp errno name (e.g. "HPE_INVALID_HEADER_TOKEN"), falling back
+/// to "HPE_ERROR" if llhttp has no name for the errno.
+fn llhttp_error_code(errno: i32) -> String {
+  let name_ptr = unsafe { sys::llhttp_errno_name(errno) };
+  if name_ptr.is_null() {
+    return String::from("HPE_ERROR");
+  }
+  let cstr = unsafe { CStr::from_ptr(name_ptr) };
+  cstr.to_string_lossy().into_owned()
+}
+
+/// Human-readable reason for the parser's most recent error, or an
+/// empty string if llhttp set no reason.
+fn llhttp_error_reason(parser: &sys::llhttp_t) -> String {
+  let reason_ptr = unsafe { sys::llhttp_get_error_reason(parser) };
+  if reason_ptr.is_null() {
+    return String::new();
+  }
+  let cstr = unsafe { CStr::from_ptr(reason_ptr) };
+  cstr.to_string_lossy().into_owned()
 }
 
 // ---- ReadInterceptor callback for consume() ----
@@ -868,7 +910,33 @@ unsafe fn consume_read_callback(
       } else if err == sys::HPE_PAUSED_H2_UPGRADE {
         ParseError::PausedH2Upgrade { bytes_parsed }
       } else {
-        ParseError::Generic { bytes_parsed }
+        // Surface llhttp's own code/reason (e.g.
+        // HPE_INVALID_HEADER_TOKEN / "Invalid header token") like
+        // Node.js, instead of collapsing every parse error to
+        // HPE_ERROR. Fall back to HPE_ERROR / "Parse Error" when
+        // llhttp recorded no error (e.g. a JS exception) or no
+        // reason.
+        let mut code = llhttp_error_code(err as i32);
+        if code == "HPE_OK" {
+          code = String::from("HPE_ERROR");
+        }
+        let mut reason = llhttp_error_reason(&inner.parser);
+        // For HPE_USER errors returned by a callback, Node.js
+        // splits the reason at the first ':' into code and reason.
+        if err == sys::HPE_USER
+          && let Some((user_code, user_reason)) = reason.split_once(':')
+        {
+          code = user_code.trim().to_string();
+          reason = user_reason.trim_start().to_string();
+        }
+        if reason.is_empty() {
+          reason = String::from("Parse Error");
+        }
+        ParseError::Generic {
+          bytes_parsed,
+          code,
+          reason,
+        }
       };
       deno_core::error::to_v8_error(scope, &parse_err)
     } else {
@@ -1107,13 +1175,7 @@ impl HTTPParser {
   /// error is recorded.
   #[string]
   fn get_last_error_code(&self) -> String {
-    let errno = self.inner().last_errno;
-    let name_ptr = unsafe { sys::llhttp_errno_name(errno) };
-    if name_ptr.is_null() {
-      return String::from("HPE_ERROR");
-    }
-    let cstr = unsafe { CStr::from_ptr(name_ptr) };
-    cstr.to_string_lossy().into_owned()
+    llhttp_error_code(self.inner().last_errno)
   }
 
   /// Human-readable reason for the most recent parse error
@@ -1121,13 +1183,7 @@ impl HTTPParser {
   /// Returns the empty string if no reason is set.
   #[string]
   fn get_last_error_reason(&self) -> String {
-    let inner = self.inner();
-    let reason_ptr = unsafe { sys::llhttp_get_error_reason(&inner.parser) };
-    if reason_ptr.is_null() {
-      return String::new();
-    }
-    let cstr = unsafe { CStr::from_ptr(reason_ptr) };
-    cstr.to_string_lossy().into_owned()
+    llhttp_error_reason(&self.inner().parser)
   }
 
   /// Get the current buffer being parsed (for error reporting).

@@ -4100,3 +4100,34 @@ Deno.test(
     await promise;
   },
 );
+
+Deno.test(
+  "[node/http] clientError carries llhttp error code and reason",
+  async () => {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const server = http.createServer((_req, res) => res.end());
+    server.on(
+      "clientError",
+      (err: Error & { code?: string; reason?: string }, socket) => {
+        try {
+          assertEquals(err.code, "HPE_INVALID_HEADER_TOKEN");
+          assertEquals(err.reason, "Invalid header token");
+          assertEquals(err.message, "Parse Error: Invalid header token");
+          resolve();
+        } catch (e) {
+          reject(e);
+        } finally {
+          socket.destroy();
+          server.close();
+        }
+      },
+    );
+    server.listen(0, () => {
+      const port = (server.address() as AddressInfo).port;
+      const client = net.connect(port, () => {
+        client.write("GET / HTTP/1.1\r\nBad Header\r\n\r\n");
+      });
+      client.on("error", () => {});
+    });
+    await promise;
+  },
