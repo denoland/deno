@@ -12,7 +12,6 @@ const {
   ArrayPrototypePushApply,
   ArrayPrototypeShift,
   ArrayPrototypeUnshift,
-  Error,
   FunctionPrototypeBind,
   FunctionPrototypeCall,
   MathFloor,
