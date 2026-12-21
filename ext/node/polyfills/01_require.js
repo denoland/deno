@@ -566,8 +566,14 @@ function executeResolveHookChain(specifier, context, parent, isMain, options) {
       // Default resolve: use Module._resolveFilename
       insideResolveHook = true;
       try {
-        // Handle node: builtins
+        // Handle node: builtins. A `node:` URL that a resolve hook returns
+        // itself is taken as is (and loaded below, like any hook-resolved
+        // URL), but default resolution only accepts real, user-requirable
+        // builtins, as in Node.js.
         if (StringPrototypeStartsWith(spec, "node:")) {
+          if (!isUserRequirableBuiltinId(StringPrototypeSlice(spec, 5))) {
+            throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(spec);
+          }
           return { url: spec, shortCircuit: true };
         }
         if (nativeModuleCanBeRequiredByUsers(spec)) {
@@ -1416,18 +1422,16 @@ Module._load = function (request, parent, isMain) {
   // `internal/*` modules (Node only exposes those under `--expose-internals`).
   // `require.resolve()` goes through `_resolveFilename` directly and instead
   // reports MODULE_NOT_FOUND, so this check lives here rather than there.
+  // Registered load hooks don't change this (as in Node.js); only a resolve
+  // hook may claim a `node:` URL, which is checked in the default resolve
+  // step (`executeResolveHookChain`) if the hook defers to it.
   if (
     typeof request === "string" &&
     StringPrototypeStartsWith(request, "node:") &&
-    !(hookEntries.length > 0 && !insideResolveHook)
+    !(hasResolveHooks() && !insideResolveHook) &&
+    !isUserRequirableBuiltinId(StringPrototypeSlice(request, 5))
   ) {
-    const id = StringPrototypeSlice(request, 5);
-    if (
-      !(id in nativeModuleExports) ||
-      StringPrototypeStartsWith(id, "internal/")
-    ) {
-      throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(request);
-    }
+    throw new internalErrors.ERR_UNKNOWN_BUILTIN_MODULE(request);
   }
 
   let relResolveCacheIdentifier;
@@ -1538,6 +1542,12 @@ Module._load = function (request, parent, isMain) {
         return mod.exports;
       }
       if (result.format === "builtin") {
+        if (
+          StringPrototypeStartsWith(filename, "node:") &&
+          !isUserRequirableBuiltinId(id)
+        ) {
+          throw hookResolvedNonBuiltinError(builtinFilename);
+        }
         const module = loadNativeModule(id, id);
         if (module) {
           return module.exports;
@@ -1548,6 +1558,16 @@ Module._load = function (request, parent, isMain) {
         Module._cache[builtinFilename] = mod;
         return mod.exports;
       }
+    }
+
+    // A `node:` URL that isn't a user-requirable builtin only gets here when a
+    // resolve hook returned it and no load hook supplied its source. Don't
+    // hand out a runtime-internal module for it.
+    if (
+      StringPrototypeStartsWith(filename, "node:") &&
+      !isUserRequirableBuiltinId(id)
+    ) {
+      throw hookResolvedNonBuiltinError(builtinFilename);
     }
 
     maybeEmitNativeModuleDeprecation(id);
@@ -2692,6 +2712,41 @@ function nativeModuleCanBeRequiredByUsers(request) {
   // `in` rather than bracket access avoids triggering the lazy getters
   // installed by `defineLazyNativeModule`.
   return request in nativeModuleExports;
+}
+
+/**
+ * Whether `require("node:<id>")` may load builtin `id`. Like Node.js, the
+ * `internal/*` modules are not exposed under the `node:` scheme.
+ * @param {string} id
+ */
+function isUserRequirableBuiltinId(id) {
+  return nativeModuleCanBeRequiredByUsers(id) &&
+    !StringPrototypeStartsWith(id, "internal/");
+}
+
+/**
+ * The error for loading a `node:` URL that a resolve hook returned but that
+ * isn't a user-requirable builtin, when no load hook supplied its source.
+ * Node.js treats such a URL like any other hook-resolved location and fails
+ * reading it as a file; mirror that error.
+ * @param {string} url
+ */
+function hookResolvedNonBuiltinError(url) {
+  const err = new Error(`ENOENT: no such file or directory, open '${url}'`);
+  err.errno = -2;
+  err.code = "ENOENT";
+  err.syscall = "open";
+  err.path = url;
+  return err;
+}
+
+function hasResolveHooks() {
+  for (let i = 0; i < hookEntries.length; i++) {
+    if (hookEntries[i].resolve !== null) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** @param specifier {string} */

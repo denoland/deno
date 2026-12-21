@@ -1,6 +1,5 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
 use std::task::Context;
@@ -19,7 +18,6 @@ use crate::modules::ModuleId;
 use crate::modules::ModuleImportPhase;
 use crate::modules::ModuleLoadId;
 use crate::modules::RequestedModuleType;
-use crate::modules::ResolutionKind;
 use crate::modules::module_map_data::ModuleSourceKey;
 use crate::modules::recursive_load::RecursiveModuleLoad;
 use crate::modules::recursive_load::RegisterOutcome;
@@ -54,13 +52,8 @@ impl ModuleMap {
     resolver_handle: v8::Global<v8::PromiseResolver>,
     cped_handle: v8::Global<v8::Value>,
   ) -> bool {
-    let resolve_response = self.resolve_with_scope(
-      scope,
-      &specifier,
-      &referrer,
-      ResolutionKind::DynamicImport,
-      &HashMap::new(),
-    );
+    let resolve_response =
+      self.resolve_dynamic_import(Some(scope), &specifier, &referrer);
 
     // Fast path: if the module is already loaded, resolve the import
     // immediately without async work.

@@ -11,9 +11,7 @@ we use to work with the security research community to address runtime security.
 
 Please open a new
 [Security advisory](https://github.com/denoland/deno/security/advisories/new)
-with your findings. We strive to resolve all problems as quickly as possible,
-and are more than happy to play an active role in publication of writeups after
-the problem is resolved.
+with your findings.
 
 Try to include as much information as possible in the initial report, so we can
 quickly address the issue.
@@ -36,6 +34,11 @@ quickly address the issue.
   against you in regard to your report.
 - We will handle your report with strict confidentiality, and not pass on your
   personal details to third parties without your permission.
+
+### Bug bounty
+
+We do not have a bug bounty program and do not pay rewards for vulnerability
+reports.
 
 ## Security Model
 

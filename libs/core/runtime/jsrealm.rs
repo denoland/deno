@@ -144,13 +144,35 @@ pub struct ContextState {
   /// Shared tick info buffer exposed to JS as a Uint8Array.
   /// Index 0: hasTickScheduled (1 = true, 0 = false)
   /// Index 1: hasRejectionToWarn (set by Rust in promise_reject_callback)
-  pub(crate) tick_info: Box<[u8; 2]>,
+  ///
+  /// Hardened the same way as `immediate_info` below: the backing store is
+  /// allocated and owned by V8 and kept alive here via a `SharedRef`, and
+  /// the exposed `ArrayBuffer` is given a detach key so it can't be
+  /// transferred to another worker. `None` until `store_js_callbacks`
+  /// installs the backing store during realm bootstrap.
+  pub(crate) tick_info: RefCell<Option<v8::SharedRef<v8::BackingStore>>>,
   /// Shared immediate info buffer exposed to JS as a Uint32Array.
   /// Indices: IMM_IDX_COUNT, IMM_IDX_REF_COUNT, IMM_IDX_HAS_OUTSTANDING
-  pub(crate) immediate_info: Box<[u32; 3]>,
+  ///
+  /// This buffer is reachable from Node-compat JS and (absent the detach-key
+  /// guard set up alongside it) could in principle be transferred to another
+  /// worker via `postMessage`/`structuredClone`. Rather than pointing a
+  /// no-op-deleter `ArrayBuffer` at memory owned by this realm's
+  /// `ContextState` -- which would dangle if a transferred view outlived this
+  /// realm -- the backing store is allocated and owned by V8
+  /// (`ArrayBuffer::new_backing_store`), and `ContextState` keeps its own
+  /// `SharedRef` to it. The allocation therefore stays alive for as long as
+  /// *any* holder (this `ContextState` or a JS `ArrayBuffer`/typed array
+  /// referencing it) is alive, independent of this realm's lifetime. `None`
+  /// until `store_js_callbacks` creates the backing store; reads before that
+  /// point fall back to `0`, which matches the value the buffer would have
+  /// had anyway. `tick_info`/`timer_info` get the same treatment.
+  pub(crate) immediate_info: RefCell<Option<v8::SharedRef<v8::BackingStore>>>,
   /// Shared timer info buffer exposed to JS as an Int32Array.
-  /// Index 0: refed timer count (managed by JS)
-  pub(crate) timer_info: Box<[i32; 1]>,
+  /// Index 0: refed timer count (managed by JS). Only JS ever touches it;
+  /// Rust just holds the `SharedRef` to keep the V8-owned allocation alive.
+  /// Hardened like `immediate_info` (V8-owned backing store + detach key).
+  pub(crate) timer_info: RefCell<Option<v8::SharedRef<v8::BackingStore>>>,
   /// Active JS-managed timers tracked for the leak sanitizer.
   /// Maps timer ID → (is_repeat, is_system). System timers (e.g.
   /// AbortSignal.timeout) are excluded from sanitizer stats.
@@ -201,7 +223,7 @@ pub struct ContextState {
 
 impl ContextState {
   pub(crate) fn has_tick_scheduled(&self) -> bool {
-    self.tick_info[0] != 0
+    self.tick_info(0) != 0
   }
 
   /// Mirrors JS `hasRejectionToWarn()`. `tick_info[1]` is written from Rust in
@@ -209,7 +231,98 @@ impl ContextState {
   /// `processTicksAndRejections`; both run on the event loop thread so no
   /// synchronization is needed for this read.
   pub(crate) fn has_rejection_to_warn(&self) -> bool {
-    self.tick_info[1] != 0
+    self.tick_info(1) != 0
+  }
+
+  /// Installs the `BackingStore` backing the shared `tick_info` Uint8Array
+  /// once it has been created (see the field doc comment).
+  pub(crate) fn set_tick_info_backing_store(
+    &self,
+    backing_store: v8::SharedRef<v8::BackingStore>,
+  ) {
+    *self.tick_info.borrow_mut() = Some(backing_store);
+  }
+
+  /// Reads `tick_info[idx]`. Returns `0` if the backing store hasn't been
+  /// installed yet (only possible before `store_js_callbacks` runs during
+  /// realm bootstrap).
+  fn tick_info(&self, idx: usize) -> u8 {
+    let guard = self.tick_info.borrow();
+    let Some(backing_store) = guard.as_ref() else {
+      return 0;
+    };
+    debug_assert!(idx < 2);
+    debug_assert_eq!(backing_store.byte_length(), 2);
+    // SAFETY: `backing_store` was allocated by
+    // `v8::ArrayBuffer::new_backing_store` with a byte length of 2, so
+    // `data()` is non-null and valid for 2 `u8`s for as long as the
+    // `SharedRef` (held here and/or by any live JS ArrayBuffer) is alive.
+    // Index 0 is written by JS and index 1 by both JS and `set_rejection_to_warn`,
+    // all on the single event-loop thread, so there's no concurrent-access hazard.
+    unsafe {
+      let ptr = backing_store.data().unwrap().as_ptr() as *const u8;
+      ptr.add(idx).read()
+    }
+  }
+
+  /// Sets `tick_info[1]` (hasRejectionToWarn) from Rust. No-op if the backing
+  /// store hasn't been installed yet (not possible from the promise reject
+  /// callback, which only runs after bootstrap).
+  pub(crate) fn set_rejection_to_warn(&self) {
+    let guard = self.tick_info.borrow();
+    let Some(backing_store) = guard.as_ref() else {
+      return;
+    };
+    debug_assert_eq!(backing_store.byte_length(), 2);
+    // SAFETY: as in `tick_info()` above; the V8-owned allocation is valid for
+    // 2 `u8`s, and all access happens on the single event-loop thread.
+    unsafe {
+      let ptr = backing_store.data().unwrap().as_ptr() as *mut u8;
+      *ptr.add(1) = 1;
+    }
+  }
+
+  /// Installs the `BackingStore` backing the shared `timer_info` Int32Array
+  /// once it has been created (see the field doc comment).
+  pub(crate) fn set_timer_info_backing_store(
+    &self,
+    backing_store: v8::SharedRef<v8::BackingStore>,
+  ) {
+    *self.timer_info.borrow_mut() = Some(backing_store);
+  }
+
+  /// Installs the `BackingStore` backing the shared `immediate_info`
+  /// Uint32Array once it has been created (see the field doc comment).
+  pub(crate) fn set_immediate_info_backing_store(
+    &self,
+    backing_store: v8::SharedRef<v8::BackingStore>,
+  ) {
+    *self.immediate_info.borrow_mut() = Some(backing_store);
+  }
+
+  /// Reads `immediate_info[idx]`. Returns `0` if the backing store hasn't
+  /// been installed yet (only possible before `store_js_callbacks` runs
+  /// during realm bootstrap).
+  pub(crate) fn immediate_info(&self, idx: usize) -> u32 {
+    let guard = self.immediate_info.borrow();
+    let Some(backing_store) = guard.as_ref() else {
+      return 0;
+    };
+    debug_assert!(idx < 3);
+    debug_assert_eq!(
+      backing_store.byte_length(),
+      3 * std::mem::size_of::<u32>()
+    );
+    // SAFETY: `backing_store` was allocated by
+    // `v8::ArrayBuffer::new_backing_store` with a byte length of
+    // `3 * size_of::<u32>()`, so `data()` is non-null and valid for 3 `u32`s
+    // for as long as the `SharedRef` (held here and/or by any live JS
+    // ArrayBuffer) is alive. Only JS writes through the typed array view;
+    // Rust only ever reads, so there's no aliasing-mutation hazard here.
+    unsafe {
+      let ptr = backing_store.data().unwrap().as_ptr() as *const u32;
+      ptr.add(idx).read()
+    }
   }
 
   pub(crate) fn new(
@@ -224,8 +337,8 @@ impl ContextState {
     Self {
       isolate: Some(isolate_ptr),
       exception_state: Default::default(),
-      tick_info: Box::new([0u8; 2]),
-      immediate_info: Box::new([0u32; 3]),
+      tick_info: RefCell::new(None),
+      immediate_info: RefCell::new(None),
       js_event_loop_tick_cb: Default::default(),
       js_process_timers_cb: Default::default(),
       js_drain_next_tick_and_macrotasks_cb: Default::default(),
@@ -243,7 +356,7 @@ impl ContextState {
       pending_ops: op_driver,
       task_spawner_factory: Default::default(),
       user_timer: Default::default(),
-      timer_info: Box::new([0i32; 1]),
+      timer_info: RefCell::new(None),
       active_timers: Default::default(),
       unrefed_ops,
       external_ops_tracker,

@@ -1497,6 +1497,20 @@ impl<TGraphContainer: ModuleGraphContainer> ModuleLoader
           Ok((None, Some(format), _effective_url))
             if format == "builtin" && specifier.scheme() == "node" =>
           {
+            // A resolve hook can return any `node:` URL; like Node.js,
+            // loading it as a builtin fails unless it is one.
+            if !deno_runtime::deno_node::is_builtin_node_module(
+              specifier.path(),
+            ) {
+              return Err(deno_core::ModuleError::Core(
+                JsErrorBox::from_err(
+                  node_resolver::errors::UnknownBuiltInNodeModuleError {
+                    module_name: specifier.path().to_string(),
+                  },
+                )
+                .into(),
+              ));
+            }
             Ok(deno_core::ModuleSource::new(
               deno_core::ModuleType::JavaScript,
               deno_core::ModuleSourceCode::String("".to_string().into()),
