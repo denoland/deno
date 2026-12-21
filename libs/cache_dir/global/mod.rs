@@ -27,6 +27,7 @@ use crate::cache::CacheReadFileError;
 use crate::cache::Checksum;
 use crate::cache::SerializedCachedUrlMetadata;
 use crate::cache::url_to_filename;
+use crate::cache::url_to_filename_exact;
 use crate::common::HeadersMap;
 
 mod cache_file;
@@ -70,8 +71,26 @@ impl<Sys: GlobalHttpCacheSys> GlobalHttpCache<Sys> {
     &self.path
   }
 
+  /// The file a URL is written to: the canonical filename, whose hash uses
+  /// the pre-url-2.5.9 path serialization (see [`url_to_filename`]).
   pub fn local_path_for_url(&self, url: &Url) -> std::io::Result<PathBuf> {
     Ok(self.path.join(url_to_filename(url)?))
+  }
+
+  /// The file a URL is read from: the canonical filename when it exists,
+  /// otherwise the exact-encoding filename an older CLI wrote for a source
+  /// that spelled `%5E` or `%60` itself, otherwise the canonical filename
+  /// (so a miss reports the path a write would create).
+  fn existing_path_for_url(&self, url: &Url) -> std::io::Result<PathBuf> {
+    let canonical = self.local_path_for_url(url)?;
+    if self.sys.fs_is_file(&canonical).unwrap_or(false) {
+      return Ok(canonical);
+    }
+    let exact = self.path.join(url_to_filename_exact(url)?);
+    if exact != canonical && self.sys.fs_is_file(&exact).unwrap_or(false) {
+      return Ok(exact);
+    }
+    Ok(canonical)
   }
 
   #[inline]
@@ -92,12 +111,12 @@ impl<TSys: GlobalHttpCacheSys> HttpCache for GlobalHttpCache<TSys> {
       #[cfg(debug_assertions)]
       is_local_key: false,
       url,
-      file_path: Some(self.local_path_for_url(url)?),
+      file_path: Some(self.existing_path_for_url(url)?),
     })
   }
 
   fn contains(&self, url: &Url) -> bool {
-    let Ok(cache_filepath) = self.local_path_for_url(url) else {
+    let Ok(cache_filepath) = self.existing_path_for_url(url) else {
       return false;
     };
     self.sys.fs_is_file(&cache_filepath).unwrap_or(false)
