@@ -6,6 +6,20 @@ https://github.com/denoland/deno/releases
 We also have one-line install commands at:
 https://github.com/denoland/deno_install
 
+### 2.9.10 / 2026.12.22
+
+- feat(publish): run the jsr CLI for `deno publish` and `deno pack` (#37096)
+- fix(core): keep tick/immediate/timer info backing stores (#37405)
+- fix(ext/crypto): validate raw EC public keys on import (#37211)
+- fix(ext/http): make native response handles GC-owned (#37404)
+- fix(ext/node): ignore user-supplied cachedData in node:vm (#37410)
+- fix(ext/node): preserve onread user buffer window on resizable ArrayBuffer
+  (#37411)
+- fix(node/http): stop freed HTTP parser from delivering pipelined requests
+  (#37408)
+- fix: keep cache and lockfile keys stable across url 2.5.9 (#37409)
+- fix: track module provenance in the module map (#37406)
+
 ### 2.9.9 / 2026.12.07
 
 - BREAKING(check): error on `export =` when targeting ES modules (#35868)
