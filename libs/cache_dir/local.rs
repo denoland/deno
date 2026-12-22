@@ -40,6 +40,7 @@ use crate::cache::CacheEntry;
 use crate::cache::CacheReadFileError;
 use crate::cache::GlobalToLocalCopy;
 use crate::cache::NOT_FOUND_CACHE_HEADER;
+use crate::cache::legacy_path_serialization;
 use crate::global::GlobalHttpCacheRc;
 
 #[sys_traits::auto_impl]
@@ -703,7 +704,7 @@ fn url_to_local_sub_path<'a>(
   // first, try to get the filename of the path
   let path_segments = url_path_segments(url);
   let mut parts = std::iter::once(base_part)
-    .chain(path_segments.map(Cow::Borrowed))
+    .chain(path_segments)
     .collect::<Vec<_>>();
 
   // push the query parameter onto the last part
@@ -1103,12 +1104,30 @@ mod manifest {
   }
 }
 
-fn url_path_segments(url: &Url) -> impl Iterator<Item = &str> {
-  url
-    .path()
-    .strip_prefix('/')
-    .unwrap_or(url.path())
-    .split('/')
+/// The path segments a URL is stored under in the local cache (the vendor
+/// folder), spelled the way every CLI before `url` 2.5.9 serialized them: a
+/// literal `^` and `` ` `` instead of `%5E` and `%60`, so a folder written
+/// by one version is found by the other (see
+/// [`crate::cache::url_to_filename`] for the global cache's equivalent).
+fn url_path_segments(url: &Url) -> impl Iterator<Item = Cow<'_, str>> {
+  let path = legacy_path_serialization(url.path());
+  let split = |p: &str| -> Vec<String> {
+    p.strip_prefix('/')
+      .unwrap_or(p)
+      .split('/')
+      .map(str::to_string)
+      .collect()
+  };
+  match path {
+    Cow::Borrowed(p) => Box::new(
+      p.strip_prefix('/')
+        .unwrap_or(p)
+        .split('/')
+        .map(Cow::Borrowed),
+    ) as Box<dyn Iterator<Item = Cow<'_, str>>>,
+    Cow::Owned(p) => Box::new(split(&p).into_iter().map(Cow::Owned))
+      as Box<dyn Iterator<Item = Cow<'_, str>>>,
+  }
 }
 
 #[cfg(test)]
@@ -1155,6 +1174,18 @@ mod test {
   #[test]
   fn test_url_to_local_sub_path() {
     run_test("https://deno.land/x/mod.ts", &[], "deno.land/x/mod.ts");
+    // url >= 2.5.9 serializes a literal `^` in the path as `%5E`; the
+    // folder must stay the one older CLIs created from the literal form.
+    run_test(
+      "https://lib.deno.dev/x/grammy@^1.20/mod.ts",
+      &[],
+      "lib.deno.dev/x/grammy@^1.20/mod.ts",
+    );
+    run_test(
+      "https://lib.deno.dev/x/grammy@%5E1.20/mod.ts",
+      &[],
+      "lib.deno.dev/x/grammy@^1.20/mod.ts",
+    );
     run_test(
       "http://deno.land/x/mod.ts",
       &[],

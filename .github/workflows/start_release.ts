@@ -1,6 +1,6 @@
 #!/usr/bin/env -S deno run --check --allow-write=. --allow-read=. --lock=./tools/deno.lock.json
 // Copyright 2018-2026 the Deno authors. MIT license.
-import { createWorkflow, step } from "jsr:@david/gagen@0.3.1";
+import { conditions, createWorkflow, step } from "jsr:@david/gagen@0.3.1";
 
 const workflow = createWorkflow({
   name: "start_release",
@@ -20,6 +20,7 @@ const workflow = createWorkflow({
   jobs: [{
     id: "build",
     name: "start release",
+    if: conditions.isRepository("denoland/deno"),
     runsOn: "ubuntu-24.04",
     timeoutMinutes: 30,
     env: {

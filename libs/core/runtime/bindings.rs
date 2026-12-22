@@ -709,7 +709,16 @@ pub(crate) fn upgrade_snapshotted_ops_with_fast_calls<'s, 'i>(
       op_fn = result.try_into().unwrap();
     }
 
-    deno_core_ops_obj.set(scope, key.into(), op_fn.into());
+    // Only *upgrade* ops that are still present on the user-visible
+    // `Deno.core.ops`; never *add* one back. `removeImportedOps()` (in
+    // `runtime/js/99_main.js`) deletes every op not on its allowlist from this
+    // object as a security boundary, so an unconditional `.set` here would
+    // re-expose the hidden internal ops to untrusted JS. The captured-bootstrap
+    // clone is internal-only and intentionally retains every op, so it is
+    // always mirrored.
+    if deno_core_ops_obj.has(scope, key.into()) == Some(true) {
+      deno_core_ops_obj.set(scope, key.into(), op_fn.into());
+    }
     if let Some(clone_ops_obj) = clone_ops_obj {
       clone_ops_obj.set(scope, key.into(), op_fn.into());
     }
@@ -1694,12 +1703,7 @@ pub extern "C" fn promise_reject_callback(message: v8::PromiseRejectMessage) {
   // ticks are queued (matching Node.js behavior).
   if message.get_event() == v8::PromiseRejectEvent::PromiseRejectWithNoHandler {
     let context_state = JsRealm::state_from_scope(scope);
-    // SAFETY: We're in a single-threaded environment so if we're here
-    // we're guaranteed that JS will not change this value.
-    unsafe {
-      let ptr = context_state.tick_info.as_ptr() as *mut u8;
-      *ptr.add(1) = 1;
-    }
+    context_state.set_rejection_to_warn();
   }
 }
 

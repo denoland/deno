@@ -548,7 +548,7 @@ impl DesktopHmrRunner {
     let mut tries = 1;
     loop {
       let msg_id = self.set_script_source(&script_id, &source_code);
-      let value = match self.wait_for_response(msg_id).await {
+      let mut response = match self.wait_for_response(msg_id).await {
         Some(v) => v,
         None => {
           log::warn!(
@@ -558,8 +558,17 @@ impl DesktopHmrRunner {
           return ChangeOutcome::Skipped;
         }
       };
+      // V8 removed live edit in 15.8, so `setScriptSource` fails with a
+      // protocol error. Reload the page so the edit isn't silently dropped.
+      if response.get("error").is_some() {
+        return ChangeOutcome::NeedsReload(format!(
+          "{} changed, but hot module replacement is not supported by this \
+           version of V8",
+          module_url
+        ));
+      }
       let result: cdp::SetScriptSourceResponse =
-        match serde_json::from_value(value) {
+        match serde_json::from_value(response["result"].take()) {
           Ok(r) => r,
           Err(e) => {
             log::warn!("HMR: bad CDP response: {}", e);
@@ -595,10 +604,10 @@ impl DesktopHmrRunner {
 
   async fn wait_for_response(&self, msg_id: i32) -> Option<Value> {
     if let Some(message_state) = self.state.0.lock().messages.remove(&msg_id) {
-      let InspectorMessageState::Ready(mut value) = message_state else {
+      let InspectorMessageState::Ready(value) = message_state else {
         unreachable!();
       };
-      return Some(value["result"].take());
+      return Some(value);
     }
 
     let (tx, rx) = oneshot::channel();
@@ -611,7 +620,7 @@ impl DesktopHmrRunner {
     // The inspector session may be torn down while we're waiting. Treat
     // that as a no-reload rather than a panic.
     match rx.await {
-      Ok(mut value) => Some(value["result"].take()),
+      Ok(value) => Some(value),
       Err(_) => {
         // Drop our pending entry so the state map doesn't grow.
         self.state.0.lock().messages.remove(&msg_id);

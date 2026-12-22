@@ -80,6 +80,9 @@ pub fn init(options: InitLoggingOptions) {
   .filter_module("wgpu", log::LevelFilter::Error)
   .filter_module("gfx", log::LevelFilter::Error)
   .filter_module("globset", log::LevelFilter::Error)
+  // notify logs at INFO when removing an inotify watch that the kernel already
+  // dropped, e.g. because the watched file was deleted
+  .filter_module("notify", log::LevelFilter::Warn)
   // used to make available the lsp_debug which is then filtered out at runtime
   // in the cli logger
   .filter_module("deno::lsp::performance", log::LevelFilter::Debug)

@@ -1,0 +1,8 @@
+{
+  "tests": {
+    "net_onread_resizable_buffer": {
+      "args": "run --allow-net main.ts",
+      "output": "main.out"
+    }
+  }
+}
