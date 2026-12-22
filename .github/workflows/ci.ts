@@ -9,6 +9,7 @@ import {
   defineArtifact,
   defineExprObj,
   defineMatrix,
+  expr,
   type ExpressionValue,
   job,
   literal,
@@ -31,6 +32,13 @@ const macosArmRunner = "macos-15";
 
 // shared conditions
 const isDenoland = conditions.isRepository("denoland/deno");
+// Other repositories skip the non-Linux release builds and release tests and
+// use standard runners, to keep contributor forks cheap. A repository can opt
+// in to the full set by defining the `DENO_FULL_CI` variable as `1`. It must
+// have access to the larger runners. Nothing is signed or published outside
+// of denoland/deno either way.
+const hasFullCiOptIn = expr("vars.DENO_FULL_CI").equals("1");
+const isOfficialRepo = isDenoland.or(hasFullCiOptIn);
 const isMainBranch = conditions.isBranch("main");
 const isTag = conditions.isTag();
 const isNotTag = isTag.not();
@@ -58,7 +66,7 @@ const Runners = {
   linuxArmXl: {
     os: "linux",
     arch: "aarch64",
-    runner: isDenoland.and(isMainOrTag.or(hasCiFullLabel)).then(
+    runner: isOfficialRepo.and(isMainOrTag.or(hasCiFullLabel)).then(
       ubuntuARMXlRunner,
     ).else(ubuntuARMRunner),
     testRunner: ubuntuARMRunner,
@@ -86,7 +94,7 @@ const Runners = {
   windowsX86Xl: {
     os: "windows",
     arch: "x86_64",
-    runner: isDenoland.then(windowsX86XlRunner).else(windowsX86Runner),
+    runner: isOfficialRepo.then(windowsX86XlRunner).else(windowsX86Runner),
     testRunner: windowsX86Runner,
   },
   windowsArm: {
@@ -1006,7 +1014,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           `cargo build${buildStdArgs} --release --locked ${packagesToBuild} ${binsToBuild} --features=${panicTraceFeatures}`;
         const cargoBuildReleaseStep = step
           .if(
-            isRelease.and(isDenoland.or(buildItem.use_sysroot)),
+            isRelease.and(isOfficialRepo.or(buildItem.use_sysroot)),
           )
           .dependsOn(
             installLldStep,
@@ -1488,7 +1496,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           {
             name: "Test (release)",
             if: isRelease.and(
-              isDenoland.or(buildItem.use_sysroot),
+              isOfficialRepo.or(buildItem.use_sysroot),
             ),
             run:
               `cargo test -p ${testMatrix.test_package} --test ${testMatrix.test_crate} --release`,

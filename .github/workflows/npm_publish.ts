@@ -444,7 +444,7 @@ const workflow = createWorkflow({
       id: "publish",
       name: "npm publish",
       needs: [buildJob, testJob],
-      if: "!(inputs.dry_run || false)",
+      if: "github.repository == 'denoland/deno' && !(inputs.dry_run || false)",
       runsOn: "ubuntu-latest",
       timeoutMinutes: 15,
       permissions: {
