@@ -72,33 +72,31 @@ pub(crate) struct StreamHandleData {
 /// `LibUvStreamWrap::useUserBuffer(buf)` so subsequent reads land in
 /// `buf` instead of a freshly-allocated pool slab.
 ///
-/// `ptr` is a raw pointer into the view's `ArrayBuffer` backing store that
-/// `on_uv_alloc` hands to libuv. A retained `Global<Uint8Array>` is not enough
-/// to keep it valid: it keeps the *view* alive but does not stop the
-/// `ArrayBuffer` from being detached (e.g. `structuredClone(ab, { transfer:
-/// [ab] })`), which would free the backing store and leave libuv reading *into*
-/// freed memory — a use-after-free write. So we also hold a
-/// `SharedRef<BackingStore>` to pin the memory for this slot's lifetime.
-/// User-resizable stores are rejected in `from_view` because a resize can move
-/// the data pointer, which the cached `ptr` can't track.
+/// A retained `Global<Uint8Array>` keeps the *view* alive but does not stop
+/// JS from detaching the `ArrayBuffer` (e.g. `ab.transfer()` or a transferring
+/// `structuredClone`), which would free the backing store. So we hold a
+/// `SharedRef<BackingStore>` to pin the allocation for this slot's lifetime.
+///
+/// We deliberately do not cache a raw pointer or length: a user-resizable
+/// `ArrayBuffer` can be shrunk by JS after registration, so every native
+/// access recomputes the window against the live store via [`Self::current`].
 pub(crate) struct UserBuffer {
   /// Strong retention of the JS Uint8Array; keeps the view object alive.
   #[allow(dead_code, reason = "retention only — keeps the view alive")]
   pub(crate) handle: v8::Global<v8::Uint8Array>,
-  /// Pins the backing store memory so `ptr` stays valid even if the
-  /// `ArrayBuffer` is detached/transferred away from JS.
-  #[allow(dead_code, reason = "retention anchor — keeps `ptr` valid")]
+  /// Pins the backing store allocation even if the `ArrayBuffer` is
+  /// detached/transferred away from JS.
   pub(crate) backing_store: v8::SharedRef<v8::BackingStore>,
-  pub(crate) ptr: *mut u8,
+  /// Offset of the registered view within the backing store.
+  pub(crate) byte_offset: usize,
+  /// Length of the view as registered; clamped on every access.
   pub(crate) len: usize,
 }
 
 impl UserBuffer {
-  /// Capture pointer + length from a `Uint8Array` view and pin its backing
-  /// store. Returns `None` (so the caller falls back to a pooled buffer) when
-  /// the view's `ArrayBuffer` is detached, or is user-resizable — in that case
-  /// a later resize could move the data pointer out from under the cached
-  /// `ptr`, which `on_uv_alloc` has no cheap way to re-derive.
+  /// Capture the window of a `Uint8Array` view and pin its backing store.
+  /// Returns `None` (so the caller falls back to a pooled buffer) when the
+  /// view's `ArrayBuffer` is detached or shared.
   pub(crate) fn from_view(
     scope: &mut v8::PinScope,
     buffer: v8::Local<v8::Uint8Array>,
@@ -106,21 +104,49 @@ impl UserBuffer {
     let byte_length = buffer.byte_length();
     let byte_offset = buffer.byte_offset();
     let ab = buffer.buffer(scope)?;
-    let backing_store = ab.get_backing_store();
-    if backing_store.is_resizable_by_user_javascript() {
+    if ab.was_detached() {
       return None;
     }
-    let data_ptr = ab.data()?;
-    // SAFETY: `data_ptr` is the ArrayBuffer's backing store and
-    // `byte_offset + byte_length` is within the allocation per the
-    // Uint8Array view's invariants.
-    let ptr = unsafe { (data_ptr.as_ptr() as *mut u8).add(byte_offset) };
+    let backing_store = ab.get_backing_store();
+    if backing_store.is_shared() {
+      return None;
+    }
     Some(Self {
       handle: v8::Global::new(scope, buffer),
       backing_store,
-      ptr,
+      byte_offset,
       len: byte_length,
     })
+  }
+
+  /// The registered window, revalidated against the live backing store.
+  /// Returns `None` when nothing is writable any more (store shrunk to or
+  /// below the offset, or zero-length window). The length is clamped to the
+  /// store's current extent, so a resizable buffer shrunk by JS never yields
+  /// an out-of-bounds window.
+  pub(crate) fn current(&self) -> Option<(*mut u8, usize)> {
+    let avail = self
+      .backing_store
+      .byte_length()
+      .checked_sub(self.byte_offset)?;
+    let len = self.len.min(avail);
+    if len == 0 {
+      return None;
+    }
+    let data = self.backing_store.data()?;
+    // SAFETY: `data` is the pinned store's allocation and
+    // `byte_offset + len <= byte_length()` per the checks above.
+    let ptr = unsafe { (data.as_ptr() as *mut u8).add(self.byte_offset) };
+    Some((ptr, len))
+  }
+
+  /// Base address of the registered window without extent clamping, for
+  /// recognizing a libuv-provided `uv_buf_t.base` as user-owned even after
+  /// the buffer shrank, so the runtime never frees it.
+  pub(crate) fn window_base(&self) -> Option<*mut u8> {
+    let data = self.backing_store.data()?;
+    // SAFETY: pointer arithmetic only, within/at the pinned allocation.
+    Some(unsafe { (data.as_ptr() as *mut u8).add(self.byte_offset) })
   }
 }
 
@@ -580,11 +606,13 @@ unsafe extern "C" fn on_uv_alloc(
     let handle_data = unsafe { handle_data_ptr.as_ref() };
     if let Ok(user_buffer) = handle_data.user_buffer.try_borrow()
       && let Some(user_buf) = user_buffer.as_ref()
+      && let Some((ptr, len)) = user_buf.current()
     {
-      // SAFETY: buf is a valid pointer provided by libuv per the uv_alloc_cb contract.
+      // SAFETY: buf is a valid pointer provided by libuv per the uv_alloc_cb
+      // contract; ptr/len were revalidated against the live backing store.
       unsafe {
-        (*buf).base = user_buf.ptr as *mut c_char;
-        (*buf).len = user_buf.len;
+        (*buf).base = ptr as *mut c_char;
+        (*buf).len = len;
       }
       return;
     }
@@ -845,7 +873,9 @@ fn user_owned_buf(
   };
   // SAFETY: buf was provided by libuv per the uv_read_cb contract.
   let base = unsafe { (*buf).base };
-  std::ptr::eq(base as *const u8, user_buf.ptr)
+  user_buf
+    .window_base()
+    .is_some_and(|ptr| std::ptr::eq(base as *const u8, ptr as *const u8))
 }
 
 /// Handle uncaught exceptions from native callbacks (stream onread, TLS write
