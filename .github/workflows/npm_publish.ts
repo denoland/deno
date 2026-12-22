@@ -72,7 +72,10 @@ const testClone = step({
 const testInstallNode = step.dependsOn(testClone)({
   name: "Install Node",
   uses: "actions/setup-node@v6",
-  with: { "node-version": "24.x" },
+  // TODO: unpin once the Windows bin.cjs fallback works with the npm bundled
+  // in Node 24.24.0, where blocked postinstall scripts leave `npx deno`
+  // failing with "The system cannot find the path specified".
+  with: { "node-version": "24.22.3" },
 });
 
 const downloadArtifact = step.dependsOn(testInstallNode)({
