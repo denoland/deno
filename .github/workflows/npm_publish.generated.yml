@@ -138,6 +138,20 @@ jobs:
           ACTUAL="$(npx deno -v)"
           echo "$ACTUAL"
           [ "$ACTUAL" = "$EXPECTED_VERSION" ] || { echo "Version mismatch: expected '$EXPECTED_VERSION', got '$ACTUAL'"; exit 1; }
+      - name: Diagnose Windows npm shim
+        if: failure() && runner.os == 'Windows'
+        run: |-
+          cd "${{ runner.temp }}/npm-test"
+          set -x
+          node -v; npm -v; npm config list -l | grep -i -E 'script|allow' || true
+          ls -la node_modules/.bin node_modules/deno node_modules/@deno || true
+          for f in node_modules/.bin/deno*; do echo "===== $f"; cat "$f"; echo; done
+          cat node_modules/deno/package.json
+          ls -la node_modules/@deno/*/ || true
+          node node_modules/deno/bin.cjs -v || true
+          cmd //c "node_modules\.bin\deno.cmd -v" || true
+          pwsh -NoProfile -Command "& ./node_modules/.bin/deno.ps1 -v" || true
+          npx --loglevel silly deno -v || true
       - name: Test deno via bin.cjs fallback
         run: |-
           cd "${{ runner.temp }}/npm-test"
