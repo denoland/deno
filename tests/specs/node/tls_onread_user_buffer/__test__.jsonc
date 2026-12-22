@@ -1,0 +1,8 @@
+{
+  "tests": {
+    "tls_onread_user_buffer": {
+      "args": "run -A main.ts",
+      "output": "main.out"
+    }
+  }
+}

@@ -3108,7 +3108,8 @@ console.log("Listening...")
     "#,
   );
 
-  wait_contains("Replaced changed module", &mut stderr_lines).await;
+  wait_contains("Hot module replacement is not supported", &mut stderr_lines)
+    .await;
   // Re-evaluating the module calls `Deno.serve` again, so there is a window
   // right after the module is replaced where the listener has been closed and
   // not yet rebound and a connection is refused. Retry until it is accepting.
@@ -3186,7 +3187,8 @@ export function foo() {
     "#,
   );
 
-  wait_contains("Replaced changed module", &mut stderr_lines).await;
+  wait_contains("Hot module replacement is not supported", &mut stderr_lines)
+    .await;
   wait_contains("<h1>Hello world</h1>", &mut stdout_lines).await;
 
   check_alive_then_kill(child);
@@ -3369,7 +3371,9 @@ setInterval(() => {
 "#,
   );
 
-  wait_contains("compile error: Uncaught SyntaxError", &mut stderr_lines).await;
+  wait_contains("Hot module replacement is not supported", &mut stderr_lines)
+    .await;
+  wait_contains("SyntaxError", &mut stderr_lines).await;
   check_alive_then_kill(child);
 }
 

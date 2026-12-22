@@ -3470,6 +3470,59 @@ Deno.test(
   },
 );
 
+// Regression test: when the socket's 'close' event frees the parser from
+// inside the 'request' handler, the parser's remove() must stop the
+// pipelined request that follows in the same buffer from reaching JS
+// callbacks on the freed parser. The logging onIncoming installed on the
+// freed parser distinguishes this from the null onIncoming throw.
+// Port of Node's test-http-parser-freed-during-execute.js.
+// https://github.com/denoland/deno/issues/37398
+Deno.test(
+  "[node/http] freed parser does not deliver pipelined requests",
+  async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    let requests = 0;
+    let deliveredAfterFree = 0;
+    const freedParser: {
+      current: { onIncoming: (() => void) | null } | null;
+    } = { current: null };
+    const server = http.createServer((req, res) => {
+      requests++;
+      const parser = (req.socket as unknown as {
+        parser: { onIncoming: (() => void) | null };
+      }).parser;
+      freedParser.current = parser;
+      req.socket.emit("close");
+      parser.onIncoming = () => {
+        deliveredAfterFree++;
+      };
+      res.end();
+    });
+
+    server.listen(0, () => {
+      const port = (server.address() as AddressInfo).port;
+      const client = net.connect(port, "127.0.0.1", () => {
+        client.end(
+          "GET /first HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n" +
+            "GET /second HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+      });
+      client.on("error", () => {});
+      client.on("data", () => {});
+      client.on("close", () => {
+        server.close(() => resolve());
+      });
+    });
+
+    await promise;
+    if (freedParser.current !== null) {
+      freedParser.current.onIncoming = null;
+    }
+    assertEquals(requests, 1);
+    assertEquals(deliveredAfterFree, 0);
+  },
+);
+
 // Regression test: oversized headers must trigger HPE_HEADER_OVERFLOW on the
 // server's clientError event, and the default handler should respond with 431.
 // Previously maxHeaderSize was tracked but never enforced.
