@@ -3961,7 +3961,10 @@
     "parallel/test-vm-access-process-env.js": {},
     "parallel/test-vm-api-handles-getter-errors.js": {},
     "parallel/test-vm-attributes-property-not-on-sandbox.js": {},
-    "parallel/test-vm-basic.js": {},
+    "parallel/test-vm-basic.js": {
+      "ignore": true,
+      "reason": "Deno ignores user-supplied vm cachedData and always reports it as rejected, because V8 does not verify code cache bytecode"
+    },
     "parallel/test-vm-codegen.js": {},
     "parallel/test-vm-context-async-script.js": {},
     "parallel/test-vm-context-property-forwarding.js": {},
@@ -3970,7 +3973,10 @@
     "parallel/test-vm-create-context-accessors.js": {},
     "parallel/test-vm-create-context-arg.js": {},
     "parallel/test-vm-create-context-circular-reference.js": {},
-    "parallel/test-vm-createcacheddata.js": {},
+    "parallel/test-vm-createcacheddata.js": {
+      "ignore": true,
+      "reason": "Deno ignores user-supplied vm cachedData and always reports it as rejected, because V8 does not verify code cache bytecode"
+    },
     "parallel/test-vm-cross-context.js": {},
     "parallel/test-vm-data-property-writable.js": {},
     "parallel/test-vm-deleting-property.js": {},

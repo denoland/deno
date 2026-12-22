@@ -9,7 +9,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use deno_core::JsBuffer;
 use deno_core::ToV8;
 use deno_core::convert::FromV8 as ConvertFromV8;
 use deno_core::op2;
@@ -74,6 +73,15 @@ unsafe impl v8::cppgc::GarbageCollected for ContextifyScript {
   }
 }
 
+// CACHED_DATA_IGNORED: `cachedData` passed to `vm.Script` and
+// `vm.compileFunction` is ignored and always reported as rejected.
+//
+// V8 trusts code cache contents: bytecode is not verified when deserialized.
+// Since `produceCachedData` gives JS code a valid cache to start from, an
+// attacker can edit the bytecode and feed it back, corrupting native memory and
+// escaping the permission sandbox. Reporting the cache as rejected is a valid
+// Node.js outcome (e.g. after a V8 upgrade), so callers fall back to compiling
+// from source.
 impl ContextifyScript {
   #[allow(clippy::too_many_arguments, reason = "internal code")]
   fn create<'s>(
@@ -82,7 +90,7 @@ impl ContextifyScript {
     filename: v8::Local<'s, v8::Value>,
     line_offset: i32,
     column_offset: i32,
-    cached_data: Option<JsBuffer>,
+    has_cached_data: bool,
     produce_cached_data: bool,
     parsing_context: Option<v8::Local<'s, v8::Object>>,
     import_module_dynamically_id: i32,
@@ -122,22 +130,10 @@ impl ContextifyScript {
       host_defined_options,
     );
 
-    let mut source = if let Some(cached_data) = cached_data {
-      let cached_data = v8::script_compiler::CachedData::new(&cached_data);
-      v8::script_compiler::Source::new_with_cached_data(
-        source,
-        Some(&origin),
-        cached_data,
-      )
-    } else {
-      v8::script_compiler::Source::new(source, Some(&origin))
-    };
-
-    let options = if source.get_cached_data().is_some() {
-      v8::script_compiler::CompileOptions::ConsumeCodeCache
-    } else {
-      v8::script_compiler::CompileOptions::NoCompileOptions
-    };
+    // User-supplied `cachedData` is never passed to V8. See
+    // `CACHED_DATA_IGNORED` for why.
+    let mut source = v8::script_compiler::Source::new(source, Some(&origin));
+    let options = v8::script_compiler::CompileOptions::NoCompileOptions;
 
     v8::tc_scope!(scope, scope);
 
@@ -170,10 +166,7 @@ impl ContextifyScript {
         v8::ArrayBuffer::with_backing_store(scope, &backing_store.make_shared())
           .into()
       }),
-      cached_data_rejected: source
-        .get_cached_data()
-        .map(|c| c.rejected())
-        .unwrap_or(false),
+      cached_data_rejected: has_cached_data,
       cached_data_produced: cached_data.is_some(),
     })
   }
@@ -353,7 +346,12 @@ impl ContextifyScript {
 }
 
 pub struct ContextifyContext {
-  microtask_queue: *mut v8::MicrotaskQueue,
+  /// Owns the queue for contexts created with `microtaskMode: "afterEvaluate"`,
+  /// and is `None` otherwise (the context then uses the isolate's default
+  /// queue). Dropping the handle releases a root into the isolate's heap; the
+  /// associated context keeps the queue itself alive for as long as it needs
+  /// it, so there is nothing else to tear down by hand.
+  microtask_queue: Option<v8::OwnedMicrotaskQueue>,
   context: v8::TracedReference<v8::Context>,
   sandbox: v8::TracedReference<v8::Object>,
   allow_code_gen_wasm: bool,
@@ -368,17 +366,6 @@ unsafe impl deno_core::GarbageCollected for ContextifyContext {
 
   fn get_name(&self) -> &'static std::ffi::CStr {
     c"ContextifyContext"
-  }
-}
-
-impl Drop for ContextifyContext {
-  fn drop(&mut self) {
-    if !self.microtask_queue.is_null() {
-      // SAFETY: If this isn't null, it is a valid MicrotaskQueue.
-      unsafe {
-        std::ptr::drop_in_place(self.microtask_queue);
-      }
-    }
   }
 }
 
@@ -398,6 +385,12 @@ struct ContextifyTag(
 static CONTEXTIFY_TAG: ContextifyTag = ContextifyTag(0);
 const CONTEXTIFY_TAG_SLOT: i32 = 4;
 const CONTEXTIFY_CTX_SLOT: i32 = 3;
+// These slots are read from every context (see `allow_wasm_code_gen`), so
+// deno_core must reserve them in contexts that don't use them.
+const _: () = assert!(
+  CONTEXTIFY_TAG_SLOT <= deno_core::MAX_EMBEDDER_DATA_SLOT_INDEX
+    && CONTEXTIFY_CTX_SLOT <= deno_core::MAX_EMBEDDER_DATA_SLOT_INDEX
+);
 
 extern "C" fn allow_wasm_code_gen(
   context: v8::Local<v8::Context>,
@@ -470,17 +463,14 @@ impl ContextifyContext {
 
     let tmp = init_global_template(scope, ContextInitMode::UseSnapshot);
 
-    let microtask_queue = if own_microtask_queue {
-      v8::MicrotaskQueue::new(scope, v8::MicrotasksPolicy::Explicit).into_raw()
-    } else {
-      std::ptr::null_mut()
-    };
+    let microtask_queue = own_microtask_queue
+      .then(|| v8::MicrotaskQueue::new(scope, v8::MicrotasksPolicy::Explicit));
 
     let context = create_v8_context(
       scope,
       tmp,
       ContextInitMode::UseSnapshot,
-      microtask_queue,
+      microtask_queue_ptr(&microtask_queue),
     );
 
     let context_state = main_context.get_aligned_pointer_from_embedder_data(
@@ -566,20 +556,18 @@ impl ContextifyContext {
   ) -> v8::Local<'s, v8::Object> {
     let main_context = scope.get_current_context();
 
-    let microtask_queue = if own_microtask_queue {
-      v8::MicrotaskQueue::new(scope, v8::MicrotasksPolicy::Explicit).into_raw()
-    } else {
-      std::ptr::null_mut()
-    };
+    let microtask_queue = own_microtask_queue
+      .then(|| v8::MicrotaskQueue::new(scope, v8::MicrotasksPolicy::Explicit));
 
     // Create a vanilla V8 context without global template (no interceptors)
     let context = {
+      let queue_ptr = microtask_queue_ptr(&microtask_queue);
       let esc_scope = std::pin::pin!(v8::EscapableHandleScope::new(scope));
       let esc_scope = &mut esc_scope.init();
       let ctx = v8::Context::new(
         esc_scope,
         v8::ContextOptions {
-          microtask_queue: Some(microtask_queue),
+          microtask_queue: Some(queue_ptr),
           ..Default::default()
         },
       );
@@ -587,9 +575,9 @@ impl ContextifyContext {
       unsafe {
         ctx.set_aligned_pointer_in_embedder_data(1, std::ptr::null_mut());
         ctx.set_aligned_pointer_in_embedder_data(2, std::ptr::null_mut());
-        ctx.set_aligned_pointer_in_embedder_data(3, std::ptr::null_mut());
-        ctx.clear_all_slots();
       };
+      deno_core::reserve_embedder_data_slots(ctx);
+      ctx.clear_all_slots();
       esc_scope.escape(ctx)
     };
 
@@ -714,12 +702,14 @@ impl ContextifyContext {
   }
 
   fn microtask_queue(&self) -> Option<&v8::MicrotaskQueue> {
-    if self.microtask_queue.is_null() {
-      None
-    } else {
-      // SAFETY: If this isn't null, it is a valid MicrotaskQueue.
-      Some(unsafe { &*self.microtask_queue })
-    }
+    self.microtask_queue.as_deref()
+  }
+
+  /// A non-owning alias of the queue, for the callers that still need to hand
+  /// it to V8 as a raw pointer. Null when this context uses the isolate's
+  /// default queue.
+  fn microtask_queue_ptr(&self) -> *mut v8::MicrotaskQueue {
+    microtask_queue_ptr(&self.microtask_queue)
   }
 
   fn get<'a, 'c>(
@@ -746,6 +736,21 @@ pub const VM_CONTEXT_INDEX: usize = 0;
 pub enum ContextInitMode {
   ForSnapshot,
   UseSnapshot,
+}
+
+/// A non-owning alias of `handle`'s queue, for passing to
+/// `v8::ContextOptions::microtask_queue`, which still takes a raw pointer.
+/// Null when there is no handle, which tells V8 to use the isolate's default
+/// queue.
+///
+/// The queue is only borrowed here: whoever holds the [`v8::OwnedMicrotaskQueue`]
+/// keeps it alive, and must outlive every context created with the pointer.
+fn microtask_queue_ptr(
+  handle: &Option<v8::OwnedMicrotaskQueue>,
+) -> *mut v8::MicrotaskQueue {
+  handle.as_ref().map_or(std::ptr::null_mut(), |queue| {
+    &**queue as *const v8::MicrotaskQueue as *mut v8::MicrotaskQueue
+  })
 }
 
 pub fn create_v8_context<'a>(
@@ -998,7 +1003,7 @@ fn property_setter<'s>(
   key: v8::Local<'s, v8::Name>,
   value: v8::Local<'s, v8::Value>,
   args: v8::PropertyCallbackArguments<'s>,
-  _rv: v8::ReturnValue<()>,
+  _rv: v8::PropertyInterceptorReturnValue<'_>,
 ) -> v8::Intercepted {
   let Some(ctx) = ContextifyContext::get(scope, args.holder()) else {
     return v8::Intercepted::kNo;
@@ -1114,7 +1119,7 @@ fn property_definer<'s>(
   key: v8::Local<'s, v8::Name>,
   desc: &v8::PropertyDescriptor,
   args: v8::PropertyCallbackArguments<'s>,
-  _: v8::ReturnValue<()>,
+  _: v8::PropertyInterceptorReturnValue<'_>,
 ) -> v8::Intercepted {
   let Some(ctx) = ContextifyContext::get(scope, args.holder()) else {
     return v8::Intercepted::kNo;
@@ -1323,7 +1328,7 @@ fn indexed_property_setter<'s>(
   index: u32,
   value: v8::Local<'s, v8::Value>,
   args: v8::PropertyCallbackArguments<'s>,
-  rv: v8::ReturnValue<()>,
+  rv: v8::PropertyInterceptorReturnValue<'_>,
 ) -> v8::Intercepted {
   let key = uint32_to_name(scope, index);
   property_setter(scope, key, value, args, rv)
@@ -1344,7 +1349,7 @@ fn indexed_property_definer<'s>(
   index: u32,
   descriptor: &v8::PropertyDescriptor,
   args: v8::PropertyCallbackArguments<'s>,
-  rv: v8::ReturnValue<()>,
+  rv: v8::PropertyInterceptorReturnValue<'_>,
 ) -> v8::Intercepted {
   let key = uint32_to_name(scope, index);
   property_definer(scope, key, descriptor, args, rv)
@@ -1384,7 +1389,7 @@ pub fn op_vm_create_script<'a>(
   filename: v8::Local<'a, v8::Value>,
   line_offset: i32,
   column_offset: i32,
-  #[buffer] cached_data: Option<JsBuffer>,
+  has_cached_data: bool,
   produce_cached_data: bool,
   parsing_context: Option<v8::Local<'a, v8::Object>>,
   import_module_dynamically_id: i32,
@@ -1395,7 +1400,7 @@ pub fn op_vm_create_script<'a>(
     filename,
     line_offset,
     column_offset,
-    cached_data,
+    has_cached_data,
     produce_cached_data,
     parsing_context,
     import_module_dynamically_id,
@@ -1492,7 +1497,7 @@ pub fn op_vm_compile_function<'s>(
   filename: v8::Local<'s, v8::Value>,
   line_offset: i32,
   column_offset: i32,
-  #[buffer] cached_data: Option<JsBuffer>,
+  has_cached_data: bool,
   produce_cached_data: bool,
   parsing_context: Option<v8::Local<'s, v8::Object>>,
   context_extensions: Option<v8::Local<'s, v8::Array>>,
@@ -1530,16 +1535,9 @@ pub fn op_vm_compile_function<'s>(
     host_defined_options,
   );
 
-  let mut source = if let Some(cached_data) = cached_data {
-    let cached_data = v8::script_compiler::CachedData::new(&cached_data);
-    v8::script_compiler::Source::new_with_cached_data(
-      source,
-      Some(&origin),
-      cached_data,
-    )
-  } else {
-    v8::script_compiler::Source::new(source, Some(&origin))
-  };
+  // User-supplied `cachedData` is never passed to V8. See
+  // `CACHED_DATA_IGNORED` for why.
+  let mut source = v8::script_compiler::Source::new(source, Some(&origin));
 
   let context_extensions = if let Some(context_extensions) = context_extensions
   {
@@ -1564,11 +1562,7 @@ pub fn op_vm_compile_function<'s>(
     vec![]
   };
 
-  let options = if source.get_cached_data().is_some() {
-    v8::script_compiler::CompileOptions::ConsumeCodeCache
-  } else {
-    v8::script_compiler::CompileOptions::NoCompileOptions
-  };
+  let options = v8::script_compiler::CompileOptions::NoCompileOptions;
 
   v8::tc_scope!(scope, scope);
   let Some(function) = v8::script_compiler::compile_function(
@@ -1599,10 +1593,7 @@ pub fn op_vm_compile_function<'s>(
       v8::ArrayBuffer::with_backing_store(scope, &backing_store.make_shared())
         .into()
     }),
-    cached_data_rejected: source
-      .get_cached_data()
-      .map(|c| c.rejected())
-      .unwrap_or(false),
+    cached_data_rejected: has_cached_data,
     cached_data_produced: cached_data.is_some(),
   })
 }
@@ -1635,13 +1626,11 @@ pub fn op_vm_script_create_cached_data<'s>(
 pub struct ContextifyModule {
   module: v8::TracedReference<v8::Module>,
   context: v8::TracedReference<v8::Context>,
-  // SAFETY invariant: `microtask_queue` aliases the `MicrotaskQueue` owned
-  // by the `ContextifyContext` of `context`. The queue is a separate C++
-  // allocation, but `ContextifyContext` keeps it alive for as long as the
-  // context is reachable, and the `TracedReference<v8::Context>` above
-  // keeps the context reachable for this module's lifetime. Dereferencing
-  // is therefore safe as long as no code path drops the `ContextifyContext`
-  // while a `ContextifyModule` is still live.
+  // SAFETY invariant: `microtask_queue` aliases the queue whose handle is held
+  // by the `ContextifyContext` of `context`. The `TracedReference<v8::Context>`
+  // above keeps that context reachable for this module's lifetime, and a
+  // context keeps its queue alive independently of the handle, so the alias
+  // stays valid even if the owning `ContextifyContext` is collected first.
   microtask_queue: *mut v8::MicrotaskQueue,
   identifier: String,
   /// Map of import specifier -> resolved ContextifyModule wrapper object.
@@ -1845,7 +1834,7 @@ fn resolve_module_context<'s>(
   if let Some(context_object) = context_object {
     let contextify =
       ContextifyContext::from_sandbox_obj(scope, context_object)?;
-    Some((contextify.context(scope), contextify.microtask_queue))
+    Some((contextify.context(scope), contextify.microtask_queue_ptr()))
   } else {
     Some((scope.get_current_context(), std::ptr::null_mut()))
   }

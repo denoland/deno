@@ -1,9 +1,7 @@
+Check [WILDCARD]index.ts
+Check [WILDCARD]index.ts
 Publishing a workspace...
-Check [WILDCARD]index.ts
-Check [WILDCARD]index.ts
 Checking for slow types in the public API...
-Check [WILDCARD]index.ts
-Check [WILDCARD]index.ts
 [UNORDERED_START]
 Simulating publish of @scope/add@1.0.0 with files:
    file:///[WILDLINE]/npm_workspace/add/LICENSE ([WILDLINE])

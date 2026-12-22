@@ -401,12 +401,11 @@ impl ModuleLoader for ExtModuleLoader {
       .ext_code_cache
       .as_ref()
       .map(|cache| cache.get_code_cache_info(specifier, &code, true));
-    ModuleLoadResponse::Sync(Ok(ModuleSource::new(
-      ModuleType::JavaScript,
-      code,
-      specifier,
-      code_cache,
-    )))
+    // Extension sources are runtime-owned.
+    ModuleLoadResponse::Sync(Ok(
+      ModuleSource::new(ModuleType::JavaScript, code, specifier, code_cache)
+        .into_internal(),
+    ))
   }
 
   fn prepare_load(
@@ -509,12 +508,16 @@ impl ModuleLoader for LazyEsmModuleLoader {
         }
       }
     };
-    ModuleLoadResponse::Sync(Ok(ModuleSource::new(
-      ModuleType::JavaScript,
-      ModuleSourceCode::String(source),
-      specifier,
-      None,
-    )))
+    // Lazy ESM sources are embedded in the binary, i.e. runtime-owned.
+    ModuleLoadResponse::Sync(Ok(
+      ModuleSource::new(
+        ModuleType::JavaScript,
+        ModuleSourceCode::String(source),
+        specifier,
+        None,
+      )
+      .into_internal(),
+    ))
   }
 
   fn prepare_load(

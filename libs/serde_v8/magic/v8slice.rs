@@ -97,7 +97,7 @@ where
     f.write_fmt(format_args!(
       "V8Slice({:?} of {} {})",
       self.range,
-      self.store.len(),
+      self.store.byte_length(),
       std::any::type_name::<T>()
     ))
   }
@@ -157,8 +157,10 @@ where
     let Some(ptr) = store.data() else {
       return &[];
     };
-    let clamped_end =
-      std::cmp::min(self.range.end, store.len() / std::mem::size_of::<T>());
+    let clamped_end = std::cmp::min(
+      self.range.end,
+      store.byte_length() / std::mem::size_of::<T>(),
+    );
     let clamped_len = clamped_end.saturating_sub(self.range.start);
     if clamped_len == 0 {
       return &mut [];
@@ -182,8 +184,10 @@ where
     let Some(ptr) = store.data() else {
       return &mut [];
     };
-    let clamped_end =
-      std::cmp::min(self.range.end, store.len() / std::mem::size_of::<T>());
+    let clamped_end = std::cmp::min(
+      self.range.end,
+      store.byte_length() / std::mem::size_of::<T>(),
+    );
     let clamped_len = clamped_end.saturating_sub(self.range.start);
     if clamped_len == 0 {
       return &mut [];
@@ -207,8 +211,10 @@ where
   /// valid length.
   pub fn len(&self) -> usize {
     let store = &self.store;
-    let clamped_end =
-      std::cmp::min(self.range.end, store.len() / std::mem::size_of::<T>());
+    let clamped_end = std::cmp::min(
+      self.range.end,
+      store.byte_length() / std::mem::size_of::<T>(),
+    );
     clamped_end.saturating_sub(self.range.start)
   }
 
@@ -393,6 +399,19 @@ mod tests {
     );
     assert_eq!(slice.len(), len);
     slice
+  }
+
+  // The length must come from the backing store's byte length rather than its
+  // `Deref` slice, which rusty_v8 empties for resizable backing stores.
+  #[test]
+  pub fn test_resizable_backing_store_len() {
+    // Initializes V8.
+    make_slice::<u8>(0);
+    let store = v8::ArrayBuffer::new_resizable_backing_store(16, 64);
+    // SAFETY: the range is within the backing store.
+    let slice = unsafe { V8Slice::<u8>::from_parts(store.into(), 0..16) };
+    assert_eq!(slice.len(), 16);
+    assert_eq!(slice.as_slice().len(), 16);
   }
 
   #[test]

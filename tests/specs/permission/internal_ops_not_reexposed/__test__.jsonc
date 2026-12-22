@@ -1,0 +1,9 @@
+{
+  "tests": {
+    "hidden_ops_stay_hidden": {
+      "args": "run --no-prompt main.ts",
+      "output": "ok\n",
+      "exitCode": 0
+    }
+  }
+}

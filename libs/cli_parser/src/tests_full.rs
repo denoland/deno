@@ -6731,6 +6731,7 @@ fn publish_args() {
     "--allow-dirty",
     "--token=asdf",
     "--set-version=1.0.1",
+    "--cert=example.crt",
   ]);
   assert_eq!(
     r.unwrap(),
@@ -6744,6 +6745,7 @@ fn publish_args() {
         set_version: Some("1.0.1".to_string()),
       }),
       type_check_mode: TypeCheckMode::Local,
+      ca_data: Some(CaData::File("example.crt".to_string())),
       ..Flags::default()
     }
   );

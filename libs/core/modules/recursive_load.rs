@@ -259,8 +259,9 @@ impl RecursiveModuleLoad {
       LoadInit::Side { specifier, .. } => {
         module_map_rc.resolve(specifier, ".", ResolutionKind::Import)
       }
-      LoadInit::DynamicImport(specifier, referrer, _, _) => module_map_rc
-        .resolve(specifier, referrer, ResolutionKind::DynamicImport),
+      LoadInit::DynamicImport(specifier, referrer, _, _) => {
+        module_map_rc.resolve_dynamic_import(None, specifier, referrer)
+      }
     }
   }
 
@@ -576,12 +577,18 @@ impl RecursiveModuleLoad {
           let load_result = if let Some(source_code) =
             module_map_rc.take_lazy_esm_source(resolved_specifier.as_str())
           {
-            Ok(ModuleSource::new(
-              crate::ModuleType::JavaScript,
-              ModuleSourceCode::String(source_code),
-              &resolved_specifier,
-              None,
-            ))
+            // Embedded in the binary, so runtime-owned: mark it internal. A
+            // source with the same name coming from `loader.load` below is
+            // not.
+            Ok(
+              ModuleSource::new(
+                crate::ModuleType::JavaScript,
+                ModuleSourceCode::String(source_code),
+                &resolved_specifier,
+                None,
+              )
+              .into_internal(),
+            )
           } else if module_map_rc
             .has_lazy_esm_source(resolved_specifier.as_str())
             && module_map_rc

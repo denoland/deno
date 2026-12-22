@@ -14,6 +14,7 @@ use crate::error::ExtensionLazyInitCountMismatchError;
 use crate::error::ExtensionLazyInitOrderMismatchError;
 use crate::modules::StaticModuleLoader;
 use crate::op2;
+use crate::runtime::jsrealm::IMM_IDX_COUNT;
 
 #[test]
 fn test_set_format_exception_callback_realms() {
@@ -180,6 +181,52 @@ fn es_snapshot() {
     assert!(test_export.is_string());
     assert_eq!(test_export.to_rust_string_lossy(scope).as_str(), "bar");
   }
+}
+
+/// Regression test for the shared bookkeeping buffers (`tick_info`,
+/// `immediate_info`, `timer_info`): the typed arrays handed to JS for tick /
+/// Node-compat `setImmediate` / timer bookkeeping must be backed by a V8-owned
+/// `BackingStore` (kept alive via `ContextState`'s own `SharedRef`), not by
+/// memory owned by `ContextState` itself. Otherwise, a `SharedRef`/view that
+/// outlives this realm's isolate -- e.g. because the underlying `ArrayBuffer`
+/// was transferred to another worker before this one terminated -- would be
+/// left pointing at freed memory.
+///
+/// These buffers are only reachable from JS via deno_core/Node internals (the
+/// setters are deleted off `Deno.core` right after bootstrap), so this is a
+/// Rust-only test exercising `ContextState` directly rather than adding a new
+/// public route to it.
+#[test]
+fn bookkeeping_backing_stores_outlive_isolate() {
+  let runtime = JsRuntime::new(RuntimeOptions::default());
+  let state = runtime.main_realm().0.state();
+
+  // `store_js_callbacks` (run as part of bootstrapping in `JsRuntime::new`)
+  // must have installed all three backing stores by now.
+  assert!(state.tick_info.borrow().is_some());
+  assert!(state.immediate_info.borrow().is_some());
+  assert!(state.timer_info.borrow().is_some());
+  assert!(!state.has_tick_scheduled());
+  assert!(!state.has_rejection_to_warn());
+  assert_eq!(state.immediate_info(IMM_IDX_COUNT), 0);
+
+  // A Rust write through the V8-owned store must be observable by a Rust read
+  // through the same store.
+  state.set_rejection_to_warn();
+  assert!(state.has_rejection_to_warn());
+
+  // Dropping the runtime disposes of its isolate and this realm's
+  // `ContextState` (modulo our own `Rc` keeping it around). Before the fix,
+  // these buffers pointed into memory owned by `ContextState`, so a reference
+  // outliving the runtime -- exactly what `state` is here -- would dangle.
+  // With V8-allocated backing stores held via `SharedRef`, reading through
+  // them afterwards must remain safe.
+  drop(runtime);
+
+  assert_eq!(state.immediate_info(IMM_IDX_COUNT), 0);
+  assert!(state.has_rejection_to_warn());
+  assert!(state.tick_info.borrow().is_some());
+  assert!(state.timer_info.borrow().is_some());
 }
 
 #[test]
