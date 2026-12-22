@@ -1053,16 +1053,16 @@ internals.__initWorkerThreads = (
       globalThis.dispatchEvent,
       globalThis,
     );
-    // Callbacks registered through parentPort, to tell them apart from the
-    // other listeners on globalThis.
-    const portCallbacks = new SafeWeakSet();
+    // Callbacks registered through parentPort for each event name, to tell
+    // them apart from the other listeners on globalThis.
+    const portCallbacks = ObjectCreate(null);
     const getPortListeners = (name: string) =>
       ArrayPrototypeFilter(
         globalThis[eventTargetData]?.listeners[name] ?? [],
-        (l) => portCallbacks.has(l.callback),
+        (l) => portCallbacks[name]?.has(l.callback),
       );
     let closed = false;
-    let stdinOpen = false;
+    let isReadingStdin = () => false;
 
     parentPort = ObjectCreate(MessagePort.prototype) as ParentPort;
     // There is no message port resource behind parentPort.
@@ -1074,12 +1074,25 @@ internals.__initWorkerThreads = (
       enumerable: false,
     });
     parentPort.postMessage = function (message, transferOrOptions?) {
-      if (closed) return;
+      if (closed) {
+        // The message is dropped, but uncloneable values still throw.
+        // shortcut: transferables are neither validated nor detached, handle
+        // them if code turns up that relies on it.
+        if (transferOrOptions == null) {
+          serializeMessageData(message, (err) => {
+            throw new DOMException(err, "DataCloneError");
+          });
+        }
+        return;
+      }
       return nativePostMessage(message, transferOrOptions);
     };
     parentPort.addEventListener = function (name, listener, options?) {
       nativeAddEventListener(name, listener, options);
-      if (listener) portCallbacks.add(listener);
+      if (listener) {
+        portCallbacks[name] ??= new SafeWeakSet();
+        portCallbacks[name].add(listener);
+      }
     };
     parentPort.removeEventListener = function (name, listener, options?) {
       nativeRemoveEventListener(name, listener, options);
@@ -1218,13 +1231,14 @@ internals.__initWorkerThreads = (
               // deno-lint-ignore deno-internal/prefer-primordials
               workerStdin.push(null);
               nativeRemoveEventListener("message", stdinHandler);
-              stdinOpen = false;
-              if (closed) parentPort.unref();
+              isReadingStdin = () => false;
               ev.stopImmediatePropagation();
             }
           };
           nativeAddEventListener("message", stdinHandler);
-          stdinOpen = true;
+          isReadingStdin = () =>
+            workerStdin.readableFlowing === true ||
+            workerStdin.listenerCount("readable") > 0;
         }
 
         // Forward stdout writes to the parent so worker.stdout
@@ -1378,7 +1392,11 @@ internals.__initWorkerThreads = (
           "message",
           (ev) => ev.stopImmediatePropagation(),
         );
-        if (!stdinOpen) parentPort.unref();
+        // From now on only a stdin that is being read keeps the worker alive.
+        ObjectDefineProperty(globalThis, unrefParentPort, {
+          __proto__: null,
+          get: () => !isReadingStdin(),
+        });
         parentPort.emit("close");
       });
     };
@@ -1387,6 +1405,7 @@ internals.__initWorkerThreads = (
       parentPort.emit("close");
     });
     parentPort.unref = () => {
+      if (closed) return;
       parentPort[unrefParentPort] = true;
       // Also set on globalThis so runtime/js/99_main.js event loop
       // check (globalThis[unrefParentPort]) still works.

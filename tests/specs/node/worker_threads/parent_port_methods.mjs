@@ -23,7 +23,8 @@ function run(code, { input = [], stdin } = {}) {
       setTimeout(() => resolve({ messages, errors, stdout, exitCode }), 50);
     });
     for (const message of input) worker.postMessage(message);
-    if (stdin !== undefined) {
+    // `stdin: null` leaves stdin open.
+    if (stdin) {
       setTimeout(() => worker.stdin.end(stdin), 200);
     }
   });
@@ -86,6 +87,36 @@ assert.deepStrictEqual(
   },
 );
 
+// the same function can be a parentPort and a globalThis listener
+assert.deepStrictEqual(
+  await run(
+    `
+  const listener = () => {};
+  parentPort.addEventListener("a", listener);
+  globalThis.addEventListener?.("b", listener);
+  parentPort.postMessage(parentPort.listenerCount("a"));
+  parentPort.postMessage(parentPort.listenerCount("b"));
+  `,
+  ),
+  { messages: [1, 0], errors: [], stdout: "", exitCode: 0 },
+);
+
+// postMessage() still throws for uncloneable values after close()
+assert.deepStrictEqual(
+  await run(
+    `
+  parentPort.close();
+  parentPort.postMessage("dropped");
+  try {
+    parentPort.postMessage(() => {});
+  } catch (error) {
+    print(error.name);
+  }
+  `,
+  ),
+  { messages: [], errors: [], stdout: "DataCloneError\n", exitCode: 0 },
+);
+
 // close() lets the worker exit
 assert.deepStrictEqual(
   await run(
@@ -140,6 +171,18 @@ assert.deepStrictEqual(
     stdout: "stdin data\nstdin end\n",
     exitCode: 0,
   },
+);
+
+// close() lets the worker exit when stdin is open but not being read
+assert.deepStrictEqual(
+  await run(
+    `
+  parentPort.on("message", () => {});
+  parentPort.close();
+  `,
+    { stdin: null },
+  ),
+  { messages: [], errors: [], stdout: "", exitCode: 0 },
 );
 
 // errors in emit() are uncaught
