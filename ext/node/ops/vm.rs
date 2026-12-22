@@ -9,7 +9,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use deno_core::JsBuffer;
 use deno_core::ToV8;
 use deno_core::convert::FromV8 as ConvertFromV8;
 use deno_core::op2;
@@ -74,6 +73,15 @@ unsafe impl v8::cppgc::GarbageCollected for ContextifyScript {
   }
 }
 
+// CACHED_DATA_IGNORED: `cachedData` passed to `vm.Script` and
+// `vm.compileFunction` is ignored and always reported as rejected.
+//
+// V8 trusts code cache contents: bytecode is not verified when deserialized.
+// Since `produceCachedData` gives JS code a valid cache to start from, an
+// attacker can edit the bytecode and feed it back, corrupting native memory and
+// escaping the permission sandbox. Reporting the cache as rejected is a valid
+// Node.js outcome (e.g. after a V8 upgrade), so callers fall back to compiling
+// from source.
 impl ContextifyScript {
   #[allow(clippy::too_many_arguments, reason = "internal code")]
   fn create<'s>(
@@ -82,7 +90,7 @@ impl ContextifyScript {
     filename: v8::Local<'s, v8::Value>,
     line_offset: i32,
     column_offset: i32,
-    cached_data: Option<JsBuffer>,
+    has_cached_data: bool,
     produce_cached_data: bool,
     parsing_context: Option<v8::Local<'s, v8::Object>>,
     import_module_dynamically_id: i32,
@@ -122,22 +130,10 @@ impl ContextifyScript {
       host_defined_options,
     );
 
-    let mut source = if let Some(cached_data) = cached_data {
-      let cached_data = v8::script_compiler::CachedData::new(&cached_data);
-      v8::script_compiler::Source::new_with_cached_data(
-        source,
-        Some(&origin),
-        cached_data,
-      )
-    } else {
-      v8::script_compiler::Source::new(source, Some(&origin))
-    };
-
-    let options = if source.get_cached_data().is_some() {
-      v8::script_compiler::CompileOptions::ConsumeCodeCache
-    } else {
-      v8::script_compiler::CompileOptions::NoCompileOptions
-    };
+    // User-supplied `cachedData` is never passed to V8. See
+    // `CACHED_DATA_IGNORED` for why.
+    let mut source = v8::script_compiler::Source::new(source, Some(&origin));
+    let options = v8::script_compiler::CompileOptions::NoCompileOptions;
 
     v8::tc_scope!(scope, scope);
 
@@ -170,10 +166,7 @@ impl ContextifyScript {
         v8::ArrayBuffer::with_backing_store(scope, &backing_store.make_shared())
           .into()
       }),
-      cached_data_rejected: source
-        .get_cached_data()
-        .map(|c| c.rejected())
-        .unwrap_or(false),
+      cached_data_rejected: has_cached_data,
       cached_data_produced: cached_data.is_some(),
     })
   }
@@ -1396,7 +1389,7 @@ pub fn op_vm_create_script<'a>(
   filename: v8::Local<'a, v8::Value>,
   line_offset: i32,
   column_offset: i32,
-  #[buffer] cached_data: Option<JsBuffer>,
+  has_cached_data: bool,
   produce_cached_data: bool,
   parsing_context: Option<v8::Local<'a, v8::Object>>,
   import_module_dynamically_id: i32,
@@ -1407,7 +1400,7 @@ pub fn op_vm_create_script<'a>(
     filename,
     line_offset,
     column_offset,
-    cached_data,
+    has_cached_data,
     produce_cached_data,
     parsing_context,
     import_module_dynamically_id,
@@ -1504,7 +1497,7 @@ pub fn op_vm_compile_function<'s>(
   filename: v8::Local<'s, v8::Value>,
   line_offset: i32,
   column_offset: i32,
-  #[buffer] cached_data: Option<JsBuffer>,
+  has_cached_data: bool,
   produce_cached_data: bool,
   parsing_context: Option<v8::Local<'s, v8::Object>>,
   context_extensions: Option<v8::Local<'s, v8::Array>>,
@@ -1542,16 +1535,9 @@ pub fn op_vm_compile_function<'s>(
     host_defined_options,
   );
 
-  let mut source = if let Some(cached_data) = cached_data {
-    let cached_data = v8::script_compiler::CachedData::new(&cached_data);
-    v8::script_compiler::Source::new_with_cached_data(
-      source,
-      Some(&origin),
-      cached_data,
-    )
-  } else {
-    v8::script_compiler::Source::new(source, Some(&origin))
-  };
+  // User-supplied `cachedData` is never passed to V8. See
+  // `CACHED_DATA_IGNORED` for why.
+  let mut source = v8::script_compiler::Source::new(source, Some(&origin));
 
   let context_extensions = if let Some(context_extensions) = context_extensions
   {
@@ -1576,11 +1562,7 @@ pub fn op_vm_compile_function<'s>(
     vec![]
   };
 
-  let options = if source.get_cached_data().is_some() {
-    v8::script_compiler::CompileOptions::ConsumeCodeCache
-  } else {
-    v8::script_compiler::CompileOptions::NoCompileOptions
-  };
+  let options = v8::script_compiler::CompileOptions::NoCompileOptions;
 
   v8::tc_scope!(scope, scope);
   let Some(function) = v8::script_compiler::compile_function(
@@ -1611,10 +1593,7 @@ pub fn op_vm_compile_function<'s>(
       v8::ArrayBuffer::with_backing_store(scope, &backing_store.make_shared())
         .into()
     }),
-    cached_data_rejected: source
-      .get_cached_data()
-      .map(|c| c.rejected())
-      .unwrap_or(false),
+    cached_data_rejected: has_cached_data,
     cached_data_produced: cached_data.is_some(),
   })
 }

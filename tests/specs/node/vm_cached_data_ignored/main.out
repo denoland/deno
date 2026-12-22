@@ -1,0 +1,6 @@
+fn produced: true
+fn rejected: true result: 42
+script produced: true
+script rejected: true result: 42
+valid cache rejected: true
+no cache rejected: false
