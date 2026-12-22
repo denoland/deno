@@ -650,9 +650,9 @@ Deno.test({
         eval: true,
       },
     );
-    // parentPort is a delegate object that forwards to globalThis,
-    // so it is not an instance of EventTarget or EventEmitter.
-    assertEquals((await once(worker, "message"))[0], false);
+    // parentPort is a MessagePort, so it is an instance of EventTarget but
+    // not of EventEmitter.
+    assertEquals((await once(worker, "message"))[0], true);
     assertEquals((await once(worker, "message"))[0], false);
     assert(worker instanceof EventEmitter);
     assert(!(worker instanceof EventTarget));

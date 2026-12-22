@@ -88,6 +88,12 @@
       "output": "postMessage isolation: post_message_ok\nno double delivery: count:1\n",
       "exitCode": 0
     },
+    "parent_port_methods": {
+      // Test for https://github.com/denoland/deno/issues/37358
+      "args": "run --quiet parent_port_methods.mjs",
+      "output": "[WILDCARD]ok\n",
+      "exitCode": 0
+    },
     "worker_message_source": {
       // Test for https://github.com/denoland/deno/issues/35369
       // `process.on('workerMessage', (value, source))` must receive the

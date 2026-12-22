@@ -40,6 +40,9 @@ const {
   setMessagePortId,
   unrefParentPort,
 } = core.loadExtScript("ext:deno_web/13_message_port.js");
+const { Event, eventTargetData } = core.loadExtScript(
+  "ext:deno_web/02_event.js",
+);
 const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
 const { notImplemented } = core.loadExtScript("ext:deno_node/_utils.ts");
 const {
@@ -77,6 +80,7 @@ const { untransferableSymbol } = core.loadExtScript(
 const lazyProcess = core.createLazyLoader("node:process");
 const lazyUrl = core.createLazyLoader("node:url");
 const lazyModule = core.createLazyLoader("node:module");
+const lazyTimers = core.createLazyLoader("node:timers");
 
 // Eagerly bind: node:process is in the eager ESM bundle so this is cheap, and
 // it's used pervasively throughout this module. `Readable`/`Writable`,
@@ -86,6 +90,7 @@ const lazyModule = core.createLazyLoader("node:module");
 const {
   ArrayBufferIsView,
   ArrayIsArray,
+  ArrayPrototypeFilter,
   ArrayPrototypeIndexOf,
   ArrayPrototypePush,
   ArrayPrototypeSlice,
@@ -113,6 +118,7 @@ const {
   SafeMap,
   SafeRegExp,
   SafeSet,
+  SafeWeakSet,
   String,
   StringPrototypeIndexOf,
   StringPrototypeSlice,
@@ -966,15 +972,18 @@ interface ParentPort extends NodeEventTarget {
   removeEventListener(
     name: string,
     listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
   ): void;
   onmessage: ((ev: Event) => void) | null;
-  // deno-lint-ignore no-explicit-any
-  emit(...args: any[]): any;
-  removeAllListeners(): void;
+  dispatchEvent(event: Event): boolean;
+  start(): void;
+  close(cb?: () => void): void;
+  emit(eventName: string, arg?: unknown): boolean;
+  removeAllListeners(eventName?: string): ParentPort;
   setMaxListeners(n: number): void;
   getMaxListeners(): number;
   eventNames(): string[];
-  listenerCount(): number;
+  listenerCount(eventName: string): number;
   unref(): void;
   ref(): void;
   [key: symbol]: unknown;
@@ -1040,33 +1049,42 @@ internals.__initWorkerThreads = (
       globalThis.removeEventListener,
       globalThis,
     );
-    // Track message listener count to prevent double delivery.
-    // When parentPort message listeners exist, suppress the web IDL
-    // onmessage handler (globalThis.onmessage) since both would fire
-    // for the same MessageEvent.
-    let messageListenerCount = 0;
-    // Track Web API message listeners to prevent underflow on
-    // double-remove (same concern as the Node-style off() path).
-    const webMessageListeners = new SafeSet();
+    const nativeDispatchEvent = FunctionPrototypeBind(
+      globalThis.dispatchEvent,
+      globalThis,
+    );
+    // Callbacks registered through parentPort, to tell them apart from the
+    // other listeners on globalThis.
+    const portCallbacks = new SafeWeakSet();
+    const getPortListeners = (name: string) =>
+      ArrayPrototypeFilter(
+        globalThis[eventTargetData]?.listeners[name] ?? [],
+        (l) => portCallbacks.has(l.callback),
+      );
+    let closed = false;
+    let stdinOpen = false;
 
-    parentPort = ObjectCreate(null) as ParentPort;
+    parentPort = ObjectCreate(MessagePort.prototype) as ParentPort;
+    // There is no message port resource behind parentPort.
+    setMessagePortId(parentPort, null);
+    // Keep patchMessagePortIfFound() from overwriting the methods below.
+    ObjectDefineProperty(parentPort, nodePortListenersSymbol, {
+      __proto__: null,
+      value: parentPortListeners,
+      enumerable: false,
+    });
     parentPort.postMessage = function (message, transferOrOptions?) {
+      if (closed) return;
       return nativePostMessage(message, transferOrOptions);
     };
     parentPort.addEventListener = function (name, listener, options?) {
       nativeAddEventListener(name, listener, options);
-      if (name === "message" && !webMessageListeners.has(listener)) {
-        webMessageListeners.add(listener);
-        messageListenerCount++;
-      }
+      if (listener) portCallbacks.add(listener);
     };
-    parentPort.removeEventListener = function (name, listener) {
-      nativeRemoveEventListener(name, listener);
-      if (name === "message" && webMessageListeners.has(listener)) {
-        webMessageListeners.delete(listener);
-        messageListenerCount--;
-      }
+    parentPort.removeEventListener = function (name, listener, options?) {
+      nativeRemoveEventListener(name, listener, options);
     };
+    parentPort.dispatchEvent = nativeDispatchEvent;
     // Delegate parentPort.onmessage to globalThis.onmessage so that
     // setting parentPort.onmessage = handler works like the old code
     // where parentPort === globalThis.
@@ -1107,7 +1125,9 @@ internals.__initWorkerThreads = (
           // Add forwarder only when a handler is set
           if (typeof handler === "function") {
             onmessageForwarder = (ev: Event) => {
-              if (messageListenerCount > 0) return;
+              // parentPort message listeners take precedence, to prevent
+              // double delivery of the same MessageEvent.
+              if (getPortListeners("message").length > 0) return;
               if (typeof storedOnmessage === "function") {
                 storedOnmessage(ev);
               }
@@ -1197,11 +1217,14 @@ internals.__initWorkerThreads = (
             } else if (isWorkerStdinEndMsg(msg)) {
               // deno-lint-ignore deno-internal/prefer-primordials
               workerStdin.push(null);
-              parentPort.removeEventListener("message", stdinHandler);
+              nativeRemoveEventListener("message", stdinHandler);
+              stdinOpen = false;
+              if (closed) parentPort.unref();
               ev.stopImmediatePropagation();
             }
           };
-          parentPort.addEventListener("message", stdinHandler);
+          nativeAddEventListener("message", stdinHandler);
+          stdinOpen = true;
         }
 
         // Forward stdout writes to the parent so worker.stdout
@@ -1215,7 +1238,7 @@ internals.__initWorkerThreads = (
           encoding,
           callback,
         ) {
-          parentPort.postMessage({
+          nativePostMessage({
             type: "WORKER_STDOUT",
             data: chunk,
           });
@@ -1239,7 +1262,7 @@ internals.__initWorkerThreads = (
           encoding,
           callback,
         ) {
-          parentPort.postMessage({
+          nativePostMessage({
             type: "WORKER_STDERR",
             data: chunk,
           });
@@ -1265,7 +1288,6 @@ internals.__initWorkerThreads = (
         if (wrapper !== undefined) {
           nativeRemoveEventListener(name, wrapper);
           map.delete(listener);
-          if (name === "message") messageListenerCount--;
         }
       }
       return parentPort;
@@ -1287,8 +1309,7 @@ internals.__initWorkerThreads = (
         return listener(message);
       };
       map.set(listener, _listener);
-      nativeAddEventListener(name, _listener);
-      if (name === "message") messageListenerCount++;
+      parentPort.addEventListener(name, _listener);
       return parentPort;
     };
 
@@ -1300,26 +1321,67 @@ internals.__initWorkerThreads = (
       // deno-lint-ignore no-explicit-any
       const _listener = (ev: any) => {
         map.delete(listener);
-        if (name === "message") messageListenerCount--;
         const message = ev.data;
         patchMessagePortIfFound(message);
         return listener(message);
       };
       map.set(listener, _listener);
-      nativeAddEventListener(name, _listener, { once: true });
-      if (name === "message") messageListenerCount++;
+      parentPort.addEventListener(name, _listener, { once: true });
       return parentPort;
     };
 
     // mocks
     parentPort.setMaxListeners = () => {};
     parentPort.getMaxListeners = () => Infinity;
-    parentPort.eventNames = () => [""];
-    parentPort.listenerCount = () => 0;
 
-    parentPort.emit = () => notImplemented("parentPort.emit");
-    parentPort.removeAllListeners = () =>
-      notImplemented("parentPort.removeAllListeners");
+    parentPort.listenerCount = (name) => getPortListeners(name).length;
+    parentPort.eventNames = () =>
+      ArrayPrototypeFilter(
+        ObjectKeys(globalThis[eventTargetData]?.listeners ?? {}),
+        (name) => getPortListeners(name).length > 0,
+      );
+    // Like Node's NodeEventTarget, only the first argument is passed on.
+    parentPort.emit = (name, arg?) => {
+      const hasListeners = getPortListeners(name).length > 0;
+      const event = new Event(name);
+      event.data = arg;
+      nativeDispatchEvent(event);
+      return hasListeners;
+    };
+    parentPort.removeAllListeners = (name?) => {
+      const names = name === undefined ? parentPort.eventNames() : [name];
+      for (let i = 0; i < names.length; i++) {
+        const listeners = getPortListeners(names[i]);
+        for (let j = 0; j < listeners.length; j++) {
+          const { callback, options } = listeners[j];
+          nativeRemoveEventListener(names[i], callback, options);
+        }
+        delete parentPortListeners[names[i]];
+      }
+      return parentPort;
+    };
+
+    // Messages are always being received, so there is nothing to start.
+    parentPort.start = () => {};
+    parentPort.close = (cb?) => {
+      if (typeof cb === "function") parentPort.once("close", cb);
+      if (closed) return;
+      closed = true;
+      // Deferred so that messages that are already queued are still
+      // delivered, like in Node.
+      lazyTimers().setImmediate(() => {
+        parentPort.removeAllListeners("message");
+        parentPort.onmessage = null;
+        // Runs before any listener added from now on, but after the stdin
+        // handler, which shares the channel and must keep working.
+        nativeAddEventListener(
+          "message",
+          (ev) => ev.stopImmediatePropagation(),
+        );
+        if (!stdinOpen) parentPort.unref();
+        parentPort.emit("close");
+      });
+    };
 
     nativeAddEventListener("offline", () => {
       parentPort.emit("close");
@@ -1331,6 +1393,7 @@ internals.__initWorkerThreads = (
       globalThis[unrefParentPort] = true;
     };
     parentPort.ref = () => {
+      if (closed) return;
       parentPort[unrefParentPort] = false;
       globalThis[unrefParentPort] = false;
     };
