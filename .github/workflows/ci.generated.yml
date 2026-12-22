@@ -63,7 +63,7 @@ jobs:
     needs:
       - pre_build
     if: needs.pre_build.outputs.skip_build != 'true' && needs.pre_build.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: '${{ vars.DENO_FULL_CI == ''1'' && ''ubuntu-24.04-xl'' || ''ubuntu-24.04'' }}'
     timeout-minutes: 240
     defaults:
       run:
@@ -692,13 +692,13 @@ jobs:
           which curl
           cat /etc/hosts
           rm ~/.curlrc || true
-      - if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+      - if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         run: echo $GITHUB_WORKSPACE/third_party/prebuilt/mac >> $GITHUB_PATH
       - name: Install Deno
         uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
-        if: '(!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'') || (!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1''))'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         with:
           deno-version: v2.x
       - name: Restore cache cargo home
@@ -799,19 +799,19 @@ jobs:
           du -h deno.symcache
           du -h target/release/deno
       - name: Install rust-codesign
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         run: ./tools/install_prebuilt.js rcodesign
       - name: Pre-release (mac)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         env:
           APPLE_CODESIGN_KEY: '${{ secrets.APPLE_CODESIGN_KEY }}'
           APPLE_CODESIGN_PASSWORD: '${{ secrets.APPLE_CODESIGN_PASSWORD }}'
         run: |-
           target/release/deno -A tools/release/create_symcache.ts target/release/deno-x86_64-apple-darwin.symcache
           strip -x -S target/release/deno
-          if [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* || ( "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REPOSITORY" == "denoland/deno" ) ]]; then
             echo "Key is $(echo $APPLE_CODESIGN_KEY | base64 -d | wc -c) bytes"
             rcodesign sign target/release/deno --code-signature-flags=runtime --p12-password="$APPLE_CODESIGN_PASSWORD" --p12-file=<(echo $APPLE_CODESIGN_KEY | base64 -d) --entitlements-xml-file=cli/entitlements.plist
           fi
@@ -842,10 +842,10 @@ jobs:
           restore_v8_runtimes
           trap - EXIT
       - name: Build bsdiff helper
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: cargo build --release -p bsdiff_helper
       - name: Generate delta patch (mac)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           TARGET="x86_64-apple-darwin"
           PREV_VERSION=$(curl -sf https://dl.deno.land/release-latest.txt | tr -d "v\n") || true
@@ -902,7 +902,7 @@ jobs:
           path: target/release/test_server
           retention-days: 3
       - name: Upload release to dl.deno.land
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && startsWith(github.ref, ''refs/tags/'') && github.repository == ''denoland/deno'''
         env:
           AWS_ACCESS_KEY_ID: '${{ vars.S3_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.S3_SECRET_ACCESS_KEY }}'
@@ -914,13 +914,13 @@ jobs:
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.symcache"
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.bsdiff"
       - name: Create release notes
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           export PATH=$PATH:$(pwd)/target/release
           ./tools/release/05_create_release_notes.ts
       - name: Upload release to GitHub
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
@@ -972,6 +972,19 @@ jobs:
             target/release/deno-*.bsdiff
             target/release/deno-*.bsdiff.sha256sum
           body_path: target/release/release-notes.md
+          draft: true
+          prerelease: '${{ contains(github.ref_name, ''-'') }}'
+      - name: Upload remaining release files to GitHub
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'') && github.repository != ''denoland/deno'''
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        with:
+          files: |-
+            target/release/*.zip
+            target/release/*.sha256sum
+            target/release/*.symcache
+            target/release/*.bsdiff
           draft: true
           prerelease: '${{ contains(github.ref_name, ''-'') }}'
   test-release-macos-x86_64:
@@ -1914,19 +1927,19 @@ jobs:
           du -h deno.symcache
           du -h target/release/deno
       - name: Install rust-codesign
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         run: ./tools/install_prebuilt.js rcodesign
       - name: Pre-release (mac)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         env:
           APPLE_CODESIGN_KEY: '${{ secrets.APPLE_CODESIGN_KEY }}'
           APPLE_CODESIGN_PASSWORD: '${{ secrets.APPLE_CODESIGN_PASSWORD }}'
         run: |-
           target/release/deno -A tools/release/create_symcache.ts target/release/deno-aarch64-apple-darwin.symcache
           strip -x -S target/release/deno
-          if [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* || ( "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REPOSITORY" == "denoland/deno" ) ]]; then
             echo "Key is $(echo $APPLE_CODESIGN_KEY | base64 -d | wc -c) bytes"
             rcodesign sign target/release/deno --code-signature-flags=runtime --p12-password="$APPLE_CODESIGN_PASSWORD" --p12-file=<(echo $APPLE_CODESIGN_KEY | base64 -d) --entitlements-xml-file=cli/entitlements.plist
           fi
@@ -1957,10 +1970,10 @@ jobs:
           restore_v8_runtimes
           trap - EXIT
       - name: Build bsdiff helper
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: cargo build --release -p bsdiff_helper
       - name: Generate delta patch (mac)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           TARGET="aarch64-apple-darwin"
           PREV_VERSION=$(curl -sf https://dl.deno.land/release-latest.txt | tr -d "v\n") || true
@@ -2017,7 +2030,7 @@ jobs:
           path: target/release/test_server
           retention-days: 3
       - name: Upload release to dl.deno.land
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && startsWith(github.ref, ''refs/tags/'') && github.repository == ''denoland/deno'''
         env:
           AWS_ACCESS_KEY_ID: '${{ vars.S3_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.S3_SECRET_ACCESS_KEY }}'
@@ -2029,13 +2042,13 @@ jobs:
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.symcache"
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.bsdiff"
       - name: Create release notes
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           export PATH=$PATH:$(pwd)/target/release
           ./tools/release/05_create_release_notes.ts
       - name: Upload release to GitHub
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
@@ -2087,6 +2100,19 @@ jobs:
             target/release/deno-*.bsdiff
             target/release/deno-*.bsdiff.sha256sum
           body_path: target/release/release-notes.md
+          draft: true
+          prerelease: '${{ contains(github.ref_name, ''-'') }}'
+      - name: Upload remaining release files to GitHub
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'') && github.repository != ''denoland/deno'''
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        with:
+          files: |-
+            target/release/*.zip
+            target/release/*.sha256sum
+            target/release/*.symcache
+            target/release/*.bsdiff
           draft: true
           prerelease: '${{ contains(github.ref_name, ''-'') }}'
   test-release-macos-aarch64:
@@ -2922,7 +2948,7 @@ jobs:
           du -h target/release/deno
       - name: Authenticate with Azure (windows)
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && ((github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))) || (vars.DENO_FULL_CI == ''1'' && startsWith(github.ref, ''refs/tags/'')))'
         with:
           client-id: '${{ secrets.AZURE_CLIENT_ID }}'
           tenant-id: '${{ secrets.AZURE_TENANT_ID }}'
@@ -2930,7 +2956,7 @@ jobs:
           enable-AzPSSession: true
       - name: Code sign deno.exe (windows)
         uses: Azure/artifact-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && ((github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))) || (vars.DENO_FULL_CI == ''1'' && startsWith(github.ref, ''refs/tags/'')))'
         with:
           endpoint: 'https://eus.codesigning.azure.net/'
           trusted-signing-account-name: deno-cli-code-signing
@@ -2949,14 +2975,14 @@ jobs:
           exclude-azure-cli-credential: false
           cache-dependencies: false
       - name: Verify signature (windows)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && ((github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))) || (vars.DENO_FULL_CI == ''1'' && startsWith(github.ref, ''refs/tags/'')))'
         shell: pwsh
         run: |-
           $SignTool = Get-ChildItem -Path "C:\Program Files*\Windows Kits\*\bin\*\x64\signtool.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           $SignToolPath = $SignTool.FullName
           & $SignToolPath verify /pa /v target\release\deno.exe
       - name: Pre-release (windows)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         shell: pwsh
         run: |-
           Get-FileHash target/release/deno.exe -Algorithm SHA256 | Format-List > target/release/deno-x86_64-pc-windows-msvc.sha256sum
@@ -2983,10 +3009,10 @@ jobs:
           }
           target/release/deno.exe -A tools/release/create_symcache.ts target/release/deno-x86_64-pc-windows-msvc.symcache
       - name: Build bsdiff helper
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: cargo build --release -p bsdiff_helper
       - name: Generate delta patch (windows)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         shell: pwsh
         run: |-
           $Target = "x86_64-pc-windows-msvc"
@@ -3045,7 +3071,7 @@ jobs:
           path: target/release/test_server.exe
           retention-days: 3
       - name: Upload release to dl.deno.land
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && startsWith(github.ref, ''refs/tags/'') && github.repository == ''denoland/deno'''
         env:
           AWS_ACCESS_KEY_ID: '${{ vars.S3_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.S3_SECRET_ACCESS_KEY }}'
@@ -3057,13 +3083,13 @@ jobs:
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.symcache"
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.bsdiff"
       - name: Create release notes
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           export PATH=$PATH:$(pwd)/target/release
           ./tools/release/05_create_release_notes.ts
       - name: Upload release to GitHub
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
@@ -3115,6 +3141,19 @@ jobs:
             target/release/deno-*.bsdiff
             target/release/deno-*.bsdiff.sha256sum
           body_path: target/release/release-notes.md
+          draft: true
+          prerelease: '${{ contains(github.ref_name, ''-'') }}'
+      - name: Upload remaining release files to GitHub
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'') && github.repository != ''denoland/deno'''
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        with:
+          files: |-
+            target/release/*.zip
+            target/release/*.sha256sum
+            target/release/*.symcache
+            target/release/*.bsdiff
           draft: true
           prerelease: '${{ contains(github.ref_name, ''-'') }}'
   test-release-windows-x86_64:
@@ -3808,7 +3847,7 @@ jobs:
           du -h target/release/deno
       - name: Authenticate with Azure (windows)
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && ((github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))) || (vars.DENO_FULL_CI == ''1'' && startsWith(github.ref, ''refs/tags/'')))'
         with:
           client-id: '${{ secrets.AZURE_CLIENT_ID }}'
           tenant-id: '${{ secrets.AZURE_TENANT_ID }}'
@@ -3816,7 +3855,7 @@ jobs:
           enable-AzPSSession: true
       - name: Code sign deno.exe (windows)
         uses: Azure/artifact-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && ((github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))) || (vars.DENO_FULL_CI == ''1'' && startsWith(github.ref, ''refs/tags/'')))'
         with:
           endpoint: 'https://eus.codesigning.azure.net/'
           trusted-signing-account-name: deno-cli-code-signing
@@ -3835,14 +3874,14 @@ jobs:
           exclude-azure-cli-credential: false
           cache-dependencies: false
       - name: Verify signature (windows)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && ((github.repository == ''denoland/deno'' && (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/''))) || (vars.DENO_FULL_CI == ''1'' && startsWith(github.ref, ''refs/tags/'')))'
         shell: pwsh
         run: |-
           $SignTool = Get-ChildItem -Path "C:\Program Files*\Windows Kits\*\bin\*\x64\signtool.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           $SignToolPath = $SignTool.FullName
           & $SignToolPath verify /pa /v target\release\deno.exe
       - name: Pre-release (windows)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         shell: pwsh
         run: |-
           Get-FileHash target/release/deno.exe -Algorithm SHA256 | Format-List > target/release/deno-aarch64-pc-windows-msvc.sha256sum
@@ -3869,10 +3908,10 @@ jobs:
           }
           target/release/deno.exe -A tools/release/create_symcache.ts target/release/deno-aarch64-pc-windows-msvc.symcache
       - name: Build bsdiff helper
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: cargo build --release -p bsdiff_helper
       - name: Generate delta patch (windows)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         shell: pwsh
         run: |-
           $Target = "aarch64-pc-windows-msvc"
@@ -3931,7 +3970,7 @@ jobs:
           path: target/release/test_server.exe
           retention-days: 3
       - name: Upload release to dl.deno.land
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && startsWith(github.ref, ''refs/tags/'') && github.repository == ''denoland/deno'''
         env:
           AWS_ACCESS_KEY_ID: '${{ vars.S3_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.S3_SECRET_ACCESS_KEY }}'
@@ -3943,13 +3982,13 @@ jobs:
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.symcache"
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.bsdiff"
       - name: Create release notes
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           export PATH=$PATH:$(pwd)/target/release
           ./tools/release/05_create_release_notes.ts
       - name: Upload release to GitHub
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
@@ -4001,6 +4040,19 @@ jobs:
             target/release/deno-*.bsdiff
             target/release/deno-*.bsdiff.sha256sum
           body_path: target/release/release-notes.md
+          draft: true
+          prerelease: '${{ contains(github.ref_name, ''-'') }}'
+      - name: Upload remaining release files to GitHub
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'') && github.repository != ''denoland/deno'''
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        with:
+          files: |-
+            target/release/*.zip
+            target/release/*.sha256sum
+            target/release/*.symcache
+            target/release/*.bsdiff
           draft: true
           prerelease: '${{ contains(github.ref_name, ''-'') }}'
   test-release-windows-aarch64:
@@ -4202,7 +4254,7 @@ jobs:
     needs:
       - pre_build
     if: needs.pre_build.outputs.skip_build != 'true' && needs.pre_build.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: '${{ vars.DENO_FULL_CI == ''1'' && ''ubuntu-24.04-xl'' || ''ubuntu-24.04'' }}'
     environment:
       name: '${{ (github.ref == ''refs/heads/main'' || startsWith(github.ref, ''refs/tags/'')) && ''build'' || '''' }}'
     timeout-minutes: 240
@@ -4226,7 +4278,7 @@ jobs:
       - name: Clone submodule ./tests/util/std
         run: git submodule update --init --recursive --depth=1 -- ./tests/util/std
       - name: 'Create source tarballs (release, linux)'
-        if: 'github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '(github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           mkdir -p target/release
           tar --exclude=".git*" --exclude=target --exclude=third_party/prebuilt \
@@ -4483,7 +4535,7 @@ jobs:
           du -h deno.symcache
           du -h target/release/deno
       - name: Pre-release (linux)
-        if: github.repository == 'denoland/deno'
+        if: github.repository == 'denoland/deno' || vars.DENO_FULL_CI == '1'
         run: |-
           cd target/release
           ./deno -A ../../tools/release/create_symcache.ts deno-x86_64-unknown-linux-gnu.symcache
@@ -4521,10 +4573,10 @@ jobs:
           trap - EXIT
           ./deno types > lib.deno.d.ts
       - name: Build bsdiff helper
-        if: 'github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '(github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: cargo build --release -p bsdiff_helper
       - name: Generate delta patch (linux)
-        if: 'github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '(github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           TARGET="x86_64-unknown-linux-gnu"
           PREV_VERSION=$(curl -sf https://dl.deno.land/release-latest.txt | tr -d "v\n") || true
@@ -4579,7 +4631,7 @@ jobs:
           path: target/release/test_server
           retention-days: 3
       - name: Upload release to dl.deno.land
-        if: 'github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: 'startsWith(github.ref, ''refs/tags/'') && github.repository == ''denoland/deno'''
         env:
           AWS_ACCESS_KEY_ID: '${{ vars.S3_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.S3_SECRET_ACCESS_KEY }}'
@@ -4591,13 +4643,13 @@ jobs:
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.symcache"
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.bsdiff"
       - name: Create release notes
-        if: 'github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '(github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           export PATH=$PATH:$(pwd)/target/release
           ./tools/release/05_create_release_notes.ts
       - name: Upload release to GitHub
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
-        if: 'github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '(github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
@@ -4651,6 +4703,19 @@ jobs:
           body_path: target/release/release-notes.md
           draft: true
           prerelease: '${{ contains(github.ref_name, ''-'') }}'
+      - name: Upload remaining release files to GitHub
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        if: '(github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'') && github.repository != ''denoland/deno'''
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        with:
+          files: |-
+            target/release/*.zip
+            target/release/*.sha256sum
+            target/release/*.symcache
+            target/release/*.bsdiff
+          draft: true
+          prerelease: '${{ contains(github.ref_name, ''-'') }}'
       - name: Cache cargo home
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         if: 'github.ref == ''refs/heads/main'' && !startsWith(github.ref, ''refs/tags/'')'
@@ -4678,7 +4743,7 @@ jobs:
     name: 'test ${{ matrix.test_crate }} ${{ matrix.shard_label }}release linux-x86_64'
     needs:
       - build-release-linux-x86_64
-    runs-on: ubuntu-24.04
+    runs-on: '${{ vars.DENO_FULL_CI == ''1'' && ''ubuntu-24.04-xl'' || ''ubuntu-24.04'' }}'
     timeout-minutes: 60
     defaults:
       run:
@@ -5001,7 +5066,7 @@ jobs:
     name: wpt release linux-x86_64
     needs:
       - build-release-linux-x86_64
-    runs-on: ubuntu-24.04
+    runs-on: '${{ vars.DENO_FULL_CI == ''1'' && ''ubuntu-24.04-xl'' || ''ubuntu-24.04'' }}'
     timeout-minutes: 30
     defaults:
       run:
@@ -6583,7 +6648,7 @@ jobs:
           du -h deno.symcache
           du -h target/release/deno
       - name: Pre-release (linux)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'''
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'')'
         run: |-
           cd target/release
           ./deno -A ../../tools/release/create_symcache.ts deno-aarch64-unknown-linux-gnu.symcache
@@ -6621,10 +6686,10 @@ jobs:
           trap - EXIT
           ./deno types > lib.deno.d.ts
       - name: Build bsdiff helper
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: cargo build --release -p bsdiff_helper
       - name: Generate delta patch (linux)
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           TARGET="aarch64-unknown-linux-gnu"
           PREV_VERSION=$(curl -sf https://dl.deno.land/release-latest.txt | tr -d "v\n") || true
@@ -6684,7 +6749,7 @@ jobs:
           path: target/release/test_server
           retention-days: 3
       - name: Upload release to dl.deno.land
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && startsWith(github.ref, ''refs/tags/'') && github.repository == ''denoland/deno'''
         env:
           AWS_ACCESS_KEY_ID: '${{ vars.S3_ACCESS_KEY_ID }}'
           AWS_SECRET_ACCESS_KEY: '${{ secrets.S3_SECRET_ACCESS_KEY }}'
@@ -6696,13 +6761,13 @@ jobs:
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.symcache"
           aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.bsdiff"
       - name: Create release notes
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         run: |-
           export PATH=$PATH:$(pwd)/target/release
           ./tools/release/05_create_release_notes.ts
       - name: Upload release to GitHub
         uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
-        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && github.repository == ''denoland/deno'' && startsWith(github.ref, ''refs/tags/'')'
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'')'
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         with:
@@ -6754,6 +6819,19 @@ jobs:
             target/release/deno-*.bsdiff
             target/release/deno-*.bsdiff.sha256sum
           body_path: target/release/release-notes.md
+          draft: true
+          prerelease: '${{ contains(github.ref_name, ''-'') }}'
+      - name: Upload remaining release files to GitHub
+        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        if: '!(!contains(github.event.pull_request.labels.*.name, ''ci-full'') && github.event_name == ''pull_request'') && (github.repository == ''denoland/deno'' || vars.DENO_FULL_CI == ''1'') && startsWith(github.ref, ''refs/tags/'') && github.repository != ''denoland/deno'''
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+        with:
+          files: |-
+            target/release/*.zip
+            target/release/*.sha256sum
+            target/release/*.symcache
+            target/release/*.bsdiff
           draft: true
           prerelease: '${{ contains(github.ref_name, ''-'') }}'
   test-release-linux-aarch64:
@@ -7203,7 +7281,7 @@ jobs:
     needs:
       - pre_build
     if: needs.pre_build.outputs.skip_build != 'true' && needs.pre_build.outputs.skip_deno_core_test != 'true' && needs.pre_build.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: '${{ vars.DENO_FULL_CI == ''1'' && ''ubuntu-24.04-xl'' || ''ubuntu-24.04'' }}'
     timeout-minutes: 60
     defaults:
       run:
@@ -7437,7 +7515,7 @@ jobs:
     needs:
       - pre_build
     if: needs.pre_build.outputs.skip_build != 'true' && needs.pre_build.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: '${{ vars.DENO_FULL_CI == ''1'' && ''ubuntu-24.04-xl'' || ''ubuntu-24.04'' }}'
     timeout-minutes: 60
     defaults:
       run:
