@@ -397,6 +397,7 @@ impl<T> ArenaSharedAtomic<T> {
     let ptr = unsafe {
       let this = Self::lock(self.ptr);
       let Some(ptr) = this.raw_arena.allocate_if_space() else {
+        Self::unlock(self.ptr);
         return Err(data);
       };
       this.ref_count += 1;
@@ -430,7 +431,10 @@ impl<T> ArenaSharedAtomic<T> {
   ) -> Option<ArenaSharedAtomicReservation<T>> {
     unsafe {
       let this = Self::lock(self.ptr);
-      let ptr = this.raw_arena.allocate_if_space()?;
+      let Some(ptr) = this.raw_arena.allocate_if_space() else {
+        Self::unlock(self.ptr);
+        return None;
+      };
       this.ref_count += 1;
       Self::unlock(self.ptr);
       Some(ArenaSharedAtomicReservation(ptr))
@@ -548,6 +552,24 @@ mod tests {
     *arc.borrow_mut() += 1;
     drop(arena);
     drop(arc);
+  }
+
+  #[test]
+  fn test_allocate_if_space_unlocks_when_full() {
+    let arena = ArenaSharedAtomic::with_capacity(1);
+    let first = arena.allocate_if_space(1).unwrap();
+    assert!(arena.allocate_if_space(2).is_err());
+    drop(first);
+    assert!(arena.allocate_if_space(3).is_ok());
+  }
+
+  #[test]
+  fn test_reserve_space_unlocks_when_full() {
+    let arena = ArenaSharedAtomic::with_capacity(1);
+    let first = arena.allocate_if_space(1).unwrap();
+    assert!(unsafe { arena.reserve_space() }.is_none());
+    drop(first);
+    assert!(arena.allocate_if_space(2).is_ok());
   }
 
   #[test]
