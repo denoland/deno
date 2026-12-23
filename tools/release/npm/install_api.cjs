@@ -171,10 +171,27 @@ function replaceBinEntry(exePath) {
 
   const relative = path.relative(binDir, exePath);
   if (os.platform() === "win32") {
-    // Rewrite .cmd and .ps1 wrappers to invoke the native binary directly
+    // Rewrite .cmd and .ps1 wrappers to invoke the native binary directly.
+    // The .cmd mirrors npm's cmd-shim: %~dp0 is only read inside a CALLed
+    // subroutine because cmd.exe expands it to the current directory when
+    // the shim is found via PATH and invoked with a quoted name, which is
+    // how `npx deno` runs it since npm 11.21. The last line keeps Ctrl+C
+    // from prompting "Terminate batch job (Y/N)?".
     fs.writeFileSync(
       path.join(binDir, "deno.cmd"),
-      '@"%~dp0' + relative + '" %*\r\n',
+      [
+        "@ECHO off",
+        "GOTO start",
+        ":find_dp0",
+        "SET dp0=%~dp0",
+        "EXIT /b",
+        ":start",
+        "SETLOCAL",
+        "CALL :find_dp0",
+        'SET "_prog=%dp0%' + relative + '"',
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" %*',
+        "",
+      ].join("\r\n"),
     );
     fs.writeFileSync(
       path.join(binDir, "deno.ps1"),
