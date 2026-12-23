@@ -1,0 +1,6 @@
+{
+  "workspace": ["member"],
+  "imports": {
+    "pkg": "npm:@denotest/conditional-exports@1.0.0"
+  }
+}
