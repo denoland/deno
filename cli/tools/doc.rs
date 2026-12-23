@@ -248,6 +248,7 @@ pub async fn doc(
           },
           vendor_folder: cli_options.vendor_dir_path().map(ToOwned::to_owned),
           include_ignored_specified: false,
+          use_gitignore: false,
         },
         |_| true,
       )?;

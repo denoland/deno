@@ -266,6 +266,7 @@ async fn clean_except(
     entrypoints,
     CollectSpecifiersOptions {
       include_ignored_specified: true,
+      use_gitignore: false,
     },
   )?;
   let http_cache = factory.global_http_cache()?;

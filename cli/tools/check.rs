@@ -51,6 +51,7 @@ async fn check_with_factory(
     &check_flags.files,
     CollectSpecifiersOptions {
       include_ignored_specified: false,
+      use_gitignore: true,
     },
   )?;
   if specifiers.is_empty() {

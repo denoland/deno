@@ -478,6 +478,7 @@ pub async fn run_benchmarks(
           file_patterns: bench_options.files.clone(),
           vendor_folder: cli_options.vendor_dir_path().map(ToOwned::to_owned),
           include_ignored_specified: false,
+          use_gitignore: false,
         },
         is_supported_bench_path,
       )
@@ -577,6 +578,7 @@ pub async fn run_benchmarks_with_watch(
                   .vendor_dir_path()
                   .map(ToOwned::to_owned),
                 include_ignored_specified: false,
+                use_gitignore: false,
               },
               is_supported_bench_path,
             )
