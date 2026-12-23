@@ -61,7 +61,9 @@ impl V8TaskSpawnerFactory {
   /// Poll this set of tasks, returning a non-empty set of tasks if there have
   /// been any queued, or registering the waker if not.
   pub fn poll_inner(&self, cx: &mut Context) -> Poll<Vec<UnsendTask>> {
-    // Check the flag first -- if it's false we definitely have no tasks. AcqRel semantics ensure
+    // Register before checking so a task queued during the poll cannot lose its wakeup.
+    self.waker.register(cx.waker());
+    // If the flag is false we definitely have no tasks. AcqRel semantics ensure
     // that this read happens-before the vector read below, and that any writes happen-after the success
     // case.
     if self
@@ -69,7 +71,6 @@ impl V8TaskSpawnerFactory {
       .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
       .is_err()
     {
-      self.waker.register(cx.waker());
       return Poll::Pending;
     }
 
@@ -79,7 +80,6 @@ impl V8TaskSpawnerFactory {
       // Unlikely race lost -- the task submission to the queue and flag are not atomic, so it's
       // possible we ended up with an extra poll here. This only shows up under Miri, but as it is
       // possible we do need to handle it.
-      self.waker.register(cx.waker());
       return Poll::Pending;
     }
 
@@ -212,10 +212,47 @@ impl V8CrossThreadTaskSpawner {
 #[cfg(test)]
 mod tests {
   use std::future::poll_fn;
+  use std::task::RawWaker;
+  use std::task::RawWakerVTable;
+  use std::task::Waker;
 
   use tokio::task::LocalSet;
 
   use super::*;
+
+  #[test]
+  fn test_task_queued_while_registering_waker() {
+    unsafe fn clone(data: *const ()) -> RawWaker {
+      let spawner = unsafe { &*data.cast::<V8CrossThreadTaskSpawner>() };
+      spawner.spawn(|_| {});
+      RawWaker::new(std::ptr::null(), NOOP_VTABLE)
+    }
+
+    unsafe fn noop(_: *const ()) {}
+
+    const NOOP_VTABLE: &RawWakerVTable = &RawWakerVTable::new(
+      |data| RawWaker::new(data, NOOP_VTABLE),
+      noop,
+      noop,
+      noop,
+    );
+    const SPAWN_ON_CLONE_VTABLE: &RawWakerVTable =
+      &RawWakerVTable::new(clone, noop, noop, noop);
+
+    let factory = Arc::<V8TaskSpawnerFactory>::default();
+    let spawner = factory.clone().new_cross_thread_spawner();
+    // The waker borrows the spawner, and its clones do not retain that pointer.
+    let waker = unsafe {
+      Waker::from_raw(RawWaker::new(
+        std::ptr::from_ref(&spawner).cast(),
+        SPAWN_ON_CLONE_VTABLE,
+      ))
+    };
+    assert!(matches!(
+      factory.poll_inner(&mut Context::from_waker(&waker)),
+      Poll::Ready(tasks) if tasks.len() == 1
+    ));
+  }
 
   // https://github.com/tokio-rs/tokio/issues/6155
   #[test]
