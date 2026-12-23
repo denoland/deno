@@ -1,0 +1,6 @@
+{
+  "tempDir": true,
+  "args": "check --cached-only --allow-import main.ts",
+  "output": "main.out",
+  "exitCode": 1
+}
