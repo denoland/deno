@@ -56,9 +56,7 @@ fn op_worker_post_message_raw(
 ) -> Result<(), MessagePortError> {
   let handle = state.borrow::<WebWorkerInternalHandle>().clone();
   let detached = DetachedBuffer::from_v8slice(data.into_parts());
-  if let Some(tx) = &*handle.port.tx.borrow() {
-    tx.send((detached, vec![])).ok();
-  }
+  handle.port.send_raw(detached);
   Ok(())
 }
 
@@ -70,11 +68,15 @@ async fn op_worker_recv_message(
     let state = state.borrow();
     state.borrow::<WebWorkerInternalHandle>().clone()
   };
-  handle
+  let message = handle
     .port
     .recv(state.clone())
     .or_cancel(handle.cancel)
-    .await?
+    .await??;
+  if message.is_some() {
+    crate::idle::mark_isolate_busy(&state.borrow());
+  }
+  Ok(message)
 }
 
 #[op2]
@@ -82,7 +84,11 @@ fn op_worker_recv_message_sync(
   state: &mut OpState,
 ) -> Result<Option<JsMessageData>, MessagePortError> {
   let handle = state.borrow::<WebWorkerInternalHandle>().clone();
-  handle.port.try_recv_sync(state)
+  let message = handle.port.try_recv_sync(state)?;
+  if message.is_some() {
+    crate::idle::mark_isolate_busy(state);
+  }
+  Ok(message)
 }
 
 #[op2(fast)]

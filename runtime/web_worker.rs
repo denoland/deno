@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
@@ -70,6 +71,7 @@ use crate::coverage::CoverageCollector;
 use crate::cpu_profiler::CpuProfiler;
 use crate::cpu_profiler::CpuProfilerConfig;
 use crate::deno_inspector_server::MainInspectorSessionChannel;
+use crate::idle::IsolateIdleHandle;
 use crate::ops;
 use crate::shared::runtime;
 use crate::worker::FormatJsErrorFn;
@@ -187,6 +189,7 @@ impl Serialize for WorkerControlEvent {
 #[derive(Clone)]
 pub struct WebWorkerInternalHandle {
   sender: mpsc::Sender<WorkerControlEvent>,
+  ctrl_queued: Arc<AtomicUsize>,
   pub port: Rc<MessagePort>,
   pub cancel: Rc<CancelHandle>,
   termination_signal: Arc<AtomicBool>,
@@ -214,7 +217,16 @@ impl WebWorkerInternalHandle {
       self.has_terminated.store(true, Ordering::SeqCst);
       return Ok(());
     }
-    sender.try_send(event)
+    // Count before send so the parent cannot observe the event with a zero
+    // queue. Roll back if the send fails.
+    self.ctrl_queued.fetch_add(1, Ordering::SeqCst);
+    match sender.try_send(event) {
+      Ok(()) => Ok(()),
+      Err(err) => {
+        self.ctrl_queued.fetch_sub(1, Ordering::SeqCst);
+        Err(err)
+      }
+    }
   }
 
   /// Check if this worker is terminated or being terminated
@@ -260,6 +272,7 @@ impl WebWorkerInternalHandle {
 pub struct SendableWebWorkerHandle {
   port: MessagePort,
   receiver: mpsc::Receiver<WorkerControlEvent>,
+  ctrl_queued: Arc<AtomicUsize>,
   termination_signal: Arc<AtomicBool>,
   terminate_waker: Arc<AtomicWaker>,
   isolate_handle: v8::IsolateHandle,
@@ -269,6 +282,7 @@ impl From<SendableWebWorkerHandle> for WebWorkerHandle {
   fn from(handle: SendableWebWorkerHandle) -> Self {
     WebWorkerHandle {
       receiver: Rc::new(RefCell::new(handle.receiver)),
+      ctrl_queued: handle.ctrl_queued,
       port: Rc::new(handle.port),
       termination_signal: handle.termination_signal,
       terminate_waker: handle.terminate_waker,
@@ -288,6 +302,7 @@ impl From<SendableWebWorkerHandle> for WebWorkerHandle {
 pub struct WebWorkerHandle {
   pub port: Rc<MessagePort>,
   receiver: Rc<RefCell<mpsc::Receiver<WorkerControlEvent>>>,
+  ctrl_queued: Arc<AtomicUsize>,
   termination_signal: Arc<AtomicBool>,
   terminate_waker: Arc<AtomicWaker>,
   isolate_handle: v8::IsolateHandle,
@@ -302,7 +317,11 @@ impl WebWorkerHandle {
   )] // TODO(ry) remove!
   pub async fn get_control_event(&self) -> Option<WorkerControlEvent> {
     let mut receiver = self.receiver.borrow_mut();
-    receiver.next().await
+    let event = receiver.next().await;
+    if event.is_some() {
+      self.ctrl_queued.fetch_sub(1, Ordering::SeqCst);
+    }
+    event
   }
 
   /// Signal the worker's V8 isolate to stop executing JavaScript at the next
@@ -313,6 +332,18 @@ impl WebWorkerHandle {
   /// worker is still executing.
   pub fn terminate_execution(&self) {
     self.isolate_handle.terminate_execution();
+  }
+
+  pub fn has_queued_message(&self) -> bool {
+    self.port.has_queued_message()
+  }
+
+  pub fn has_queued_message_for_worker(&self) -> bool {
+    self.port.has_peer_queued_message()
+  }
+
+  pub fn has_queued_control_event(&self) -> bool {
+    self.ctrl_queued.load(Ordering::SeqCst) > 0
   }
 
   /// Terminate the worker
@@ -339,6 +370,7 @@ fn create_handles(
 ) -> (WebWorkerInternalHandle, SendableWebWorkerHandle) {
   let (parent_port, worker_port) = create_entangled_message_port();
   let (ctrl_tx, ctrl_rx) = mpsc::channel::<WorkerControlEvent>(1);
+  let ctrl_queued = Arc::new(AtomicUsize::new(0));
   let termination_signal = Arc::new(AtomicBool::new(false));
   let has_terminated = Arc::new(AtomicBool::new(false));
   let terminate_waker = Arc::new(AtomicWaker::new());
@@ -351,11 +383,13 @@ fn create_handles(
     isolate_handle: isolate_handle.clone(),
     cancel: CancelHandle::new_rc(),
     sender: ctrl_tx,
+    ctrl_queued: ctrl_queued.clone(),
     worker_type,
     maybe_main_module_blob,
   };
   let external_handle = SendableWebWorkerHandle {
     receiver: ctrl_rx,
+    ctrl_queued,
     port: worker_port,
     termination_signal,
     terminate_waker,
@@ -425,6 +459,7 @@ pub struct WebWorkerOptions {
   pub enable_stack_trace_arg_in_ops: bool,
   pub wait_for_debugger_on_start: bool,
   pub wait_for_page_wait_for_debugger: bool,
+  pub idle_handle: IsolateIdleHandle,
 }
 
 /// This struct is an implementation of `Worker` Web API
@@ -453,6 +488,7 @@ pub struct WebWorker {
   pub oom_triggered: Arc<AtomicBool>,
   wait_for_debugger_on_start: bool,
   wait_for_page_wait_for_debugger: bool,
+  idle_handle: IsolateIdleHandle,
 }
 
 impl Drop for WebWorker {
@@ -463,6 +499,7 @@ impl Drop for WebWorker {
     if let Some(memory_trim_handle) = self.memory_trim_handle.take() {
       memory_trim_handle.abort();
     }
+    self.idle_handle.publish(true, None);
   }
 }
 
@@ -733,6 +770,8 @@ impl WebWorker {
         );
       }
       op_state.put(internal_handle.clone());
+      op_state.put(crate::idle::busy_marker(&options.idle_handle));
+      op_state.put(options.idle_handle.clone());
       op_state.put(crate::ops::web_worker::WaitForWorkerDebuggerOnMessage(
         options.wait_for_page_wait_for_debugger,
       ));
@@ -782,6 +821,7 @@ impl WebWorker {
         wait_for_debugger_on_start: options.wait_for_debugger_on_start,
         wait_for_page_wait_for_debugger: options
           .wait_for_page_wait_for_debugger,
+        idle_handle: options.idle_handle,
       },
       external_handle,
       options.bootstrap,
@@ -1030,26 +1070,35 @@ impl WebWorker {
   ) -> Poll<Result<(), CoreError>> {
     // If awakened because we are terminating, just return Ok
     if self.internal_handle.terminate_if_needed() {
+      self.idle_handle.publish(true, None);
       return Poll::Ready(Ok(()));
     }
 
     self.internal_handle.terminate_waker.register(cx.waker());
+    self.idle_handle.register_waker(cx);
 
     match self.js_runtime.poll_event_loop(cx, poll_options) {
       Poll::Ready(r) => {
         // If js ended because we are terminating, just return Ok
         if self.internal_handle.terminate_if_needed() {
+          self.idle_handle.publish(true, None);
           return Poll::Ready(Ok(()));
         }
 
         if let Err(e) = r {
+          // Stay busy until the terminal event is posted to the parent.
+          self.idle_handle.publish(false, None);
           return Poll::Ready(Err(e));
         }
 
         if self.close_on_idle {
           if self.has_message_event_listener() {
+            self.publish_idle_state();
             return Poll::Pending;
           }
+          // Stay busy until Close is posted. Publishing idle here lets the
+          // parent exit before the worker `exit` event is delivered.
+          self.idle_handle.publish(false, None);
           return Poll::Ready(Ok(()));
         }
 
@@ -1061,11 +1110,44 @@ impl WebWorker {
           );
         } else {
           log::error!("classic worker terminated unexpectedly");
+          self.idle_handle.publish(true, None);
           Poll::Ready(Ok(()))
         }
       }
-      Poll::Pending => Poll::Pending,
+      Poll::Pending => {
+        self.publish_idle_state();
+        Poll::Pending
+      }
     }
+  }
+
+  fn publish_idle_state(&mut self) {
+    if !self.idle_handle.is_ready()
+      || self.internal_handle.port.has_queued_message()
+      || crate::ops::worker_host::has_queued_cross_thread_messages()
+      || deno_web::queued_message_port_messages() > 0
+    {
+      self.idle_handle.publish(false, None);
+      return;
+    }
+    let info = self
+      .js_runtime
+      .cross_thread_idle_info(crate::idle::CROSS_THREAD_IDLE_OPS);
+    let idle = info.idle_except_cross_thread && self.children_are_idle();
+    self.idle_handle.publish(idle, info.stalled_tla);
+  }
+
+  fn children_are_idle(&self) -> bool {
+    let op_state = self.js_runtime.op_state();
+    let state = op_state.borrow();
+    let Some(workers) =
+      state.try_borrow::<crate::ops::worker_host::WorkersTable>()
+    else {
+      return true;
+    };
+    workers.values().all(|worker| {
+      !worker.has_queued_parent_work() && worker.idle_handle().tree_is_idle()
+    })
   }
 
   pub async fn run_event_loop(
@@ -1149,6 +1231,7 @@ pub async fn run_web_worker(
 
   // If the bootstrap failed, report it as a terminal error.
   if let Some(error) = worker.bootstrap_error.take() {
+    worker.idle_handle.mark_ready();
     print_worker_error(&error, &name, format_js_error_fn.as_deref());
     internal_handle
       .post_event(WorkerControlEvent::TerminalError(error, 1))
@@ -1174,6 +1257,7 @@ pub async fn run_web_worker(
   // Node.js behavior where such eval workers run as CJS (sloppy mode).
   // See: https://github.com/denoland/deno/issues/26739
   let result = if let Some(source_code) = maybe_source_code.take() {
+    worker.idle_handle.mark_ready();
     let r = worker.execute_script(located_script_name!(), source_code.into());
     worker.start_polling_for_messages();
     r
@@ -1182,10 +1266,14 @@ pub async fn run_web_worker(
     // script instead of module
     match worker.preload_main_module(&specifier).await {
       Ok(id) => {
+        worker.idle_handle.mark_ready();
         worker.start_polling_for_messages();
         worker.execute_main_module(id).await
       }
-      Err(e) => Err(e),
+      Err(e) => {
+        worker.idle_handle.mark_ready();
+        Err(e)
+      }
     }
   };
 
@@ -1219,6 +1307,9 @@ pub async fn run_web_worker(
   };
 
   if let Err(e) = result {
+    // Stay busy until the terminal event is posted. Otherwise the parent
+    // can observe an idle tree and exit before the error is delivered.
+    worker.idle_handle.publish(false, None);
     // For Node workers with OOM, skip script execution (V8 is terminated)
     // and use a dedicated error type with exit code 1.
     if internal_handle.worker_type == WorkerThreadType::Node
@@ -1342,6 +1433,7 @@ pub async fn run_web_worker(
       .unwrap_or(0);
     let _ = internal_handle.post_event(WorkerControlEvent::Close(exit_code));
     internal_handle.terminate();
+    worker.idle_handle.publish(true, None);
   }
 
   debug!("Worker thread shuts down {}", &name);
