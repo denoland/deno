@@ -414,6 +414,44 @@ async fn test_ref_unref_ops() {
   }
 }
 
+/// All ops that have completed are resolved in a single event loop iteration,
+/// even when there are more of them than fit in one `__eventLoopTick` call.
+/// Resolving only one batch per iteration let completed ops pile up without
+/// bound under load (https://github.com/denoland/deno/issues/37329).
+#[tokio::test]
+async fn test_completed_ops_resolved_in_one_tick() {
+  const OPS: usize = 1000;
+  let (mut runtime, dispatch_count) = setup(Mode::AsyncDeferred);
+  runtime
+    .execute_script(
+      "filename.js",
+      format!(
+        r#"
+        const {{ op_test }} = Deno.core.ops;
+        globalThis.resolved = 0;
+        for (let i = 0; i < {OPS}; i++) {{
+          op_test(42).then(() => globalThis.resolved++);
+        }}
+        "#
+      ),
+    )
+    .unwrap();
+  assert_eq!(dispatch_count.load(Ordering::Relaxed), OPS);
+  assert_eq!(runtime.main_realm().num_pending_ops(), OPS);
+
+  // Let the op driver complete every op before the event loop is polled.
+  for _ in 0..10 {
+    tokio::task::yield_now().await;
+  }
+
+  let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+  let _ = runtime.poll_event_loop(&mut cx, Default::default());
+  assert_eq!(runtime.main_realm().num_pending_ops(), 0);
+  runtime
+    .execute_script("check.js", format!("assert(resolved === {OPS});"))
+    .unwrap();
+}
+
 #[test]
 fn test_dispatch() {
   let (mut runtime, dispatch_count) = setup(Mode::Async);
