@@ -83,10 +83,14 @@ function exit(code) {
     code = op_get_exit_code();
   }
 
-  // Dispatches `unload` only when it's not dispatched yet.
+  // Dispatches `beforeunload` then `unload` only when they are not
+  // dispatched yet. `Deno.exit()` previously skipped `beforeunload`.
+  // ref: https://github.com/denoland/deno/issues/20084
+  // ref: https://github.com/denoland/deno/issues/3603
   if (!globalThis[SymbolFor("Deno.isUnloadDispatched")]) {
-    // Invokes the `unload` hooks before exiting
-    // ref: https://github.com/denoland/deno/issues/3603
+    if (!globalThis[SymbolFor("Deno.isBeforeUnloadDispatched")]) {
+      windowDispatchEvent(new Event("beforeunload", { cancelable: true }));
+    }
     windowDispatchEvent(new Event("unload"));
   }
 
