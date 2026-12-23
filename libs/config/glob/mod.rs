@@ -234,7 +234,7 @@ impl FilePatterns {
     let mut result = Vec::with_capacity(
       include_paths.len() + include_patterns_by_base_path.len(),
     );
-    for path in include_paths {
+    for &path in &include_paths {
       let applicable_excludes = get_applicable_excludes(path);
       result.push(Self {
         base: path.clone(),
@@ -274,6 +274,17 @@ impl FilePatterns {
               .map(|p| PathOrPattern::Pattern((*p).clone())),
           );
         }
+      }
+      if had_candidate_patterns {
+        // Keep literal ancestor coverage when this base is visited first.
+        // Retain the globs too: test and bench use them to opt in files with
+        // nonstandard names.
+        applicable_includes.extend(
+          include_paths
+            .iter()
+            .filter(|path| base_path.starts_with(path))
+            .map(|&path| PathOrPattern::Path(path.clone())),
+        );
       }
       let include = if self.include.is_none() {
         None
