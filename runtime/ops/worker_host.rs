@@ -43,6 +43,8 @@ use crate::tokio_util::create_and_run_current_thread;
 use crate::web_worker::SendableWebWorkerHandle;
 use crate::web_worker::WebWorker;
 use crate::web_worker::WebWorkerHandle;
+#[cfg(target_os = "linux")]
+use crate::web_worker::WebWorkerInternalHandle;
 use crate::web_worker::WorkerControlEvent;
 use crate::web_worker::WorkerId;
 use crate::web_worker::WorkerMetadata;
@@ -808,9 +810,30 @@ fn op_host_get_worker_cpu_usage(
 }
 
 #[op2(fast)]
-fn op_current_thread_cpu_usage(#[buffer] out: &mut [f64]) {
+fn op_current_thread_cpu_usage(_state: &OpState, #[buffer] out: &mut [f64]) {
   if out.len() < 2 {
     return;
+  }
+
+  // Keep Node workers on /proc to match worker.cpuUsage().
+  #[cfg(target_os = "linux")]
+  if !matches!(
+    _state.try_borrow::<WebWorkerInternalHandle>(),
+    Some(worker) if worker.worker_type == WorkerThreadType::Node
+  ) {
+    let mut usage = std::mem::MaybeUninit::uninit();
+    // SAFETY: getrusage initializes usage on success.
+    let ret =
+      unsafe { libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()) };
+    if ret == 0 {
+      // SAFETY: getrusage succeeded.
+      let usage = unsafe { usage.assume_init() };
+      let micros =
+        |tv: libc::timeval| tv.tv_sec as f64 * 1e6 + tv.tv_usec as f64;
+      out[0] = micros(usage.ru_utime);
+      out[1] = micros(usage.ru_stime);
+      return;
+    }
   }
 
   let handle = capture_current_thread_handle();
