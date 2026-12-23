@@ -158,6 +158,12 @@ chmod +x llvm.sh
 apt install --install-recommends -y cmake libglib2.0-dev
 ```
 
+##### Linux(openSUSE)
+
+```shell
+sudo zypper install -y clang lld cmake glib2-devel
+```
+
 ##### Mac
 
 Mac users must have the _XCode Command Line Tools_ installed.
