@@ -9970,3 +9970,52 @@ fn bundle_sourcemap_rejects_invalid_value() {
     flags_from_vec(svec!["deno", "bundle", "--sourcemap=bogus", "main.ts"]);
   assert!(r.is_err(), "expected --sourcemap=bogus to be rejected");
 }
+
+#[test]
+fn bundle_external_space_separated_keeps_entrypoint() {
+  // Each `--external` takes exactly one value, so a space-separated value must
+  // not swallow the entrypoint that follows it.
+  let flags = flags_from_vec(svec![
+    "deno",
+    "bundle",
+    "--external",
+    "elasticlunr",
+    "src/main.ts",
+    "-o",
+    "out.js"
+  ])
+  .unwrap();
+  let DenoSubcommand::Bundle(b) = flags.subcommand else {
+    unreachable!()
+  };
+  assert_eq!(b.external, svec!["elasticlunr"]);
+  assert_eq!(b.entrypoints, svec!["src/main.ts"]);
+  assert_eq!(b.output_path, Some("out.js".to_string()));
+}
+
+#[test]
+fn bundle_external_is_repeatable() {
+  let flags = flags_from_vec(svec![
+    "deno",
+    "bundle",
+    "--external=a",
+    "--external",
+    "b",
+    "main.ts"
+  ])
+  .unwrap();
+  let DenoSubcommand::Bundle(b) = flags.subcommand else {
+    unreachable!()
+  };
+  assert_eq!(b.external, svec!["a", "b"]);
+  assert_eq!(b.entrypoints, svec!["main.ts"]);
+}
+
+#[test]
+fn bundle_external_requires_value() {
+  let r = flags_from_vec(svec!["deno", "bundle", "main.ts", "--external"]);
+  assert!(
+    r.is_err(),
+    "expected --external without a value to be rejected"
+  );
+}
