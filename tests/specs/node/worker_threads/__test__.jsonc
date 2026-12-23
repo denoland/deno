@@ -68,6 +68,28 @@
       "output": "refed_messageport_holder.out",
       "exitCode": 0
     },
+    "refed_messageport_no_listener_web": {
+      // Test for https://github.com/denoland/deno/issues/37309
+      // A refed web MessagePort without a listener keeps the process alive.
+      "args": "run refed_messageport_no_listener_web.mjs",
+      "output": "alive\n",
+      "exitCode": 0
+    },
+    "refed_messageport_no_listener_node": {
+      // Test for https://github.com/denoland/deno/issues/37309
+      // A refed node:worker_threads MessagePort without a listener keeps the
+      // process alive.
+      "args": "run refed_messageport_no_listener_node.mjs",
+      "output": "alive\n",
+      "exitCode": 0
+    },
+    "refed_messageport_peer_closed": {
+      // Test for https://github.com/denoland/deno/issues/37309
+      // ref() after the peer closed must not keep the process alive.
+      "args": "run refed_messageport_peer_closed.mjs",
+      "output": "",
+      "exitCode": 0
+    },
     "eval_cjs_require": {
       // Test for https://github.com/denoland/deno/issues/27181
       "args": "run --quiet eval_cjs_require.mjs",

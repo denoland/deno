@@ -167,6 +167,7 @@ function setMessagePortId(port, id) {
 function takeMessagePortId(port) {
   const id = getMessagePortId(port);
   setMessagePortId(port, null);
+  port[_updateKeepAlive]();
   return id;
 }
 
@@ -195,8 +196,12 @@ function nodeWorkerThreadMaybeInvokeCloseCb(port) {
   }
 }
 
+const _keepAlive = Symbol("keepAlive");
+const _peerClosed = Symbol("peerClosed");
+const _explicitRef = Symbol("explicitRef");
 const _isRefed = Symbol("isRefed");
 const _dataPromise = Symbol("dataPromise");
+const _updateKeepAlive = Symbol("updateKeepAlive");
 
 /**
  * Deserialize and dispatch a message on a target EventTarget.
@@ -394,6 +399,7 @@ class MessagePort extends _MessagePortBase {
     if (this[_enabled]) return;
     (async () => {
       this[_enabled] = true;
+      this[_updateKeepAlive]();
       while (true) {
         const portId = getMessagePortId(this);
         if (portId === null) break;
@@ -418,6 +424,7 @@ class MessagePort extends _MessagePortBase {
           throw err;
         }
         if (data === null) {
+          this[_peerClosed] = true;
           nodeWorkerThreadMaybeInvokeCloseCb(this);
           break;
         }
@@ -437,7 +444,9 @@ class MessagePort extends _MessagePortBase {
     })();
   }
 
-  [refMessagePort](ref) {
+  [refMessagePort](ref, keepAlive = false) {
+    if (keepAlive) this[_explicitRef] = true;
+    else if (!ref) this[_explicitRef] = false;
     if (ref) {
       if (!this[_refed]) {
         refedMessagePortsCount++;
@@ -459,12 +468,32 @@ class MessagePort extends _MessagePortBase {
         this[_refed] = false;
       }
     }
+    this[_updateKeepAlive]();
+  }
+
+  // An explicitly ref()ed port keeps the event loop alive even before it is
+  // started: the recv op that normally does so only exists once it has a
+  // listener. Held by a never-firing system timer, released by unref(),
+  // close(), start() or transfer.
+  // TODO(#37309): a peer closing its end does not release a listener-less
+  // ref()ed port; the clean fix is an op that waits for readability/close
+  // without consuming.
+  [_updateKeepAlive]() {
+    const want = this[_refed] && this[_explicitRef] && !this[_enabled] &&
+      !this[_peerClosed] &&
+      getMessagePortId(this) !== null;
+    if (want && this[_keepAlive] === undefined) {
+      this[_keepAlive] = core.createSystemInterval(() => {}, 2 ** 31 - 1, true);
+    } else if (!want && this[_keepAlive] !== undefined) {
+      core.cancelTimer(this[_keepAlive]);
+      this[_keepAlive] = undefined;
+    }
   }
 
   // https://nodejs.org/api/worker_threads.html#portref
   ref() {
     webidl.assertBranded(this, MessagePortPrototype);
-    this[refMessagePort](true);
+    this[refMessagePort](true, true);
   }
 
   // https://nodejs.org/api/worker_threads.html#portunref
@@ -513,6 +542,7 @@ class MessagePort extends _MessagePortBase {
       if (getMessagePortId(this) === portId) {
         core.close(portId);
         setMessagePortId(this, null);
+        this[_updateKeepAlive]();
         nodeWorkerThreadMaybeInvokeCloseCb(this);
       }
     }
