@@ -829,6 +829,28 @@ Deno.test("[node/worker_threads] receiveMessageOnPort works if there's pending r
   port6.close();
 });
 
+// https://github.com/denoland/deno/issues/37357
+Deno.test("[node/worker_threads] receiveMessageOnPort gets a message queued before start()", async function () {
+  const { port1, port2 } = new workerThreads.MessageChannel();
+  const { port1: port3, port2: port4 } = new workerThreads.MessageChannel();
+
+  port1.postMessage("sync");
+  port3.postMessage("microtask");
+  port2.start();
+  port4.start();
+  assertEquals(workerThreads.receiveMessageOnPort(port2), {
+    message: "sync",
+  });
+  await null;
+  assertEquals(workerThreads.receiveMessageOnPort(port4), {
+    message: "microtask",
+  });
+  port1.close();
+  port2.close();
+  port3.close();
+  port4.close();
+});
+
 Deno.test({
   name: "[node/worker_threads] Worker env",
   async fn() {
