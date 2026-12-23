@@ -253,7 +253,10 @@ fn parse_env_content_hook_impl(
       continue;
     }
 
-    text = trim_spaces_slice(text);
+    // Preserve the newline that terminates a whitespace-only value.
+    while matches!(text.first().copied(), Some(CHAR_SPACE | CHAR_TAB)) {
+      text = &text[1..];
+    }
 
     // Skip lines with empty keys after trimming spaces.
     // Examples of invalid keys that would be skipped:
@@ -281,12 +284,10 @@ fn parse_env_content_hook_impl(
 
     let key_str = std::str::from_utf8(key).unwrap();
 
-    // SAFETY: Content is guaranteed to have at least one character
-    // In case the last line is a single key without value
-    // Example: KEY= (without a newline at the EOF)
-    if text.is_empty() {
+    // A whitespace-only value ends at either a newline or EOF.
+    if text.is_empty() || text[0] == CHAR_NL {
       emit_value(key_str, "", false);
-      break;
+      continue;
     }
 
     // Expand new line if \n it's inside double quotes
@@ -798,6 +799,54 @@ IS NOT MULTILINE
   fn test_eof_without_value_no_trailing_newline() {
     let content = "BASIC=value\nEMPTY=";
     assert_parsed_eq(content, &[("BASIC", "value"), ("EMPTY", "")]);
+  }
+
+  #[test]
+  fn test_empty_value_with_whitespace() {
+    let sys = InMemorySys::default();
+    let expected = [("EMPTY", ""), ("NEXT", "next")];
+    for newline in ["\n", "\r\n"] {
+      for whitespace in ["   ", "\t\t", " \t "] {
+        for key in ["EMPTY", "  EMPTY  ", "export EMPTY"] {
+          let content =
+            format!("{key}={whitespace}{newline}NEXT=next{newline}");
+          assert_parsed_eq(&content, &expected);
+          assert_parsed_eq_with_substitution(&sys, &content, &expected);
+        }
+      }
+    }
+    assert_parsed_eq("= \t\nNEXT=next\n", &[("NEXT", "next")]);
+    assert_parsed_eq_with_substitution(
+      &sys,
+      "= \t\nNEXT=next\n",
+      &[("NEXT", "next")],
+    );
+  }
+
+  #[test]
+  fn test_sanitized_iter_empty_values_with_whitespace() {
+    let sys = InMemorySys::default();
+    for newline in ["\n", "\r\n"] {
+      let content = format!(
+        "EMPTY_SPACES=   {newline}EMPTY_TABS=\t{newline}\
+         EMPTY_MIXED= \t {newline}NEXT=next{newline}"
+      );
+      let actual =
+        from_content_sanitized_iter_with_substitution(&sys, &content)
+          .unwrap()
+          .collect::<Result<BTreeMap<_, _>, _>>()
+          .unwrap();
+      let expected = [
+        ("EMPTY_SPACES", ""),
+        ("EMPTY_TABS", ""),
+        ("EMPTY_MIXED", ""),
+        ("NEXT", "next"),
+      ]
+      .into_iter()
+      .map(|(k, v)| (k.to_string(), v.to_string()))
+      .collect::<BTreeMap<_, _>>();
+      assert_eq!(actual, expected);
+    }
   }
 
   #[test]
