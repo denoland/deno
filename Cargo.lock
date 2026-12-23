@@ -34,20 +34,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aead-gcm-stream"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2eb72ea190aaa8f0816b548201c4e178e7379a6a8d4c0a0dfd950529adfae9dc"
-dependencies = [
- "aead",
- "aes",
- "cipher",
- "ctr",
- "ghash",
- "subtle",
-]
-
-[[package]]
 name = "aes"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3045,7 +3031,6 @@ dependencies = [
 name = "deno_node_crypto"
 version = "0.32.0"
 dependencies = [
- "aead-gcm-stream",
  "aes",
  "aws-lc-rs",
  "aws-lc-sys 0.40.0",
@@ -3053,7 +3038,6 @@ dependencies = [
  "blake2 0.10.6",
  "cbc",
  "const-oid 0.9.6",
- "ctr",
  "data-encoding",
  "deno_core",
  "deno_crypto_provider",
@@ -3062,7 +3046,6 @@ dependencies = [
  "des",
  "digest 0.10.7",
  "dsa",
- "ecb",
  "ecdsa",
  "ed25519-dalek",
  "ed448-goldilocks",
@@ -4389,15 +4372,6 @@ name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
-
-[[package]]
-name = "ecb"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a8bfa975b1aec2145850fcaa1c6fe269a16578c44705a532ae3edc92b8881c7"
-dependencies = [
- "cipher",
-]
 
 [[package]]
 name = "ecdsa"
