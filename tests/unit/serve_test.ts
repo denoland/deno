@@ -6109,6 +6109,59 @@ Deno.test({
   await server.shutdown();
 });
 
+// The first read of a connection takes at most 512 bytes. When it ends inside
+// the request body, the rest of the body is read as a stream. The client going
+// away after that must still abort the request, as it does for other sizes.
+Deno.test(
+  { permissions: { net: true } },
+  async function httpServerAbortsAfterStreamedRequestBodyIsRead() {
+    const body = "x".repeat(200);
+    // Total request sizes of about 370, 670 and 870 bytes: the 670-byte one
+    // splits the body across the first read.
+    for (const padding of [100, 400, 600]) {
+      const listening = Promise.withResolvers<number>();
+      const bodyRead = Promise.withResolvers<void>();
+      const aborted = Promise.withResolvers<void>();
+      await using server = Deno.serve({
+        port: 0,
+        onListen: ({ port }) => listening.resolve(port),
+      }, async (req) => {
+        assertEquals(await req.text(), body);
+        req.signal.addEventListener("abort", () => aborted.resolve());
+        bodyRead.resolve();
+        await aborted.promise;
+        return new Response("unreachable");
+      });
+      const port = await listening.promise;
+
+      const conn = await Deno.connect({ port });
+      const head = `POST / HTTP/1.1\r\nhost: localhost\r\nx-pad: ${
+        "a".repeat(padding)
+      }\r\ncontent-length: ${body.length}\r\n\r\n`;
+      await conn.write(new TextEncoder().encode(head + body));
+      await bodyRead.promise;
+      conn.close();
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const result = await Promise.race([
+        aborted.promise.then(() => "aborted"),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve("not aborted"), 2000);
+        }),
+      ]);
+      clearTimeout(timer);
+      // Let the handler return, so a failure doesn't leave the server waiting.
+      aborted.resolve();
+      assertEquals(
+        result,
+        "aborted",
+        `request of ${head.length + body.length} bytes`,
+      );
+      await server.shutdown();
+    }
+  },
+);
+
 Deno.test({
   name: "support shutdown while open idle connection exists",
 }, async () => {
