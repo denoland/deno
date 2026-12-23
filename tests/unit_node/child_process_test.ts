@@ -1382,6 +1382,32 @@ Deno.test(async function childProcessExitsGracefully() {
   await p.promise;
 });
 
+Deno.test(async function forkDisconnectListenersRunBeforeClose() {
+  const script = await Deno.makeTempFile({ suffix: ".mjs" });
+  try {
+    await Deno.writeTextFile(script, "process.exit(0);");
+    // Exercise the race between the exit notification and IPC channel teardown.
+    const orders = await Promise.all(Array.from({ length: 12 }, () => {
+      const child = CP.fork(script, [], {
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+      });
+      const order: string[] = [];
+      const finished = withTimeout<string[]>();
+      child.once("disconnect", () => order.push("disconnect"));
+      child.once("close", () => {
+        order.push("close");
+        finished.resolve(order);
+      });
+      return finished.promise;
+    }));
+    for (const order of orders) {
+      assertEquals(order, ["disconnect", "close"]);
+    }
+  } finally {
+    await Deno.remove(script);
+  }
+});
+
 Deno.test(async function killMultipleTimesNoError() {
   const loop = `
     while (true) {
