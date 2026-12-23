@@ -2562,13 +2562,11 @@ pub async fn run_tests_with_watch(
         let file_fetcher = factory.file_fetcher()?;
         let members_with_test_options =
           cli_options.resolve_test_options_for_members(&test_flags)?;
-        let watch_paths = members_with_test_options
-          .iter()
-          .flat_map(|(_, test_options)| {
-            file_watcher::watch_paths_for_file_patterns(&test_options.files)
-          })
-          .collect::<Vec<_>>();
-        let _ = watcher_communicator.watch_paths(watch_paths);
+        let _ = watcher_communicator.watch_file_patterns(
+          members_with_test_options
+            .iter()
+            .map(|(_, options)| &options.files),
+        );
         let test_modules = members_with_test_options
           .iter()
           .map(|(_, test_options)| {
