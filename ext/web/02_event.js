@@ -884,6 +884,9 @@ function removeListener(
   }
 
   ArrayPrototypeSplice(targetListeners[type], index, 1);
+  if (type === "message" && targetListeners[type].length === 0) {
+    targetListeners[onMessageListenerChange]?.(false);
+  }
   if (listener.abortListener) {
     listener.signal.removeEventListener("abort", listener.abortListener);
     listener.signal = undefined;
@@ -922,8 +925,14 @@ const kResistStopImmediatePropagation = Symbol(
   "kResistStopImmediatePropagation",
 );
 
-function setEventTargetData(target) {
+const onMessageListenerChange = Symbol("onMessageListenerChange");
+
+function setEventTargetData(target, messageListenerChange = undefined) {
   target[eventTargetData] = getDefaultTargetData();
+  if (messageListenerChange) {
+    target[eventTargetData].listeners[onMessageListenerChange] =
+      messageListenerChange;
+  }
 }
 
 function getAssignedSlot(target) {
@@ -1060,6 +1069,9 @@ class EventTarget {
       signal,
       abortListener,
     });
+    if (type === "message" && listeners[type].length === 1) {
+      listeners[onMessageListenerChange]?.(true);
+    }
   }
 
   removeEventListener(
@@ -1652,7 +1664,14 @@ function defineEventHandler(
         this[_eventHandlers] = new SafeMap();
       }
       let handlerWrapper = MapPrototypeGet(this[_eventHandlers], name);
-      if (handlerWrapper) {
+      // MessagePort uses the actual listener set to start and stop reception.
+      if (
+        handlerWrapper && value === null && name === "message" &&
+        getListeners(this)[onMessageListenerChange]
+      ) {
+        this.removeEventListener(name, handlerWrapper);
+        handlerWrapper = undefined;
+      } else if (handlerWrapper) {
         handlerWrapper.handler = value;
       } else if (value !== null) {
         handlerWrapper = makeWrappedHandler(

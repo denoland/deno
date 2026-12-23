@@ -14,6 +14,7 @@ const {
   op_message_port_post_message_raw,
   op_message_port_recv_message,
   op_message_port_recv_message_sync,
+  op_message_port_wait_readable,
 } = core.ops;
 const {
   Array,
@@ -29,10 +30,8 @@ const {
   ObjectIs,
   ObjectPrototypeIsPrototypeOf,
   Promise,
-  PromiseResolve,
   queueMicrotask,
   ReflectApply,
-  SafeArrayIterator,
   SafeSet,
   SafeWeakMap,
   StringFromCharCode,
@@ -129,7 +128,7 @@ const MessagePortReceiveMessageOnPortSymbol = Symbol(
 );
 const _enabled = Symbol("enabled");
 const _refed = Symbol("refed");
-const _messageEventListenerCount = Symbol("messageEventListenerCount");
+const _receiving = Symbol("receiving");
 const nodeWorkerThreadCloseCb = Symbol("nodeWorkerThreadCloseCb");
 const nodeWorkerThreadCloseCbInvoked = Symbol("nodeWorkerThreadCloseCbInvoked");
 const refMessagePort = Symbol("refMessagePort");
@@ -177,10 +176,20 @@ function takeMessagePortId(port) {
 function createMessagePort(id) {
   const port = webidl.createBranded(MessagePort);
   port[core.hostObjectBrand] = "MessagePort";
-  setEventTargetData(port);
+  setEventTargetData(port, (listening) => {
+    port[refMessagePort](listening);
+    if (!port[nodeWorkerThreadCloseCb]) return;
+    port[_receiving] = listening;
+    if (listening) {
+      // Allow a synchronous read in the turn that attached the listener.
+      queueMicrotask(() => {
+        if (port[_receiving]) port.start();
+      });
+    }
+  });
   setMessagePortId(port, id);
   port[_enabled] = false;
-  port[_messageEventListenerCount] = 0;
+  port[_receiving] = false;
   port[_refed] = false;
   return port;
 }
@@ -230,42 +239,13 @@ function dispatchPortMessageData(target, data) {
   return true;
 }
 
-// Internal intermediate class that holds the ref-count override of
-// add/removeEventListener. The user-visible `MessagePort` class extends
-// this so `Object.getOwnPropertyNames(MessagePort.prototype)` matches
-// Node's reduced surface (no add/removeEventListener as own props), while
-// the listener-count bookkeeping still happens for any port instance.
-class _MessagePortBase extends EventTarget {
-  removeEventListener(...args) {
-    if (args[0] === "message") {
-      if (--this[_messageEventListenerCount] === 0 && this[_refed]) {
-        // Use refMessagePort so the underlying recv op promise is also
-        // unrefed in lock-step. Otherwise the runtime's
-        // hasMessageEventListener() check (which gates worker exit) and
-        // the op's ref count can disagree.
-        this[refMessagePort](false);
-      }
-    }
-    super.removeEventListener(...new SafeArrayIterator(args));
-  }
-
-  addEventListener(...args) {
-    if (args[0] === "message") {
-      if (++this[_messageEventListenerCount] === 1 && !this[_refed]) {
-        this[refMessagePort](true);
-      }
-    }
-    super.addEventListener(...new SafeArrayIterator(args));
-  }
-}
-
-class MessagePort extends _MessagePortBase {
+class MessagePort extends EventTarget {
   /** @type {boolean} */
   [_enabled] = false;
   [_refed] = false;
   /** @type {Promise<any> | undefined} */
   [_dataPromise] = undefined;
-  [_messageEventListenerCount] = 0;
+  [_receiving] = false;
 
   constructor() {
     super();
@@ -391,25 +371,35 @@ class MessagePort extends _MessagePortBase {
 
   start() {
     webidl.assertBranded(this, MessagePortPrototype);
+    this[_receiving] = true;
     if (this[_enabled]) return;
     (async () => {
       this[_enabled] = true;
-      while (true) {
+      while (this[_receiving]) {
         const portId = getMessagePortId(this);
         if (portId === null) break;
         let data;
         try {
-          this[_dataPromise] = op_message_port_recv_message(
-            portId,
-          );
-          if (
-            typeof this[nodeWorkerThreadCloseCb] === "function" &&
-            !this[_refed]
-          ) {
+          const nodePort = typeof this[nodeWorkerThreadCloseCb] === "function";
+          this[_dataPromise] = nodePort
+            ? op_message_port_wait_readable(portId)
+            : op_message_port_recv_message(portId);
+          if (nodePort && !this[_refed]) {
             core.unrefOpPromise(this[_dataPromise]);
           }
           data = await this[_dataPromise];
           this[_dataPromise] = undefined;
+          if (nodePort) {
+            if (getMessagePortId(this) !== portId) break;
+            if (data === false) {
+              nodeWorkerThreadMaybeInvokeCloseCb(this);
+              break;
+            }
+            if (!this[_receiving]) break;
+            data = op_message_port_recv_message_sync(portId);
+            // A synchronous reader may have drained the ready message.
+            if (data === null) continue;
+          }
         } catch (err) {
           if (ObjectPrototypeIsPrototypeOf(InterruptedPrototype, err)) {
             break;
@@ -421,7 +411,7 @@ class MessagePort extends _MessagePortBase {
           nodeWorkerThreadMaybeInvokeCloseCb(this);
           break;
         }
-        if (!dispatchPortMessageData(this, data)) return;
+        if (!dispatchPortMessageData(this, data)) break;
         // Yield long enough for any handler-removed-itself +
         // new-handler-attached cycle (used by `events.once`) to register
         // a fresh listener before the next buffered message is
@@ -546,17 +536,7 @@ class MessagePort extends _MessagePortBase {
 }
 
 defineEventHandler(MessagePort.prototype, "message", function (self) {
-  if (self[nodeWorkerThreadCloseCb]) {
-    (async () => {
-      // delay `start()` until he end of this event loop turn, to give `receiveMessageOnPort`
-      // a chance to receive a message first. this is primarily to resolve an issue with
-      // a pattern used in `npm:piscina` that results in an indefinite hang
-      await PromiseResolve();
-      self.start();
-    })();
-  } else {
-    self.start();
-  }
+  if (!self[nodeWorkerThreadCloseCb]) self.start();
 });
 defineEventHandler(MessagePort.prototype, "messageerror");
 

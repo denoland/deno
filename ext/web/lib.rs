@@ -61,6 +61,7 @@ use crate::message_port::op_message_port_post_message;
 use crate::message_port::op_message_port_post_message_raw;
 use crate::message_port::op_message_port_recv_message;
 use crate::message_port::op_message_port_recv_message_sync;
+use crate::message_port::op_message_port_wait_readable;
 pub use crate::message_port::serialize_transferables;
 pub use crate::timers::StartTime;
 use crate::timers::op_defer;
@@ -100,6 +101,7 @@ deno_core::extension!(deno_web,
     op_message_port_post_message_raw,
     op_message_port_recv_message,
     op_message_port_recv_message_sync,
+    op_message_port_wait_readable,
     compression::op_compression_new,
     compression::op_compression_write,
     compression::op_compression_finish,
