@@ -181,6 +181,9 @@ impl<TNpmCacheHttpClient: NpmCacheHttpClient, TSys: NpmResolutionInstallerSys>
       result.dep_graph_result.map(|snapshot| {
         self.resolution.mark_not_pending();
         self.resolution.set_snapshot(snapshot);
+        if let Some(lockfile) = &self.maybe_lockfile {
+          lockfile.lock().npm_overrides_changed = false;
+        }
       }),
     )
   }
@@ -220,6 +223,13 @@ impl<TNpmCacheHttpClient: NpmCacheHttpClient, TSys: NpmResolutionInstallerSys>
       "Running npm resolution."
     );
     let should_dedup = !self.has_js_execution_started_flag.is_raised();
+    // Read before any await so the lockfile mutex is not held across the
+    // resolution. Set when package.json overrides were added, edited, or
+    // removed since the lockfile was written.
+    let revalidate_locked_deps = self
+      .maybe_lockfile
+      .as_ref()
+      .is_some_and(|lockfile| lockfile.lock().npm_overrides_changed);
     let result = snapshot
       .add_pkg_reqs(
         self.registry_info_provider.as_ref(),
@@ -227,6 +237,7 @@ impl<TNpmCacheHttpClient: NpmCacheHttpClient, TSys: NpmResolutionInstallerSys>
           package_reqs,
           should_dedup,
           version_resolver: &self.npm_version_resolver,
+          revalidate_locked_deps,
         },
         self.reporter.as_deref(),
       )
@@ -247,6 +258,7 @@ impl<TNpmCacheHttpClient: NpmCacheHttpClient, TSys: NpmResolutionInstallerSys>
               package_reqs,
               should_dedup,
               version_resolver: &self.npm_version_resolver,
+              revalidate_locked_deps,
             },
             self.reporter.as_deref(),
           )

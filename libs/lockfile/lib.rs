@@ -731,6 +731,9 @@ pub struct NewLockfileOptions<'a> {
 pub struct Lockfile {
   pub overwrite: bool,
   pub has_content_changed: bool,
+  /// `package.json` `overrides` differ from the lockfile. Npm resolution
+  /// re-checks locked versions when this is set, then clears it.
+  pub npm_overrides_changed: bool,
   pub content: LockfileContent,
   pub filename: PathBuf,
 }
@@ -740,6 +743,7 @@ impl Lockfile {
     Lockfile {
       overwrite,
       has_content_changed: false,
+      npm_overrides_changed: false,
       content: LockfileContent::default(),
       filename,
     }
@@ -839,6 +843,7 @@ impl Lockfile {
         overwrite: opts.overwrite,
         filename: opts.file_path,
         has_content_changed: false,
+        npm_overrides_changed: false,
         content: LockfileContent::default(),
       });
     }
@@ -862,6 +867,7 @@ impl Lockfile {
       // In frozen mode this surfaces through the existing changed-lockfile
       // check rather than silently rewriting.
       has_content_changed: resolved_conflict,
+      npm_overrides_changed: false,
       content,
       filename: opts.file_path,
     })
@@ -972,9 +978,12 @@ impl Lockfile {
     let allow_content_changed =
       self.has_content_changed || !self.content.is_empty();
 
-    // check if npm overrides changed
+    // check if npm overrides changed. The resolved npm graph is not updated
+    // here; `npm_overrides_changed` tells the resolver to re-check locked
+    // versions against the new overrides instead of reusing them.
     if options.config.npm_overrides != self.content.workspace.npm_overrides {
       self.has_content_changed = true;
+      self.npm_overrides_changed = true;
       self.content.workspace.npm_overrides =
         options.config.npm_overrides.clone();
     }

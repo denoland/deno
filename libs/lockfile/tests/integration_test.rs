@@ -110,6 +110,7 @@ fn npm_overrides_causes_content_change() {
     },
   });
   assert!(lockfile.has_content_changed);
+  assert!(lockfile.npm_overrides_changed);
 }
 
 #[test]
