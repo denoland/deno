@@ -35,7 +35,11 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
 
 const loadProcess = createLazyLoader<NodeJS.Process>("node:process");
+const { getOptionValue } = core.loadExtScript(
+  "ext:deno_node/internal/options.ts",
+);
 let nodeProcess: NodeJS.Process | undefined;
+let hasWarnedAboutNonStringEnvValue = false;
 
 /** Returns the operating system CPU architecture for which the Deno binary was compiled */
 function arch(): string {
@@ -144,7 +148,14 @@ const env:
         throw new TypeError("Cannot convert a Symbol value to a string");
       }
 
-      if (typeof value !== "string") {
+      if (
+        typeof value !== "string" &&
+        typeof value !== "number" &&
+        typeof value !== "boolean" &&
+        getOptionValue("--pending-deprecation") &&
+        !hasWarnedAboutNonStringEnvValue
+      ) {
+        hasWarnedAboutNonStringEnvValue = true;
         nodeProcess ??= loadProcess();
         nodeProcess.emitWarning(
           "Assigning any value other than a string, number, or boolean to a " +
