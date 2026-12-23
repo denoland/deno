@@ -233,10 +233,7 @@ mod test {
     let parsed =
       import_map::parse_from_value(base.clone(), value.clone()).unwrap();
     assert_eq!(
-      parsed
-        .import_map
-        .resolve("@david/dax/x.ts", &base)
-        .unwrap(),
+      parsed.import_map.resolve("@david/dax/x.ts", &base).unwrap(),
       url::Url::parse("npm:/@jsr/david__dax@^0.48/")
         .unwrap()
         .join("x.ts")
