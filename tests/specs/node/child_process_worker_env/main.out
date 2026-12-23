@@ -1,0 +1,2 @@
+env option: worker worker, child worker undefined
+set in worker: worker main, child main yes
