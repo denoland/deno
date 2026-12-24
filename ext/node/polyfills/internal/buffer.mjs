@@ -94,6 +94,7 @@ const {
   op_node_buffer_compare_offset,
   op_node_call_is_from_dependency,
   op_node_encoding_slice,
+  op_node_write_latin1,
   op_transcode,
 } = core.ops;
 
@@ -1050,17 +1051,34 @@ Buffer.prototype.asciiSlice = function asciiSlice(offset, length) {
   return decodeAscii(this, offset, length);
 };
 
-Buffer.prototype.asciiWrite = function asciiWrite(string, offset, length) {
+function writeLatin1(buf, string, offset, length) {
   // deno-lint-ignore deno-internal/prefer-primordials
-  if (offset < 0 || offset > this.byteLength) {
+  if (offset < 0 || offset > buf.byteLength) {
     throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("offset");
   }
   // deno-lint-ignore deno-internal/prefer-primordials
-  if (length < 0 || length > this.byteLength - offset) {
+  if (length < 0 || length > buf.byteLength - offset) {
     throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
   }
 
-  return blitBuffer(asciiToBytes(string), this, offset, length);
+  const start = offset === undefined ? 0 : offset;
+  if (
+    typeof string === "string" && NumberIsInteger(start) && isUint8Array(buf)
+  ) {
+    const remaining = buf.length - start;
+    const limit = length === undefined ? remaining : length;
+    if (
+      NumberIsInteger(limit) && limit > 0 && limit <= remaining &&
+      !isSharedArrayBuffer(TypedArrayPrototypeGetBuffer(buf))
+    ) {
+      return op_node_write_latin1(string, buf, start, limit);
+    }
+  }
+  return blitBuffer(asciiToBytes(string), buf, offset, length);
+}
+
+Buffer.prototype.asciiWrite = function asciiWrite(string, offset, length) {
+  return writeLatin1(this, string, offset, length);
 };
 
 Buffer.prototype.base64Slice = function base64Slice(
@@ -1312,16 +1330,7 @@ Buffer.prototype.latin1Write = function latin1Write(
   offset,
   length,
 ) {
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (offset < 0 || offset > this.byteLength) {
-    throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("offset");
-  }
-  // deno-lint-ignore deno-internal/prefer-primordials
-  if (length < 0 || length > this.byteLength - offset) {
-    throw new codes.ERR_BUFFER_OUT_OF_BOUNDS("length");
-  }
-
-  return blitBuffer(asciiToBytes(string), this, offset, length);
+  return writeLatin1(this, string, offset, length);
 };
 
 Buffer.prototype.ucs2Slice = function ucs2Slice(offset, length) {
