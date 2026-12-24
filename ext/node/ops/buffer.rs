@@ -20,6 +20,27 @@ pub fn op_mark_as_untransferable(
 }
 
 #[op2(fast)]
+pub fn op_node_write_latin1(
+  scope: &mut v8::PinScope,
+  string: v8::Local<v8::String>,
+  #[buffer] dst: &mut [u8],
+  #[number] offset: usize,
+  #[number] length: usize,
+) -> Result<u32, JsErrorBox> {
+  let dst = dst
+    .get_mut(offset..)
+    .ok_or_else(|| JsErrorBox::range_error("offset is out of bounds"))?;
+  let count = string.length().min(length).min(dst.len());
+  string.write_one_byte_v2(
+    scope,
+    0,
+    &mut dst[..count],
+    v8::WriteFlags::empty(),
+  );
+  Ok(count as u32)
+}
+
+#[op2(fast)]
 pub fn op_is_ascii(#[buffer] buf: &[u8]) -> bool {
   buf.is_ascii()
 }

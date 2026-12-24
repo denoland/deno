@@ -1491,3 +1491,27 @@ Deno.test({
     assertEquals(buf.lastIndexOf(0x61, 4.9), 3);
   },
 });
+
+Deno.test({
+  name: "[node/buffer] Latin-1 and ASCII writes preserve low bytes",
+  fn() {
+    for (const encoding of ["latin1", "ascii", "binary"] as const) {
+      const buf = Buffer.alloc(7, 0xaa);
+      const view = buf.subarray(1);
+      assertEquals(view.write("\u01ff\ud800A😀", 1, 4, encoding), 4);
+      assertEquals(buf.toString("hex"), "aaaaff00413daa");
+    }
+  },
+});
+
+Deno.test({
+  name: "[node/buffer] ASCII and Latin-1 writes accept omitted arguments",
+  fn() {
+    const buf = Buffer.alloc(4);
+    // @ts-expect-error asciiWrite is missing from the Buffer type.
+    assertEquals(buf.asciiWrite("ab"), 2);
+    // @ts-expect-error latin1Write is missing from the Buffer type.
+    assertEquals(buf.latin1Write("ÿX", 3), 1);
+    assertEquals(buf.toString("hex"), "616200ff");
+  },
+});
