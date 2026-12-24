@@ -34,6 +34,7 @@ use deno_core::v8;
 
 use super::sys;
 use crate::ops::stream_wrap::LibUvStreamWrap;
+use crate::ops::stream_wrap::call_fatal_exception;
 use crate::ops::stream_wrap::clone_context_from_uv_loop;
 use crate::ops::stream_wrap_state::ReadInterceptor;
 
@@ -74,6 +75,7 @@ struct Inner {
   current_buffer_len: usize,
 
   got_exception: bool,
+  got_termination: bool,
   pending_pause: bool,
 
   max_header_size: u32,
@@ -144,6 +146,7 @@ impl HTTPParser {
         current_buffer_data: std::ptr::null(),
         current_buffer_len: 0,
         got_exception: false,
+        got_termination: false,
         pending_pause: false,
         max_header_size: 0,
         header_nread: 0,
@@ -234,6 +237,7 @@ impl Inner {
     self.url.clear();
     self.status_message.clear();
     self.got_exception = false;
+    self.got_termination = false;
     self.pending_pause = false;
     self.header_nread = 0;
     self.last_bytes_parsed = 0;
@@ -334,14 +338,19 @@ unsafe extern "C" fn on_message_begin(parser: *mut sys::llhttp_t) -> c_int {
   {
     v8::tc_scope!(tc, scope);
     if func.call(tc, cb_obj.into(), &[]).is_none() {
-      if tc.has_caught() {
+      if tc.has_caught() && !tc.has_terminated() {
         if let Some(exc) = tc.exception() {
           let key = v8::String::new(tc, "__lastException").unwrap();
           cb_obj.set(tc, key.into(), exc);
         }
         tc.reset();
+        inner.got_exception = true;
+      } else {
+        if tc.has_caught() {
+          tc.reset();
+        }
+        inner.got_termination = true;
       }
-      inner.got_exception = true;
       return -1;
     }
   }
@@ -599,14 +608,19 @@ unsafe extern "C" fn on_headers_complete(parser: *mut sys::llhttp_t) -> c_int {
 
   match result {
     None => {
-      if tc.has_caught() {
+      if tc.has_caught() && !tc.has_terminated() {
         if let Some(exc) = tc.exception() {
           let key = v8::String::new(tc, "__lastException").unwrap();
           cb_obj.set(tc, key.into(), exc);
         }
         tc.reset();
+        inner.got_exception = true;
+      } else {
+        if tc.has_caught() {
+          tc.reset();
+        }
+        inner.got_termination = true;
       }
-      inner.got_exception = true;
       -1
     }
     Some(val) => val.int32_value(tc).unwrap_or(0),
@@ -644,14 +658,19 @@ unsafe extern "C" fn on_body(
   let result = func.call(tc, cb_obj.into(), &[buffer.into()]);
   if result.is_none() {
     let inner = unsafe { &mut *inner_ptr };
-    if tc.has_caught() {
+    if tc.has_caught() && !tc.has_terminated() {
       if let Some(exc) = tc.exception() {
         let key = v8::String::new(tc, "__lastException").unwrap();
         cb_obj.set(tc, key.into(), exc);
       }
       tc.reset();
+      inner.got_exception = true;
+    } else {
+      if tc.has_caught() {
+        tc.reset();
+      }
+      inner.got_termination = true;
     }
-    inner.got_exception = true;
     unsafe {
       sys::llhttp_set_error_reason(
         parser,
@@ -700,14 +719,19 @@ unsafe extern "C" fn on_message_complete(parser: *mut sys::llhttp_t) -> c_int {
   {
     v8::tc_scope!(tc, scope);
     if func.call(tc, cb_obj.into(), &[]).is_none() {
-      if tc.has_caught() {
+      if tc.has_caught() && !tc.has_terminated() {
         if let Some(exc) = tc.exception() {
           let key = v8::String::new(tc, "__lastException").unwrap();
           cb_obj.set(tc, key.into(), exc);
         }
         tc.reset();
+        inner.got_exception = true;
+      } else {
+        if tc.has_caught() {
+          tc.reset();
+        }
+        inner.got_termination = true;
       }
-      inner.got_exception = true;
       return -1;
     }
   }
@@ -783,6 +807,10 @@ unsafe fn consume_read_callback(
   let context = v8::Local::new(handle_scope, context);
   let scope = &mut v8::ContextScope::new(handle_scope, context);
 
+  if scope.is_execution_terminating() {
+    return;
+  }
+
   if nread == 0 {
     // Empty reads (EAGAIN/WouldBlock via libuv's alloc+nread=0 idiom)
     // have special meaning to the HTTP parser and must be skipped
@@ -820,6 +848,7 @@ unsafe fn consume_read_callback(
   inner.current_buffer_data = data.as_ptr();
   inner.current_buffer_len = data.len();
   inner.got_exception = false;
+  inner.got_termination = false;
 
   // `scope` here is `&mut ContextScope<HandleScope>`. Casting its
   // pointer directly to `*mut PinScope` is UB because `ContextScope`
@@ -877,6 +906,35 @@ unsafe fn consume_read_callback(
     }
   }
 
+  let cb_obj = v8::Local::new(scope, &callbacks_global);
+  if inner.got_termination {
+    inner.got_termination = false;
+    return;
+  }
+  if inner.got_exception {
+    inner.got_exception = false;
+    let exception = {
+      v8::tc_scope!(tc, scope);
+      let key = v8::String::new(tc, "__lastException").unwrap();
+      let exc = cb_obj.get(tc, key.into());
+      let undef = v8::undefined(tc);
+      cb_obj.set(tc, key.into(), undef.into());
+      if tc.has_terminated() {
+        tc.reset();
+        None
+      } else {
+        if tc.has_caught() {
+          tc.reset();
+        }
+        exc
+      }
+    };
+    if let Some(exception) = exception {
+      call_fatal_exception(scope, exception);
+    }
+    return;
+  }
+
   // Invoke kOnExecute with the result. Parse success => number of
   // bytes consumed; parse error => `Error` object with the same
   // shape the JS wrapper (`http_parser.ts` .execute override)
@@ -885,12 +943,10 @@ unsafe fn consume_read_callback(
   // torn down cleanly. Without this, parse errors on the consume
   // fast path (e.g. HTTP chunked-smuggling) silently drop the
   // protocol error and leave the connection wedged.
-  let cb_obj = v8::Local::new(scope, &callbacks_global);
   if let Some(cb) = cb_obj.get_index(scope, K_ON_EXECUTE)
     && let Ok(func) = v8::Local::<v8::Function>::try_from(cb)
   {
-    let is_error =
-      inner.got_exception || (inner.parser.upgrade == 0 && err != sys::HPE_OK);
+    let is_error = inner.parser.upgrade == 0 && err != sys::HPE_OK;
     let result_val: v8::Local<v8::Value> = if is_error {
       let bytes_parsed = nread_result.max(0);
       let parse_err = if inner.header_overflow {
@@ -912,31 +968,46 @@ unsafe fn consume_read_callback(
     // here we don't have that — pass the current read buffer as a Uint8Array.
     // For ordinary non-upgrade requests we leave the 2nd arg off to avoid the
     // per-request allocation of a JS view.
-    if is_error || inner.parser.upgrade != 0 {
-      let byte_len = data.len();
-      let ab = v8::ArrayBuffer::new(scope, byte_len);
-      if byte_len > 0 {
-        let backing = ab.get_backing_store();
-        if let Some(backing_data) = backing.data() {
-          // SAFETY: ab is freshly created; we own exclusive access to the backing store
-          // for this synchronous copy. backing_data is non-null per the Option guard.
-          unsafe {
-            std::ptr::copy_nonoverlapping(
-              data.as_ptr(),
-              backing_data.as_ptr() as *mut u8,
-              byte_len,
-            );
+    let caught_exception = {
+      v8::tc_scope!(tc, scope);
+      let call_result = if is_error || inner.parser.upgrade != 0 {
+        let byte_len = data.len();
+        let ab = v8::ArrayBuffer::new(tc, byte_len);
+        if byte_len > 0 {
+          let backing = ab.get_backing_store();
+          if let Some(backing_data) = backing.data() {
+            // SAFETY: ab is freshly created; we own exclusive access to the backing store
+            // for this synchronous copy. backing_data is non-null per the Option guard.
+            unsafe {
+              std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                backing_data.as_ptr() as *mut u8,
+                byte_len,
+              );
+            }
           }
         }
+        let u8a =
+          v8::Uint8Array::new(tc, ab, 0, byte_len).unwrap_or_else(|| {
+            v8::Uint8Array::new(tc, v8::ArrayBuffer::new(tc, 0), 0, 0).unwrap()
+          });
+        func.call(tc, cb_obj.into(), &[result_val, u8a.into()])
+      } else {
+        func.call(tc, cb_obj.into(), &[result_val])
+      };
+      if call_result.is_none() && tc.has_caught() && !tc.has_terminated() {
+        let exc = tc.exception();
+        tc.reset();
+        exc
+      } else {
+        if tc.has_caught() {
+          tc.reset();
+        }
+        None
       }
-      let u8a =
-        v8::Uint8Array::new(scope, ab, 0, byte_len).unwrap_or_else(|| {
-          v8::Uint8Array::new(scope, v8::ArrayBuffer::new(scope, 0), 0, 0)
-            .unwrap()
-        });
-      let _ = func.call(scope, cb_obj.into(), &[result_val, u8a.into()]);
-    } else {
-      let _ = func.call(scope, cb_obj.into(), &[result_val]);
+    };
+    if let Some(exception) = caught_exception {
+      call_fatal_exception(scope, exception);
     }
   }
 }
@@ -986,6 +1057,7 @@ impl HTTPParser {
     inner.current_buffer_data = data.as_ptr();
     inner.current_buffer_len = data.len();
     inner.got_exception = false;
+    inner.got_termination = false;
 
     let scope_ptr = scope as *mut v8::PinScope as *mut ();
     let callbacks_static: v8::Local<'static, v8::Object> =
@@ -1042,7 +1114,7 @@ impl HTTPParser {
       }
     }
 
-    if inner.got_exception {
+    if inner.got_exception || inner.got_termination {
       return -1;
     }
 

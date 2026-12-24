@@ -4153,3 +4153,117 @@ Deno.test(
     await promise;
   },
 );
+
+async function runHttpListenerThrowSubprocess(
+  script: string,
+  timeoutMs = 10_000,
+): Promise<{
+  code: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}> {
+  const child = new Deno.Command(Deno.execPath(), {
+    args: ["eval", script],
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+  }, timeoutMs);
+  try {
+    const output = await child.output();
+    const decoder = new TextDecoder();
+    return {
+      code: output.code,
+      stdout: decoder.decode(output.stdout),
+      stderr: decoder.decode(output.stderr),
+      timedOut,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Regression tests for https://github.com/denoland/deno/issues/37396
+Deno.test(
+  "[node/http] uncaught throw from 'request' listener exits with error",
+  async () => {
+    const { code, stdout, stderr, timedOut } =
+      await runHttpListenerThrowSubprocess(`
+        import http from "node:http";
+        import net from "node:net";
+        const server = http.createServer(() => {
+          throw new Error("thrown by the 'request' listener");
+        });
+        server.listen(0, "127.0.0.1", () => {
+          const c = net.connect(server.address().port, "127.0.0.1", () => {
+            c.write("GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n");
+          });
+          c.on("data", (d) => console.log("client got:", String(d)));
+          c.on("error", () => {});
+        });
+      `);
+    assertEquals(timedOut, false);
+    assertEquals(code, 1);
+    assertStringIncludes(stderr, "thrown by the 'request' listener");
+    assert(!stderr.includes("Uncaught null"));
+    assert(!stdout.includes("400 Bad Request"));
+  },
+);
+
+Deno.test(
+  "[node/http] uncaught throw from 'clientError' listener exits with error",
+  async () => {
+    const { code, stderr, timedOut } = await runHttpListenerThrowSubprocess(`
+        import http from "node:http";
+        import net from "node:net";
+        const server = http.createServer(() => {});
+        server.on("clientError", () => {
+          throw new Error("thrown by the 'clientError' listener");
+        });
+        server.listen(0, "127.0.0.1", () => {
+          const c = net.connect(server.address().port, "127.0.0.1", () => {
+            c.write("GET / HTTP/1.1\\r\\nBad Header\\r\\n\\r\\n");
+          });
+          c.on("error", () => {});
+        });
+      `);
+    assertEquals(timedOut, false);
+    assertEquals(code, 1);
+    assertStringIncludes(stderr, "thrown by the 'clientError' listener");
+    assert(!stderr.includes("Uncaught null"));
+  },
+);
+
+Deno.test(
+  "[node/http] throw from 'request' listener with repeated writes preserves original error",
+  async () => {
+    const { code, stderr, timedOut } = await runHttpListenerThrowSubprocess(`
+        import http from "node:http";
+        import net from "node:net";
+        const server = http.createServer(() => {
+          throw new Error("first request throw");
+        });
+        server.listen(0, "127.0.0.1", () => {
+          const c = net.connect(server.address().port, "127.0.0.1", () => {
+            const req = "GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n";
+            for (let i = 0; i < 16; i++) {
+              c.write(req);
+            }
+          });
+          c.on("error", () => {});
+        });
+      `);
+    assertEquals(timedOut, false);
+    assertEquals(code, 1);
+    assertStringIncludes(stderr, "first request throw");
+    assert(!stderr.includes("Uncaught null"));
+  },
+);
