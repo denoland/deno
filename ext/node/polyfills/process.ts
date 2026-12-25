@@ -1785,7 +1785,7 @@ function synchronizeListeners() {
   // last.
   if (rejectionHandledListenerCount > 0) {
     internals.nodeProcessRejectionHandledCallback = (event) => {
-      process.emit("rejectionHandled", event.reason, event.promise);
+      process.emit("rejectionHandled", event.promise);
     };
   } else {
     internals.nodeProcessRejectionHandledCallback = undefined;
