@@ -1,0 +1,9 @@
+{
+  "tests": {
+    "tls_write_callback_throw": {
+      "args": "run --allow-net --allow-read main.ts",
+      "output": "error: Uncaught Error: write callback 1\n[WILDCARD]",
+      "exitCode": 1
+    }
+  }
+}

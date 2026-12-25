@@ -1,0 +1,10 @@
+{
+  "tests": {
+    "net_data_listener_worker_oom": {
+      "args": "run --allow-read --allow-net main.ts",
+      "output": "error code: ERR_WORKER_OUT_OF_MEMORY\nexit: 1\n",
+      // if this regresses, the worker never exits
+      "timeout": 60
+    }
+  }
+}
