@@ -67,10 +67,13 @@ fn resolve_subcommand<'a>(
         .find(|a| a.global && a.long == Some(flag_name))
       {
         i += 1;
-        // Skip the value if this flag takes one
+        // Skip the value if this flag takes one from the next token.
+        // A bare flag with `require_equals()` (no `=`) takes zero values here,
+        // so don't consume the next token as a value (e.g. `deno --env-file run ...`).
         if arg_def.num_args != NumArgs::Exact(0)
           && arg_def.action != ArgAction::SetTrue
           && !arg.contains('=')
+          && !arg_def.require_equals
         {
           i += 1;
         }
