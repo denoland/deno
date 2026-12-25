@@ -1,0 +1,16 @@
+{
+  // these tests hang when they fail
+  "timeout": 45,
+  "tests": {
+    // the required module was already evaluated by a previous `import()`
+    "evaluated": {
+      "args": "run --quiet -A evaluated.mjs",
+      "output": "main.out"
+    },
+    // the required module is linked, but not evaluated yet
+    "linked": {
+      "args": "run --quiet -A linked.mjs",
+      "output": "main.out"
+    }
+  }
+}

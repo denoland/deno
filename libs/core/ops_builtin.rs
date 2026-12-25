@@ -597,22 +597,49 @@ async fn do_load_job<'s, 'i>(
   specifier: &str,
   code: Option<String>,
 ) -> Result<ModuleId, CoreError> {
-  let root_id = RecursiveModuleLoad::side(
-    specifier.to_string(),
-    module_map_rc.clone(),
-    crate::modules::SideModuleKind::Sync,
-    code,
-  )
-  .await?
-  .run_to_completion(|load, step| match step {
-    crate::modules::recursive_load::RegisterStep::Register {
-      request,
-      source,
-    } => load
-      .register_and_recurse(scope, request, source)
-      .map_err(|e| e.into_error(scope, false, false)),
-  })
-  .await?;
+  // Fast path: a module that is already linked has its whole graph in the
+  // module map, so there is nothing left to load. Starting a load anyway
+  // would go through the loader's `prepare_load` again, which may depend on
+  // work that only the event loop can finish (such as an in-flight dynamic
+  // import) and so never completes while this synchronous load is blocking
+  // the event loop. This mirrors the fast path for already evaluated modules
+  // in `ModuleMap::load_dynamic_import`.
+  let linked_root_id = module_map_rc
+    .resolve(specifier, ".", crate::modules::ResolutionKind::Import)
+    .ok()
+    .and_then(|specifier| {
+      module_map_rc.get_id(
+        specifier.as_str(),
+        crate::modules::RequestedModuleType::None,
+      )
+    })
+    .filter(|id| {
+      module_map_rc.get_module(scope, *id).is_some_and(|module| {
+        module.get_status() != v8::ModuleStatus::Uninstantiated
+      })
+    });
+
+  let root_id = match linked_root_id {
+    Some(root_id) => root_id,
+    None => {
+      RecursiveModuleLoad::side(
+        specifier.to_string(),
+        module_map_rc.clone(),
+        crate::modules::SideModuleKind::Sync,
+        code,
+      )
+      .await?
+      .run_to_completion(|load, step| match step {
+        crate::modules::recursive_load::RegisterStep::Register {
+          request,
+          source,
+        } => load
+          .register_and_recurse(scope, request, source)
+          .map_err(|e| e.into_error(scope, false, false)),
+      })
+      .await?
+    }
+  };
 
   let module = module_map_rc
     .get_module(scope, root_id)
