@@ -2838,6 +2838,38 @@ fn run_env_file_default() {
 }
 
 #[test]
+fn run_env_file_before_subcommand() {
+  // Issue #37302: `--env-file` (and its `--env` alias) is a global flag, so it
+  // must work when placed before the subcommand: `deno --env-file run main.ts`.
+  let r = flags_from_vec(svec!["deno", "--env-file", "run", "main.ts"]);
+  assert_eq!(
+    r.unwrap(),
+    Flags {
+      subcommand: DenoSubcommand::Run(RunFlags::new_default(
+        "main.ts".to_string(),
+      )),
+      env_file: Some(vec![".env".to_owned()]),
+      code_cache_enabled: true,
+      ..Flags::default()
+    }
+  );
+
+  // The `--env` alias behaves the same way.
+  let r = flags_from_vec(svec!["deno", "--env", "run", "main.ts"]);
+  assert_eq!(
+    r.unwrap(),
+    Flags {
+      subcommand: DenoSubcommand::Run(RunFlags::new_default(
+        "main.ts".to_string(),
+      )),
+      env_file: Some(vec![".env".to_owned()]),
+      code_cache_enabled: true,
+      ..Flags::default()
+    }
+  );
+}
+
+#[test]
 fn run_no_code_cache() {
   let r = flags_from_vec(svec!["deno", "--no-code-cache", "script.ts"]);
   assert_eq!(
