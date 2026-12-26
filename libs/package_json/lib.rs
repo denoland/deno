@@ -334,6 +334,7 @@ pub type PackageJsonDepsMap = IndexMap<
 pub struct PackageJsonDeps {
   pub dependencies: PackageJsonDepsMap,
   pub dev_dependencies: PackageJsonDepsMap,
+  pub optional_dependencies: PackageJsonDepsMap,
 }
 
 impl PackageJsonDeps {
@@ -786,6 +787,7 @@ impl PackageJson {
       PackageJsonDepsRc::new(PackageJsonDeps {
         dependencies: get_map(self.dependencies.as_ref()),
         dev_dependencies: get_map(self.dev_dependencies.as_ref()),
+        optional_dependencies: get_map(self.optional_dependencies.as_ref()),
       })
     })
   }

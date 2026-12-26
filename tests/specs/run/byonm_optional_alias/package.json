@@ -1,0 +1,5 @@
+{
+  "optionalDependencies": {
+    "library": "npm:@denotest/add@1.0.0"
+  }
+}
