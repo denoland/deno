@@ -1063,6 +1063,63 @@ Deno.test("process.on, process.off, process.removeListener doesn't throw on unim
   });
 });
 
+Deno.test("process 'rejectionHandled' receives only the promise", async () => {
+  // Node.js documents a single `promise` argument for 'rejectionHandled',
+  // unlike 'unhandledRejection' which receives `(reason, promise)`. The
+  // tracking `Map` pattern from the Node.js docs keys entries by promise,
+  // so passing the reason first would leave handled entries in the map.
+  const pending = new Map<Promise<unknown>, unknown>();
+  const unhandledCalls: unknown[][] = [];
+  const handledCalls: unknown[][] = [];
+  let resolveHandled: () => void = () => {};
+  const allHandled = new Promise<void>((resolve) => {
+    resolveHandled = resolve;
+  });
+  const onUnhandled = (...args: unknown[]) => {
+    unhandledCalls.push(args);
+    const [reason, promise] = args as [unknown, Promise<unknown>];
+    pending.set(promise, reason);
+    promise.catch(() => {});
+  };
+  const onHandled = (...args: unknown[]) => {
+    handledCalls.push(args);
+    pending.delete(args[0] as Promise<unknown>);
+    if (handledCalls.length === 2) {
+      resolveHandled();
+    }
+  };
+  process.on("unhandledRejection", onUnhandled);
+  process.on("rejectionHandled", onHandled);
+  try {
+    const rejectedNumeric = Promise.reject(42);
+    const rejectedString = Promise.reject("second");
+    await allHandled;
+    // 'unhandledRejection' keeps its `(reason, promise)` signature.
+    assertEquals(unhandledCalls.length, 2);
+    for (const args of unhandledCalls) {
+      assertEquals(args.length, 2);
+    }
+    const unhandledReasons = new Set(unhandledCalls.map((args) => args[0]));
+    assert(unhandledReasons.has(42));
+    assert(unhandledReasons.has("second"));
+    const unhandledPromises = new Set(unhandledCalls.map((args) => args[1]));
+    assert(unhandledPromises.has(rejectedNumeric));
+    assert(unhandledPromises.has(rejectedString));
+    // 'rejectionHandled' receives exactly one argument: the promise.
+    assertEquals(handledCalls.length, 2);
+    for (const args of handledCalls) {
+      assertEquals(args.length, 1);
+    }
+    const handledPromises = new Set(handledCalls.map((args) => args[0]));
+    assert(handledPromises.has(rejectedNumeric));
+    assert(handledPromises.has(rejectedString));
+    assertEquals(pending.size, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    process.off("rejectionHandled", onHandled);
+  }
+});
+
 Deno.test("process.memoryUsage()", () => {
   const mem = process.memoryUsage();
   assert(typeof mem.rss === "number");
