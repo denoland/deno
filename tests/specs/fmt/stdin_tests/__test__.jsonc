@@ -34,6 +34,11 @@
       "args": "fmt --check -",
       "input": "const a = 1\n",
       "output": "Not formatted stdin\n"
+    },
+    "fmt_stdin_markdown_jsdoc_hard_break": {
+      "args": "fmt --ext=md -",
+      "input": "/**\n * First line   \n * Second line   \n */\n",
+      "output": "/**\n * First line   \n * Second line   \n */\n"
     }
   }
 }

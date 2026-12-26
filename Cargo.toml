@@ -92,7 +92,7 @@ license = "MIT"
 repository = "https://github.com/denoland/deno"
 
 [workspace.dependencies]
-deno_ast = { version = "=0.53.3", features = ["transpiling"] }
+deno_ast = { version = "=0.54.0", features = ["transpiling"] }
 deno_core_icudata = "0.77.0"
 deno_doc = "=0.207.0"
 deno_error = "=0.7.1"
@@ -370,7 +370,7 @@ dprint-core = "=0.67.4"
 dprint-plugin-json = "=0.21.3"
 dprint-plugin-jupyter = "=0.2.2"
 dprint-plugin-markdown = "=0.20.0"
-dprint-plugin-typescript = "=0.96.1"
+dprint-plugin-typescript = "=0.97.0"
 dunce = "1.0.5"
 env_logger = { version = "=0.11.6", default-features = false, features = ["regex"] }
 imara-diff = "=0.2.0"

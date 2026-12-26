@@ -390,6 +390,7 @@ fn format_markdown(
                 external_formatter: Some(
                   &create_external_formatter_for_typescript(unstable_options),
                 ),
+                arena_pool: None,
               },
             )
           }
@@ -566,6 +567,7 @@ fn format_markup_embedded(
           external_formatter: Some(&create_external_formatter_for_typescript(
             unstable_options,
           )),
+          arena_pool: None,
         },
       )
     }
@@ -836,6 +838,7 @@ pub fn format_file(
           external_formatter: Some(&create_external_formatter_for_typescript(
             unstable_options,
           )),
+          arena_pool: None,
         },
       )?
     }
@@ -856,11 +859,13 @@ pub fn format_parsed_source(
   fmt_options: &FmtOptionsConfig,
   unstable_options: &UnstableFmtOptions,
 ) -> Result<Option<String>, AnyError> {
-  dprint_plugin_typescript::format_parsed_source(
+  dprint_plugin_typescript::format_parsed_source(dprint_plugin_typescript::FormatParsedSourceOptions {
     parsed_source,
-    &get_resolved_typescript_config(fmt_options),
-    Some(&create_external_formatter_for_typescript(unstable_options)),
-  )
+    syntax: parsed_source.syntax(),
+    config: &get_resolved_typescript_config(fmt_options),
+    external_formatter: Some(&create_external_formatter_for_typescript(unstable_options)),
+    arena_pool: None,
+  })
 }
 
 #[async_trait]
