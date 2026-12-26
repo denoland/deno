@@ -12,6 +12,40 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 
+Deno.test({
+  name: "[node/net] named pipe socket.end delivers EOF on Windows",
+  ignore: Deno.build.os !== "windows",
+  async fn() {
+    const path = `\\\\.\\pipe\\deno-${crypto.randomUUID()}`;
+    const server = net.createServer((socket) => {
+      socket.once("data", () => socket.end("ok"));
+    });
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+
+    const received = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(path);
+      let data = "";
+      const timeout = setTimeout(() => {
+        socket.destroy();
+        reject(new Error("timed out waiting for named pipe EOF"));
+      }, 2_000);
+      socket.on("data", (chunk) => data += chunk.toString());
+      socket.once("connect", () => socket.write("ping"));
+      socket.once("end", () => {
+        clearTimeout(timeout);
+        resolve(data);
+      });
+      socket.once("error", (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+    });
+
+    assertEquals(received, "ok");
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  },
+});
+
 Deno.test("[node/net] close event emits after error event - when host is not found", async () => {
   const socket = net.createConnection(27009, "doesnotexist");
   const events: ("error" | "close")[] = [];
