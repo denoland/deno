@@ -224,8 +224,15 @@ impl<TSys: ByonmNpmResolverSys> ByonmNpmResolver<TSys> {
     ) -> Result<Option<StackString>, ByonmResolvePkgFolderFromDenoReqError>
     {
       let deps = pkg_json.resolve_local_package_json_deps();
-      for (key, value) in
-        deps.dependencies.iter().chain(deps.dev_dependencies.iter())
+      // npm lets optionalDependencies override dependencies by alias. A
+      // shadowed alias can point to a different package with the same version.
+      let regular_deps = deps
+        .dependencies
+        .iter()
+        .filter(|(key, _)| !deps.optional_dependencies.contains_key(*key));
+      for (key, value) in regular_deps
+        .chain(deps.optional_dependencies.iter())
+        .chain(deps.dev_dependencies.iter())
       {
         if let Ok(value) = value {
           match value {
