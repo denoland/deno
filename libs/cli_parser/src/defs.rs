@@ -2817,6 +2817,11 @@ pub static BUNDLE_SUBCOMMAND: CommandDef = CommandDef {
       .require_equals()
       .value_parser(ValueParser::Choices(&["linked", "inline", "external"]))
 .help("Generate source map. Accepted values are 'linked', 'inline', or 'external'"),
+    ArgDef::new("define")
+      .long("define")
+      .action(ArgAction::Append)
+      .num_args(NumArgs::Exact(1))
+      .help("Replace a global identifier with a constant at build time (e.g. --define=DEBUG=true). May be repeated"),
     ArgDef::new("external")
       .long("external")
       .action(ArgAction::Append)

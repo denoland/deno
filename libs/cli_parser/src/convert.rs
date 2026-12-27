@@ -213,7 +213,7 @@ pub fn convert(result: ParseResult) -> Result<Flags, CliError> {
     Some("vendor") => vendor_parse(&mut flags),
     Some("deploy") => deploy_parse(&mut flags, false),
     Some("sandbox") => deploy_parse(&mut flags, true),
-    Some("bundle") => bundle_parse(&result, &mut flags),
+    Some("bundle") => bundle_parse(&result, &mut flags)?,
     Some("audit") => audit_parse(&result, &mut flags)?,
     Some("why") => why_parse(&result, &mut flags),
     Some("transpile") => transpile_parse(&result, &mut flags),
@@ -3155,7 +3155,10 @@ fn node_inspect_addr(word: &str, flag: &str) -> Option<SocketAddr> {
   }
 }
 
-fn bundle_parse(result: &ParseResult, flags: &mut Flags) {
+fn bundle_parse(
+  result: &ParseResult,
+  flags: &mut Flags,
+) -> Result<(), CliError> {
   compile_args_without_check_parse(result, flags);
   // `compile_args_without_check_parse` deliberately omits `--check`; apply it
   // here so `deno bundle --check=all` type-checks (mirrors clap, #30159).
@@ -3202,7 +3205,22 @@ fn bundle_parse(result: &ParseResult, flags: &mut Flags) {
     .map(|v| v.to_vec())
     .unwrap_or_default();
 
+  let mut define = Vec::new();
+  for pair in result.get_many("define").unwrap_or_default() {
+    let Some((key, value)) = pair
+      .split_once('=')
+      .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+    else {
+      return Err(CliError::new(
+        CliErrorKind::InvalidValue,
+        "Expected KEY=VALUE for --define",
+      ));
+    };
+    define.push((key.to_string(), value.to_string()));
+  }
+
   flags.subcommand = DenoSubcommand::Bundle(BundleFlags {
+    define,
     entrypoints,
     output_path,
     output_dir,
@@ -3218,6 +3236,7 @@ fn bundle_parse(result: &ParseResult, flags: &mut Flags) {
     inline_imports: !matches!(result.get_one("inline-imports"), Some("false")),
     declaration: result.get_bool("declaration"),
   });
+  Ok(())
 }
 
 fn audit_parse(

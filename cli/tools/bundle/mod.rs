@@ -868,6 +868,7 @@ pub async fn bundle_for_compile(
 ) -> Result<Vec<u8>, AnyError> {
   let bundle_flags = BundleFlags {
     entrypoints: vec![entrypoint],
+    define: Vec::new(),
     output_path: None,
     output_dir: None,
     declaration: false,
@@ -2712,6 +2713,9 @@ fn configure_esbuild_flags(
       PackageHandling::Bundle => esbuild_client::PackagesHandling::Bundle,
     });
 
+  for (key, value) in &bundle_flags.define {
+    builder.define(key, value);
+  }
   if bundle_flags.keep_names {
     builder.raw_flag("--keep-names");
   }
