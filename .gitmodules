@@ -17,4 +17,4 @@
 	shallow = true
 [submodule "tools/lzld"]
 	path = tools/lzld
-	url = https://github.com/littledivy/lzld
+	url = https://github.com/denoland/lzld

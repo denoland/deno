@@ -37,6 +37,7 @@ use crate::env_vars_for_npm_tests;
 use crate::eprintln;
 use crate::fs::PathRef;
 use crate::http_server;
+use crate::jsr_cli_path;
 use crate::jsr_registry_unset_url;
 #[cfg(feature = "lsp")]
 use crate::lsp::LspClientBuilder;
@@ -971,6 +972,9 @@ impl TestCommandBuilder {
     }
     if !envs.contains_key("JSR_URL") {
       envs.insert("JSR_URL".to_string(), jsr_registry_unset_url());
+    }
+    if !envs.contains_key("JSR_BIN_PATH") {
+      envs.insert("JSR_BIN_PATH".to_string(), jsr_cli_path().to_string());
     }
     if !envs.contains_key("NODEJS_ORG_MIRROR") {
       envs.insert(

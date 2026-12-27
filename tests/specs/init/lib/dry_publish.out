@@ -1,3 +1,4 @@
+Check [WILDCARD]mod.ts
 error: Invalid package name 'project' in 'file:///[WILDCARD]/project/deno.json'
 
 Caused by:

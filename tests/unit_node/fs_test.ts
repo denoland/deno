@@ -665,6 +665,50 @@ Deno.test(
 );
 
 Deno.test(
+  "[node/fs.access] follows symlinks instead of reporting link mode",
+  { ignore: Deno.build.os === "windows" },
+  async () => {
+    const file = await Deno.makeTempFile();
+    const link = file + ".link";
+    try {
+      await Deno.chmod(file, 0o644);
+      await Deno.symlink(file, link);
+      await promises.access(link, constants.R_OK);
+      await assertRejects(async () => {
+        await promises.access(link, constants.X_OK);
+      });
+    } finally {
+      await Deno.remove(link).catch(() => {});
+      await Deno.remove(file);
+    }
+  },
+);
+
+Deno.test(
+  "[node/fs.accessSync] follows symlinks instead of reporting link mode",
+  { ignore: Deno.build.os === "windows" },
+  () => {
+    const file = Deno.makeTempFileSync();
+    const link = file + ".link";
+    try {
+      Deno.chmodSync(file, 0o644);
+      Deno.symlinkSync(file, link);
+      accessSync(link, constants.R_OK);
+      assertThrows(() => {
+        accessSync(link, constants.X_OK);
+      });
+    } finally {
+      try {
+        Deno.removeSync(link);
+      } catch {
+        // ignore
+      }
+      Deno.removeSync(file);
+    }
+  },
+);
+
+Deno.test(
   "[node/fs.access] doesn't reject on windows",
   { ignore: Deno.build.os !== "windows" },
   async () => {

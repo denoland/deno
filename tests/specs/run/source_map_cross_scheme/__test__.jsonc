@@ -1,0 +1,8 @@
+{
+  // Regression test: a data: module's source map must not read a file: source
+  // and leak its contents through the stack trace. The secret's contents must
+  // not appear in the output.
+  "args": "run --no-prompt main.ts",
+  "output": "main.out",
+  "exitCode": 1
+}

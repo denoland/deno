@@ -2590,6 +2590,7 @@ fn publish_parse(result: &ParseResult, flags: &mut Flags) {
   no_check_arg_parse(result, flags);
   check_arg_parse(result, flags);
   config_args_parse(result, flags);
+  ca_file_arg_parse(result, flags);
 
   flags.subcommand = DenoSubcommand::Publish(PublishFlags {
     token: result.get_one("token").map(|s| s.to_string()),

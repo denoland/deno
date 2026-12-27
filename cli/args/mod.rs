@@ -593,8 +593,13 @@ impl CliOptions {
     initial_cwd: PathBuf,
     start_dir: Arc<WorkspaceDirectory>,
   ) -> Result<Self, AnyError> {
-    for diagnostic in start_dir.workspace.diagnostics() {
-      log::warn!("{} {}", colors::yellow("Warning"), diagnostic);
+    if !matches!(
+      flags.subcommand,
+      DenoSubcommand::Publish(_) | DenoSubcommand::Pack(_)
+    ) {
+      for diagnostic in start_dir.workspace.diagnostics() {
+        log::warn!("{} {}", colors::yellow("Warning"), diagnostic);
+      }
     }
 
     log::debug!("Finished config loading.");

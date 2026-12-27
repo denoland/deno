@@ -516,7 +516,7 @@ pub(crate) fn es_snapshot_without_runtime_module_loader() {
     futures::executor::block_on(runtime.resolve_value(dyn_import_promise));
   assert_eq!(
     dyn_import_result.err().unwrap().to_string().as_str(),
-    r#"Uncaught (in promise) TypeError: Importing ext: modules is only allowed from ext: and node: modules. Tried to import ext:module_snapshot/test.js from (no referrer)"#
+    r#"Uncaught (in promise) TypeError: Importing ext: modules is only allowed from modules built into the runtime. Tried to import ext:module_snapshot/test.js from (no referrer)"#
   );
 
   // But not a new one
@@ -533,7 +533,7 @@ pub(crate) fn es_snapshot_without_runtime_module_loader() {
   assert!(dyn_import_result.is_err());
   assert_eq!(
     dyn_import_result.err().unwrap().to_string().as_str(),
-    r#"Uncaught (in promise) TypeError: Importing ext: modules is only allowed from ext: and node: modules. Tried to import ext:module_snapshot/test2.js from (no referrer)"#
+    r#"Uncaught (in promise) TypeError: Importing ext: modules is only allowed from modules built into the runtime. Tried to import ext:module_snapshot/test2.js from (no referrer)"#
   );
 }
 
