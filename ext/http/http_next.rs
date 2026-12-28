@@ -2531,27 +2531,22 @@ pub fn op_http_try_take_full_request_body_text<'scope>(
     return v8::null(scope).into();
   };
   if bytes.is_ascii() {
-    return v8::String::new_from_one_byte(
-      scope,
-      &bytes,
-      v8::NewStringType::Normal,
-    )
-    .unwrap()
-    .into();
+    let Some(text) = v8::String::new_from_one_byte(scope, &bytes, v8::NewStringType::Normal) else {
+      return v8::null(scope).into();
+    };
+    return text.into();
   }
   if let Ok(text) = std::str::from_utf8(&bytes) {
-    return v8::String::new_from_utf8(
-      scope,
-      text.as_bytes(),
-      v8::NewStringType::Normal,
-    )
-    .unwrap()
-    .into();
+    let Some(text) = v8::String::new_from_utf8(scope, text.as_bytes(), v8::NewStringType::Normal) else {
+      return v8::null(scope).into();
+    };
+    return text.into();
   }
   let text = String::from_utf8_lossy(&bytes);
-  v8::String::new_from_utf8(scope, text.as_bytes(), v8::NewStringType::Normal)
-    .unwrap()
-    .into()
+  let Some(text) = v8::String::new_from_utf8(scope, text.as_bytes(), v8::NewStringType::Normal) else {
+    return v8::null(scope).into();
+  };
+  text.into()
 }
 
 #[op2(fast)]
