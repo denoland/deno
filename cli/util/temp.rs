@@ -430,6 +430,16 @@ mod test {
     let temp_dir = TempDir::new();
     let child = temp_dir.path().join("private");
     child.create_dir_all();
+
+    // Set 'private' permissions to 0700 to ensure that this test passes
+    // regardless of the process umask. With umask 0002 (the default on Ubuntu),
+    // create_dir_all() creates 'private' with permissions 0775 (group-writable),
+    // causing the last call of ensure_secure_temp_parent to fail.
+    std::fs::set_permissions(
+      child.as_path(),
+      std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
     let child = canonicalize_path(child.as_path()).unwrap();
     std::fs::set_permissions(
       temp_dir.path(),
