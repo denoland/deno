@@ -98,3 +98,42 @@ Deno.test({
     );
   },
 });
+
+for (const useAsync of [false, true]) {
+  for (const directory of [false, true]) {
+    for (const readOnly of [false, true]) {
+      Deno.test({
+        name: `utimes${useAsync ? "" : "Sync"} updates ${
+          readOnly ? "read-only" : "writable"
+        } ${directory ? "directories" : "files"} on Windows`,
+        ignore: Deno.build.os !== "windows",
+        async fn() {
+          const path = directory
+            ? Deno.makeTempDirSync()
+            : Deno.makeTempFileSync();
+          try {
+            if (readOnly) Deno.chmodSync(path, 0o444);
+            const atime = new Date(1600000111 * 1000);
+            const mtime = new Date(1610000222 * 1000);
+            if (useAsync) {
+              await new Promise<void>((resolve, reject) => {
+                utimes(path, atime, mtime, (err) => {
+                  if (err) reject(err);
+                  else resolve();
+                });
+              });
+            } else {
+              utimesSync(path, atime, mtime);
+            }
+            const info = Deno.statSync(path);
+            assertEquals(info.atime, atime);
+            assertEquals(info.mtime, mtime);
+          } finally {
+            Deno.chmodSync(path, 0o666);
+            Deno.removeSync(path);
+          }
+        },
+      });
+    }
+  }
+}
