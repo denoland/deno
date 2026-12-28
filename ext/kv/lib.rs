@@ -596,18 +596,13 @@ pub enum KvCheckError {
 type V8KvCheck = (KvKey, Option<ByteString>);
 
 fn check_from_v8(value: V8KvCheck) -> Result<Check, KvCheckError> {
-  let versionstamp = match value.1 {
-    Some(data) => {
-      let mut out = [0u8; 10];
-      if data.len() != out.len() * 2 {
-        return Err(KvCheckError::InvalidVersionstamp);
-      }
-      faster_hex::hex_decode(&data, &mut out)
-        .map_err(|_| KvCheckError::InvalidVersionstamp)?;
-      Some(out)
-    }
-    None => None,
-  };
+  let versionstamp = value
+    .1
+    .map(|data| {
+      faster_hex::hex_decode_array::<10>(&data)
+        .map_err(|_| KvCheckError::InvalidVersionstamp)
+    })
+    .transpose()?;
   Ok(Check {
     key: encode_v8_key(value.0).map_err(KvCheckError::Io)?,
     versionstamp,

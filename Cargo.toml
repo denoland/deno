@@ -221,7 +221,7 @@ data-url = "=0.3.1"
 encoding_rs = "=0.8.35"
 error_reporter = "1"
 fast-socks5 = "0.9.6"
-faster-hex = "0.10.0"
+faster-hex = { version = "2.1", default-features = false, features = ["std"] }
 fastrand = "2"
 fastwebsockets = { version = "^0.8.1", features = ["upgrade", "unstable-split"] }
 file_test_runner = "0.12.1"

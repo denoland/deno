@@ -727,11 +727,7 @@ pub async fn compile_binary(
   let mut temp_filename = output_path.file_name().unwrap().to_owned();
   temp_filename.push(format!(
     ".tmp-{}",
-    faster_hex::hex_encode(
-      &rand::thread_rng().r#gen::<[u8; 8]>(),
-      &mut [0u8; 16]
-    )
-    .unwrap()
+    faster_hex::Hex::new(&rand::thread_rng().r#gen::<[u8; 8]>()),
   ));
   let temp_path = output_path.with_file_name(temp_filename);
 

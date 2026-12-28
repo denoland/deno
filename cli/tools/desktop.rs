@@ -941,7 +941,7 @@ fn write_tar_compressed(
 fn payload_hash(payload: &Path) -> Result<String, AnyError> {
   let bytes = std::fs::read(payload)?;
   let digest = sha2::Sha256::digest(&bytes);
-  Ok(faster_hex::hex_string(&digest)[..16].to_string())
+  Ok(faster_hex::Hex::new(&digest).leading_digits(16).to_string())
 }
 
 fn payload_ext(format: &str) -> &'static str {
@@ -1985,8 +1985,7 @@ impl LaufeyBackendResolver {
       .into_maybe_bytes()?
       .ok_or_else(|| deno_core::anyhow::anyhow!("empty response from {url}"))?;
 
-    let actual =
-      faster_hex::hex_string(&sha2::Sha256::digest(&data)).to_lowercase();
+    let actual = faster_hex::hex_string(&sha2::Sha256::digest(&data));
     let expected_lc = expected.to_lowercase();
     if actual != expected_lc {
       // Include the URL in the bail: an attacker who poisoned a redirect
