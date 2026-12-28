@@ -1018,6 +1018,10 @@ impl DatabaseSync {
       return Err(SqliteError::ActiveCallback);
     }
 
+    // Statement operations hold a shared borrow, including while binding
+    // parameters runs arbitrary JavaScript through proxies or getters.
+    drop(self.conn.try_borrow_mut().map_err(|_| SqliteError::InUse)?);
+
     // Finalize all prepared statements
     for stmt in self.statements.borrow_mut().drain(..) {
       match stmt.get() {
@@ -1202,6 +1206,7 @@ impl DatabaseSync {
       allow_unknown_named_params: Cell::new(allow_unknown_named_params),
       is_iter_finished: Cell::new(false),
       iter_generation: Cell::new(0),
+      is_executing: Cell::new(false),
       iter_contexts: RefCell::new(Vec::new()),
     })
   }
@@ -2202,6 +2207,10 @@ impl DatabaseSync {
     }
 
     let name_cstring = CString::new(db_name)?;
+
+    // Like close(), deserialization must not finalize a statement that is
+    // currently binding parameters or executing a callback.
+    drop(self.conn.try_borrow_mut().map_err(|_| SqliteError::InUse)?);
 
     // Per Node's contract, existing prepared statements are finalized before
     // deserialization is attempted, even if the operation subsequently fails.

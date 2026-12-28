@@ -59,18 +59,21 @@ fn resolve_subcommand<'a>(
     }
 
     if arg.starts_with("--") {
-      // Long flag - check if it's a global flag
+      // Long flag - check if it's a global flag (by name or alias)
       let flag_name = arg.trim_start_matches('-');
       let flag_name = flag_name.split('=').next().unwrap_or(flag_name);
-      if let Some(arg_def) = def
-        .all_args()
-        .find(|a| a.global && a.long == Some(flag_name))
-      {
+      if let Some(arg_def) = def.all_args().find(|a| {
+        a.global
+          && (a.long == Some(flag_name) || a.long_aliases.contains(&flag_name))
+      }) {
         i += 1;
-        // Skip the value if this flag takes one
+        // Skip the value if this flag takes one from the next token.
+        // A bare flag with `require_equals()` (no `=`) takes zero values here,
+        // so don't consume the next token as a value (e.g. `deno --env-file run ...`).
         if arg_def.num_args != NumArgs::Exact(0)
           && arg_def.action != ArgAction::SetTrue
           && !arg.contains('=')
+          && !arg_def.require_equals
         {
           i += 1;
         }
