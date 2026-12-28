@@ -1,6 +1,5 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
@@ -10,6 +9,7 @@ use base64::Engine;
 use deno_core::ToJsBuffer;
 use deno_core::op2;
 use digest::Digest;
+use indexmap::IndexMap;
 use x509_parser::der_parser::asn1_rs::Any;
 use x509_parser::der_parser::asn1_rs::Tag;
 use x509_parser::der_parser::oid::Oid;
@@ -93,7 +93,7 @@ pub struct CertificateObject {
   fingerprint512: String,
   subjectaltname: String,
   #[serde(rename = "infoAccess", skip_serializing_if = "Option::is_none")]
-  info_access: Option<HashMap<String, Vec<String>>>,
+  info_access: Option<IndexMap<String, Vec<String>>>,
   // RSA key fields
   #[serde(skip_serializing_if = "Option::is_none")]
   bits: Option<u32>,
@@ -727,7 +727,7 @@ fn get_subject_alt_name(cert: &X509Certificate) -> Option<String> {
 
 fn get_info_access_object(
   cert: &X509Certificate,
-) -> Option<HashMap<String, Vec<String>>> {
+) -> Option<IndexMap<String, Vec<String>>> {
   let oid_aia = Oid::from(&[1, 3, 6, 1, 5, 5, 7, 1, 1]).ok()?;
   let oid_ocsp = Oid::from(&[1, 3, 6, 1, 5, 5, 7, 48, 1]).ok()?;
   let oid_ca_issuers = Oid::from(&[1, 3, 6, 1, 5, 5, 7, 48, 2]).ok()?;
@@ -738,7 +738,8 @@ fn get_info_access_object(
   let (_, seq) =
     x509_parser::der_parser::asn1_rs::Sequence::from_der(data).ok()?;
 
-  let mut result: HashMap<String, Vec<String>> = HashMap::new();
+  // Keeps the order of the certificate, like Node.js
+  let mut result: IndexMap<String, Vec<String>> = IndexMap::new();
   let mut remaining = seq.content.as_ref();
 
   while !remaining.is_empty() {

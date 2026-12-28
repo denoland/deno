@@ -38,6 +38,7 @@ elliptic-curve.workspace = true
 faster-hex.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
+indexmap.workspace = true
 k256.workspace = true
 md-5 = { workspace = true, features = ["oid"] }
 md4.workspace = true
