@@ -789,13 +789,12 @@ impl<TSys: LockfileSys> deno_graph::source::Locker
     self
       .0
       .lock()
-      .remote()
-      .get(specifier.as_str())
+      .remote_checksum(specifier.as_str())
       .map(|s| deno_graph::source::LoaderChecksum::new(s.clone()))
   }
 
   fn has_remote_checksum(&self, specifier: &url::Url) -> bool {
-    self.0.lock().remote().contains_key(specifier.as_str())
+    self.0.lock().remote_checksum(specifier.as_str()).is_some()
   }
 
   fn set_remote_checksum(

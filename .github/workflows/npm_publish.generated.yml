@@ -261,7 +261,7 @@ jobs:
     needs:
       - build
       - test
-    if: '!(inputs.dry_run || false)'
+    if: github.repository == 'denoland/deno' && !(inputs.dry_run || false)
     runs-on: ubuntu-latest
     permissions:
       id-token: write

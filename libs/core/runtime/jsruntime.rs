@@ -1789,34 +1789,25 @@ impl JsRuntime {
         }
       }
 
-      // SAFETY: The backing memory lives on ContextState which outlives
-      // all JS. We pass a no-op destructor since ContextState owns
-      // the memory.
-      extern "C" fn _no_op_deleter(
-        _data: *mut std::ffi::c_void,
-        _len: usize,
-        _deleter_data: *mut std::ffi::c_void,
-      ) {
-      }
-
-      // Create a shared Uint8Array backed by ContextState::tick_info and
-      // pass it to JS via __setTickInfo so JS can read/write
-      // hasTickScheduled without crossing the JS-to-Rust boundary.
+      // Create a shared Uint8Array backed by a V8-allocated BackingStore and
+      // pass it to JS via __setTickInfo so JS can read/write hasTickScheduled
+      // without crossing the JS-to-Rust boundary. `ContextState` keeps a
+      // `SharedRef` to the same backing store and a detach key makes the
+      // buffer untransferable -- see `ContextState::immediate_info`'s doc
+      // comment for why realm-owned memory would be unsafe here.
       {
-        let state_rc = realm.0.state();
-        let tick_info_ptr =
-          state_rc.tick_info.as_ptr() as *mut std::ffi::c_void;
-        let backing_store = unsafe {
-          v8::ArrayBuffer::new_backing_store_from_ptr(
-            tick_info_ptr,
-            2,
-            _no_op_deleter,
-            std::ptr::null_mut(),
-          )
-        };
-        let backing_store_shared = backing_store.make_shared();
+        let tick_byte_len = 2;
+        let backing_store_shared =
+          v8::ArrayBuffer::new_backing_store(scope, tick_byte_len)
+            .make_shared();
+        realm
+          .0
+          .state()
+          .set_tick_info_backing_store(backing_store_shared.clone());
         let ab =
           v8::ArrayBuffer::with_backing_store(scope, &backing_store_shared);
+        let detach_key = TICK_INFO_DETACH_KEY.v8_string(scope).unwrap();
+        ab.set_detach_key(detach_key.into());
         let tick_info_array = v8::Uint8Array::new(scope, ab, 0, 2).unwrap();
         let set_tick_info_fn: v8::Local<v8::Function> = bindings::get(
           scope,
@@ -1831,24 +1822,27 @@ impl JsRuntime {
         core_obj.delete(scope, key.into());
       }
 
-      // Create a shared Uint32Array backed by ContextState::immediate_info
-      // and pass it to JS via __setImmediateInfo.
+      // Create a shared Uint32Array backed by a V8-allocated BackingStore
+      // and pass it to JS via __setImmediateInfo. `ContextState` keeps a
+      // `SharedRef` to the same backing store (see
+      // `ContextState::immediate_info`'s doc comment) instead of exposing
+      // memory it owns directly: this buffer is reachable from Node-compat
+      // JS, and if it were backed by realm-owned memory, transferring it to
+      // another worker via postMessage/structuredClone and then tearing down
+      // this realm would leave the transferred view pointing at freed memory.
+      // A detach key additionally makes the buffer untransferable outright.
       {
-        let state_rc = realm.0.state();
-        let imm_info_ptr =
-          state_rc.immediate_info.as_ptr() as *mut std::ffi::c_void;
         let imm_byte_len = 3 * std::mem::size_of::<u32>();
-        let backing_store = unsafe {
-          v8::ArrayBuffer::new_backing_store_from_ptr(
-            imm_info_ptr,
-            imm_byte_len,
-            _no_op_deleter,
-            std::ptr::null_mut(),
-          )
-        };
-        let backing_store_shared = backing_store.make_shared();
+        let backing_store_shared =
+          v8::ArrayBuffer::new_backing_store(scope, imm_byte_len).make_shared();
+        realm
+          .0
+          .state()
+          .set_immediate_info_backing_store(backing_store_shared.clone());
         let ab =
           v8::ArrayBuffer::with_backing_store(scope, &backing_store_shared);
+        let detach_key = IMMEDIATE_INFO_DETACH_KEY.v8_string(scope).unwrap();
+        ab.set_detach_key(detach_key.into());
         let imm_info_array = v8::Uint32Array::new(scope, ab, 0, 3).unwrap();
         let set_imm_info_fn: v8::Local<v8::Function> = bindings::get(
           scope,
@@ -1862,24 +1856,23 @@ impl JsRuntime {
         core_obj.delete(scope, key.into());
       }
 
-      // Create a shared Int32Array backed by ContextState::timer_info
-      // and pass it to JS via __setTimerInfo.
+      // Create a shared Int32Array backed by a V8-allocated BackingStore and
+      // pass it to JS via __setTimerInfo. Hardened like the buffers above:
+      // `ContextState` holds a `SharedRef` to keep the allocation alive and a
+      // detach key makes the buffer untransferable.
       {
-        let state_rc = realm.0.state();
-        let timer_info_ptr =
-          state_rc.timer_info.as_ptr() as *mut std::ffi::c_void;
         let timer_byte_len = std::mem::size_of::<i32>();
-        let backing_store = unsafe {
-          v8::ArrayBuffer::new_backing_store_from_ptr(
-            timer_info_ptr,
-            timer_byte_len,
-            _no_op_deleter,
-            std::ptr::null_mut(),
-          )
-        };
-        let backing_store_shared = backing_store.make_shared();
+        let backing_store_shared =
+          v8::ArrayBuffer::new_backing_store(scope, timer_byte_len)
+            .make_shared();
+        realm
+          .0
+          .state()
+          .set_timer_info_backing_store(backing_store_shared.clone());
         let ab =
           v8::ArrayBuffer::with_backing_store(scope, &backing_store_shared);
+        let detach_key = TIMER_INFO_DETACH_KEY.v8_string(scope).unwrap();
+        ab.set_detach_key(detach_key.into());
         let timer_info_array = v8::Int32Array::new(scope, ab, 0, 1).unwrap();
         let set_timer_info_fn: v8::Local<v8::Function> = bindings::get(
           scope,
@@ -2585,9 +2578,9 @@ impl JsRuntime {
     //   by other work, but don't start new iterations on their own.
     {
       let has_immediates =
-        context_state.immediate_info[IMM_IDX_HAS_OUTSTANDING] != 0
-          || context_state.immediate_info[IMM_IDX_COUNT] > 0;
-      let has_refed = context_state.immediate_info[IMM_IDX_REF_COUNT] > 0;
+        context_state.immediate_info(IMM_IDX_HAS_OUTSTANDING) != 0
+          || context_state.immediate_info(IMM_IDX_COUNT) > 0;
+      let has_refed = context_state.immediate_info(IMM_IDX_REF_COUNT) > 0;
       if has_immediates
         && (has_refed || did_work || dispatched_ops || uv_did_io)
       {
@@ -2709,7 +2702,7 @@ impl JsRuntime {
       if pending_state.has_pending_background_tasks
         || pending_state.has_tick_scheduled
         || pending_state.has_outstanding_immediates
-        || context_state.immediate_info[IMM_IDX_REF_COUNT] > 0
+        || context_state.immediate_info(IMM_IDX_REF_COUNT) > 0
         || pending_state.has_pending_promise_events
         || uv_did_io
       {
@@ -3095,7 +3088,7 @@ impl EventLoopPendingState {
       || has_pending_refed_user_timers
       || num_pending_ops > num_unrefed_ops;
     let has_outstanding_immediates =
-      state.immediate_info[IMM_IDX_HAS_OUTSTANDING] != 0;
+      state.immediate_info(IMM_IDX_HAS_OUTSTANDING) != 0;
     let has_pending_timers = !state.active_timers.borrow().is_empty();
     let has_uv_alive_handles =
       if let Some(uv_inner_ptr) = state.uv_loop_inner.get() {

@@ -9,7 +9,16 @@
 // previous release and the new upload, the edge pins the old version and
 // `deno upgrade` keeps handing out the previous release until the TTL expires.
 //
+// dl.deno.land is a CNAME to dl.deno-cdn.net, so the cache lives in the
+// deno-cdn.net zone; CLOUDFLARE_ZONE_ID must be that zone. A purge sent to
+// any other zone still reports success but evicts nothing, so after purging
+// this re-fetches every URL and fails unless the edge serves the uploaded
+// file from a cache entry that is newer than the purge.
+//
 // Usage: purge_cdn_cache.ts <file>...
+//
+// Each <file> must also exist in the working directory with the contents
+// that were just uploaded.
 
 const BASE_URL = "https://dl.deno.land";
 
@@ -32,11 +41,29 @@ if (!zoneId || !apiToken) {
   );
 }
 
-const urls = files.flatMap((file) => {
-  const url = `${BASE_URL}/${file}`;
-  return file.endsWith("-latest.txt") ? [url, url + LSP_QUERY] : [url];
-});
+// How long to keep re-checking after the purge, since it takes a few seconds
+// to reach every data center.
+const VERIFY_ATTEMPTS = 12;
+const VERIFY_INTERVAL_MS = 5_000;
 
+const entries = files.flatMap((file) => {
+  const expected = Deno.readTextFileSync(file);
+  const url = `${BASE_URL}/${file}`;
+  const urls = file.endsWith("-latest.txt") ? [url, url + LSP_QUERY] : [url];
+  return urls.map((url) => ({ url, expected }));
+});
+const urls = entries.map((entry) => entry.url);
+
+// Make sure this data center has every URL cached before purging, otherwise
+// a purge that did nothing would be indistinguishable from one that worked.
+// The pause makes those entries clearly older than the purge, beyond the
+// slack allowed in checkPurged.
+for (const url of urls) {
+  await (await fetch(url)).body?.cancel();
+}
+await new Promise((resolve) => setTimeout(resolve, 10_000));
+
+const purgedAt = Date.now();
 console.error("Purging:");
 for (const url of urls) {
   console.error("  " + url);
@@ -66,4 +93,48 @@ if (!result.success) {
   throw new Error(`Purge failed: ${body}`);
 }
 
-console.error("Purged", urls.length, "URL(s).");
+console.error("Purged", urls.length, "URL(s). Verifying...");
+
+for (let attempt = 1;; attempt++) {
+  const problems = [];
+  for (const { url, expected } of entries) {
+    const problem = await checkPurged(url, expected);
+    if (problem != null) {
+      problems.push(`  ${url}: ${problem}`);
+    }
+  }
+  if (problems.length === 0) {
+    break;
+  }
+  if (attempt === VERIFY_ATTEMPTS) {
+    throw new Error(
+      "The edge still serves stale content after purging. Is " +
+        "CLOUDFLARE_ZONE_ID the zone dl.deno.land is served from?\n" +
+        problems.join("\n"),
+    );
+  }
+  console.error(`Not purged yet (attempt ${attempt}):\n${problems.join("\n")}`);
+  await new Promise((resolve) => setTimeout(resolve, VERIFY_INTERVAL_MS));
+}
+
+console.error("Verified", urls.length, "URL(s).");
+
+async function checkPurged(url: string, expected: string) {
+  const response = await fetch(url);
+  const body = await response.text();
+  if (!response.ok) {
+    return `HTTP ${response.status}`;
+  }
+  if (body !== expected) {
+    return `serves ${JSON.stringify(body.slice(0, 40))}, expected ` +
+      JSON.stringify(expected.slice(0, 40));
+  }
+  // A cache entry older than the purge means the purge did not evict it,
+  // even if its contents happen to be current.
+  const age = Number(response.headers.get("age") ?? 0);
+  const secondsSincePurge = (Date.now() - purgedAt) / 1000;
+  if (age > secondsSincePurge + 5) {
+    return `cached ${age}s ago, before the purge`;
+  }
+  return undefined;
+}

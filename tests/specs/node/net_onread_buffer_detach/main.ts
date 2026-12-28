@@ -4,11 +4,12 @@
 // With `onread: { buffer, callback }`, libuv reads incoming data directly into
 // `buffer`'s backing store. Retaining only the `Uint8Array` view does not stop
 // `structuredClone(ab, { transfer: [ab] })` from freeing that store, nor a
-// resizable store from moving, after which libuv keeps reading into freed/moved
-// memory — a use-after-free write. The native side pins the backing store
-// (detach) and rejects resizable stores (resize, falling back to a pooled
-// buffer). Either way the process must survive a read that arrives after the
-// buffer has been sabotaged.
+// resizable store from shrinking, after which libuv keeps reading into
+// freed/out-of-range memory — a use-after-free write. The native side pins the
+// backing store (detach) and re-derives the writable window from the live store
+// on every read (resize). Either way the process must survive a read that
+// arrives after the buffer has been sabotaged. See `net_onread_resizable_buffer`
+// for data-integrity checks on resizable buffers.
 
 import net from "node:net";
 import { Buffer } from "node:buffer";

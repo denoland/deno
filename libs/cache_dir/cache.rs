@@ -91,7 +91,49 @@ impl<'a> Checksum<'a> {
 /// in filenames (like "?", "#", ":"), so in order to cache
 /// them properly they are deterministically hashed into ASCII
 /// strings.
+///
+/// The hashed path uses the serialization the `url` crate produced before
+/// 2.5.9, which percent-encodes `^` and `` ` `` in paths where older versions
+/// kept them literal (`https://esm.sh/zod@^3.22.4` is now serialized as
+/// `zod@%5E3.22.4`). Decoding those two escapes before hashing keeps the
+/// filename identical to what every earlier CLI computed, so caches written
+/// by one version stay readable by the other. See
+/// [`url_to_filename_exact`] for the un-normalized form.
 pub fn url_to_filename(url: &Url) -> std::io::Result<PathBuf> {
+  url_to_filename_inner(url, true)
+}
+
+/// Like [`url_to_filename`], but hashes the path exactly as serialized.
+/// Caches written for a URL whose source spelled `%5E` or `%60` explicitly
+/// live here; readers try this after the canonical filename.
+pub fn url_to_filename_exact(url: &Url) -> std::io::Result<PathBuf> {
+  url_to_filename_inner(url, false)
+}
+
+/// The percent-encodings `url` 2.5.9 introduced for path characters that
+/// were previously serialized literally, and the literal form that older
+/// serializations (and therefore existing cache filenames) carry.
+const PATH_ESCAPES_ADDED_IN_URL_2_5_9: [(&str, char); 2] =
+  [("%5E", '^'), ("%60", '`')];
+
+pub(crate) fn legacy_path_serialization(path: &str) -> Cow<'_, str> {
+  if !PATH_ESCAPES_ADDED_IN_URL_2_5_9
+    .iter()
+    .any(|(escaped, _)| path.contains(escaped))
+  {
+    return Cow::Borrowed(path);
+  }
+  let mut out = path.to_string();
+  for (escaped, literal) in PATH_ESCAPES_ADDED_IN_URL_2_5_9 {
+    out = out.replace(escaped, &literal.to_string());
+  }
+  Cow::Owned(out)
+}
+
+fn url_to_filename_inner(
+  url: &Url,
+  legacy_path_escapes: bool,
+) -> std::io::Result<PathBuf> {
   // Replaces port part with a special string token (because
   // ":" cannot be used in filename on some platforms).
   // Ex: $DENO_DIR/remote/https/deno.land/
@@ -102,15 +144,19 @@ pub fn url_to_filename(url: &Url) -> std::io::Result<PathBuf> {
     ));
   };
 
+  let path = if legacy_path_escapes {
+    legacy_path_serialization(url.path())
+  } else {
+    Cow::Borrowed(url.path())
+  };
   let rest_str = if let Some(query) = url.query() {
-    let mut rest_str =
-      String::with_capacity(url.path().len() + 1 + query.len());
-    rest_str.push_str(url.path());
+    let mut rest_str = String::with_capacity(path.len() + 1 + query.len());
+    rest_str.push_str(&path);
     rest_str.push('?');
     rest_str.push_str(query);
     Cow::Owned(rest_str)
   } else {
-    Cow::Borrowed(url.path())
+    path
   };
 
   // NOTE: fragment is omitted on purpose - it's not taken into
@@ -306,6 +352,52 @@ impl<Sys: GlobalHttpCacheSys + LocalHttpCacheSys> HttpCache
 #[cfg(test)]
 mod test {
   use super::*;
+
+  #[test]
+  fn caret_and_backtick_keep_pre_url_2_5_9_filenames() {
+    // url >= 2.5.9 serializes a literal `^` in a path as `%5E`; the cache
+    // filename must stay the one older CLIs computed from the literal form.
+    let literal =
+      Url::parse("https://esm.sh/zod@^3.22.4?target=denonext").unwrap();
+    assert_eq!(literal.path(), "/zod@%5E3.22.4");
+    let expected_hash = checksum(b"/zod@^3.22.4?target=denonext");
+    let filename = url_to_filename(&literal).unwrap();
+    assert_eq!(
+      filename.file_name().unwrap().to_str().unwrap(),
+      expected_hash
+    );
+    // An explicitly percent-encoded source spelling maps to the same
+    // canonical filename ...
+    let explicit =
+      Url::parse("https://esm.sh/zod@%5E3.22.4?target=denonext").unwrap();
+    assert_eq!(url_to_filename(&explicit).unwrap(), filename);
+    // ... while its exact-encoding filename is what older CLIs used for
+    // that spelling, and differs.
+    let exact = url_to_filename_exact(&explicit).unwrap();
+    assert_eq!(
+      exact.file_name().unwrap().to_str().unwrap(),
+      checksum(b"/zod@%5E3.22.4?target=denonext")
+    );
+    assert_ne!(exact, filename);
+    // Backticks follow the same rule; other escapes are left alone.
+    let backtick = Url::parse("https://example.com/a%60b%20c").unwrap();
+    assert_eq!(
+      url_to_filename(&backtick)
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap(),
+      checksum(b"/a`b%20c")
+    );
+    // URLs without those characters are untouched.
+    let plain =
+      Url::parse("https://deno.land/std/http/file_server.ts").unwrap();
+    assert_eq!(
+      url_to_filename(&plain).unwrap(),
+      url_to_filename_exact(&plain).unwrap()
+    );
+  }
 
   #[test]
   fn deserialized_no_time() {

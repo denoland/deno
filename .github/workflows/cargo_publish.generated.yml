@@ -9,6 +9,7 @@ concurrency:
 jobs:
   build:
     name: cargo publish
+    if: github.repository == 'denoland/deno'
     runs-on: ubuntu-24.04-xl
     timeout-minutes: 90
     env:
