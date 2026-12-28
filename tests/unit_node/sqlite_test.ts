@@ -432,6 +432,197 @@ Deno.test("[node/sqlite] StatementSync handles named parameter access failures",
   });
 });
 
+for (const method of ["get", "all", "run", "iterate"] as const) {
+  for (const trap of ["ownKeys", "getOwnPropertyDescriptor", "get"] as const) {
+    for (const catchError of [false, true]) {
+      Deno.test(`[node/sqlite] ${method} prevents close during parameter ${trap} (caught=${catchError})`, () => {
+        using db = new DatabaseSync(":memory:");
+        const statement = db.prepare("SELECT :a AS a, :b AS b, ? AS c");
+        let calls = 0;
+        const params = new Proxy({ a: 1, b: 2 }, {
+          [trap](target: { a: number; b: number }, key: "a" | "b") {
+            calls++;
+            const error = assertThrows(() => db.close(), Error);
+            assertEquals(
+              (error as Error & { code: string }).code,
+              "ERR_INVALID_STATE",
+            );
+            if (!catchError) throw error;
+            if (trap === "ownKeys") return Reflect.ownKeys(target);
+            if (trap === "getOwnPropertyDescriptor") {
+              return Reflect.getOwnPropertyDescriptor(target, key);
+            }
+            return target[key];
+          },
+        });
+        if (catchError) {
+          const result = statement[method](params, 3);
+          if (method === "iterate") {
+            assertEquals(Array.from(result as Iterable<unknown>), [{
+              a: 1,
+              b: 2,
+              c: 3,
+              __proto__: null,
+            }]);
+          } else if (method !== "run") {
+            const row = { a: 1, b: 2, c: 3, __proto__: null };
+            assertEquals(result, method === "all" ? [row] : row);
+          }
+        } else {
+          assertThrows(() => statement[method](params, 3), Error);
+        }
+        assert(calls > 0);
+        assertEquals(statement.get({ a: 4, b: 5 }, 6), {
+          a: 4,
+          b: 5,
+          c: 6,
+          __proto__: null,
+        });
+      });
+    }
+  }
+}
+
+Deno.test("[node/sqlite] parameter getters cannot re-enter their statement", () => {
+  using db = new DatabaseSync(":memory:");
+  const statement = db.prepare("SELECT :value AS value");
+  const iterator = statement.iterate({ value: 0 });
+  const other = db.prepare("SELECT 2 AS value");
+  assertEquals(
+    statement.get({
+      get value() {
+        for (const method of ["get", "all", "run", "iterate"] as const) {
+          nodeAssert.throws(() => statement[method]({ value: 9 }), {
+            code: "ERR_INVALID_STATE",
+            message: "statement is already in use",
+          });
+        }
+        nodeAssert.throws(() => iterator.next(), {
+          code: "ERR_INVALID_STATE",
+        });
+        nodeAssert.throws(() => iterator.return?.(), {
+          code: "ERR_INVALID_STATE",
+        });
+        assertEquals(other.get(), { value: 2, __proto__: null });
+        return 1;
+      },
+    }),
+    { value: 1, __proto__: null },
+  );
+  assertEquals(statement.get({ value: 3 }), { value: 3, __proto__: null });
+});
+
+Deno.test("[node/sqlite] deserialize cannot finalize a statement during binding", () => {
+  using db = new DatabaseSync(":memory:");
+  const statement = db.prepare("SELECT :value AS value");
+  assertEquals(
+    statement.get({
+      get value() {
+        nodeAssert.throws(() => db.deserialize(new Uint8Array([1])), {
+          code: "ERR_INVALID_STATE",
+        });
+        return 1;
+      },
+    }),
+    { value: 1, __proto__: null },
+  );
+});
+
+for (const callback of ["scalar", "start", "step", "result"] as const) {
+  for (const method of ["get", "all", "run", "iterate"] as const) {
+    Deno.test(`[node/sqlite] ${method} prevents statement re-entry from ${callback}`, () => {
+      using db = new DatabaseSync(":memory:");
+      const other = db.prepare("SELECT 42 AS value");
+      let calls = 0;
+      const reenter = () => {
+        calls++;
+        for (const nested of ["get", "all", "run", "iterate"] as const) {
+          nodeAssert.throws(() => statement[nested](), {
+            code: "ERR_INVALID_STATE",
+            message: "statement is already in use",
+          });
+        }
+        if (iterator) {
+          const currentIterator = iterator;
+          nodeAssert.throws(() => currentIterator.next(), {
+            code: "ERR_INVALID_STATE",
+            message: "statement is already in use",
+          });
+          nodeAssert.throws(() => currentIterator.return?.(), {
+            code: "ERR_INVALID_STATE",
+            message: "statement is already in use",
+          });
+        }
+        assertEquals(other.get(), { value: 42, __proto__: null });
+      };
+      if (callback === "scalar") {
+        db.function("test_reentry", (_value) => {
+          reenter();
+          return 1;
+        });
+      } else {
+        db.aggregate("test_reentry", {
+          start: callback === "start"
+            ? () => {
+              reenter();
+              return 0;
+            }
+            : 0,
+          step(acc, _value) {
+            if (callback === "step") reenter();
+            return (acc as number) + 1;
+          },
+          result(acc) {
+            if (callback === "result") reenter();
+            return acc;
+          },
+        });
+      }
+      const statement = db.prepare("SELECT test_reentry(1) AS value");
+      let iterator: ReturnType<typeof statement.iterate> | undefined;
+      if (method === "iterate") {
+        iterator = statement.iterate();
+        assertEquals(Array.from(iterator), [{ value: 1, __proto__: null }]);
+        iterator = undefined;
+      } else {
+        const result = statement[method]();
+        if (method !== "run") {
+          const row = { value: 1, __proto__: null };
+          assertEquals(result, method === "all" ? [row] : row);
+        }
+      }
+      assert(calls > 0);
+      assertEquals(statement.get(), { value: 1, __proto__: null });
+    });
+  }
+}
+
+Deno.test("[node/sqlite] statements can be reused after uncaught re-entry errors", () => {
+  using db = new DatabaseSync(":memory:");
+  let reenter = true;
+  db.aggregate("test_reentry", {
+    start: 0,
+    step(acc, _value) {
+      if (reenter) statement.iterate();
+      return (acc as number) + 1;
+    },
+  });
+  const statement = db.prepare("SELECT test_reentry(1) AS value");
+  for (const method of ["get", "all", "run", "iterate"] as const) {
+    reenter = true;
+    const execute = () => {
+      if (method === "iterate") statement.iterate().next();
+      else statement[method]();
+    };
+    nodeAssert.throws(execute, {
+      code: "ERR_INVALID_STATE",
+      message: "statement is already in use",
+    });
+    reenter = false;
+    assertEquals(statement.get(), { value: 1, __proto__: null });
+  }
+});
+
 Deno.test("[node/sqlite] StatementSync unknown named parameters should throw", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(

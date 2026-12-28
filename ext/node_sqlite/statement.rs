@@ -1,6 +1,7 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 use std::cell::Cell;
+use std::cell::Ref;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -282,6 +283,7 @@ pub struct StatementSync {
 
   pub is_iter_finished: Cell<bool>,
   pub iter_generation: Cell<u64>,
+  pub(crate) is_executing: Cell<bool>,
 
   /// Tracks all allocated `IteratorContext` pointers so they can be freed
   /// when the statement is dropped (handles abandoned iterators that never
@@ -430,6 +432,9 @@ impl StatementExecution for StatementSync {
       }
       if r != ffi::SQLITE_ROW {
         self.check_error_code_impl(r)?;
+        // If a callback threw, its pending JavaScript exception takes
+        // precedence over the SQLite error. Do not step the statement again.
+        return Ok(true);
       }
     }
 
@@ -450,6 +455,20 @@ impl StatementExecution for StatementSync {
 }
 
 impl StatementSync {
+  fn enter(&self) -> Result<StatementUseGuard<'_>, SqliteError> {
+    if self.is_executing.get() {
+      return Err(SqliteError::StatementInUse);
+    }
+    // Keep the connection borrowed across parameter getters and SQLite
+    // callbacks, so close() cannot finalize this statement while it is in use.
+    let db = self.db.try_borrow().map_err(|_| SqliteError::InUse)?;
+    self.is_executing.set(true);
+    Ok(StatementUseGuard {
+      statement: self,
+      _db: db,
+    })
+  }
+
   fn assert_statement_finalized(&self) -> Result<(), SqliteError> {
     if self.inner.get().is_none() {
       return Err(SqliteError::StatementFinalized);
@@ -624,6 +643,17 @@ impl StatementSync {
   }
 }
 
+struct StatementUseGuard<'a> {
+  statement: &'a StatementSync,
+  _db: Ref<'a, Option<rusqlite::Connection>>,
+}
+
+impl Drop for StatementUseGuard<'_> {
+  fn drop(&mut self) {
+    self.statement.is_executing.set(false);
+  }
+}
+
 struct ResetGuard<'a>(&'a StatementSync);
 
 impl Drop for ResetGuard<'_> {
@@ -654,6 +684,7 @@ impl StatementSync {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Value>, SqliteError> {
+    let _use_guard = self.enter()?;
     self.invalidate_iter();
     self.reset()?;
 
@@ -677,6 +708,7 @@ impl StatementSync {
     scope: &mut v8::PinScope<'_, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<RunStatementResult, SqliteError> {
+    let _use_guard = self.enter()?;
     self.invalidate_iter();
     let db = self.db.borrow();
     let db = db.as_ref().ok_or(SqliteError::AlreadyClosed)?;
@@ -706,6 +738,7 @@ impl StatementSync {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Array>, SqliteError> {
+    let _use_guard = self.enter()?;
     self.invalidate_iter();
 
     self.bind_params(scope, params)?;
@@ -757,6 +790,7 @@ impl StatementSync {
     scope: &mut v8::PinScope<'a, '_>,
     #[varargs] params: Option<&v8::FunctionCallbackArguments>,
   ) -> Result<v8::Local<'a, v8::Object>, SqliteError> {
+    let _use_guard = self.enter()?;
     macro_rules! v8_static_strings {
       ($($ident:ident = $str:literal),* $(,)?) => {
         $(
@@ -814,6 +848,15 @@ impl StatementSync {
       // wrapper, which prevents the StatementSync cppgc object from being
       // garbage collected while detached callbacks are alive.
       let statement = unsafe { &*ctx.statement };
+
+      let _use_guard = match statement.enter() {
+        Ok(guard) => guard,
+        Err(err) => {
+          let err = deno_core::error::to_v8_error(scope, &err);
+          scope.throw_exception(err);
+          return;
+        }
+      };
 
       let names = &[
         DONE.v8_string(scope).unwrap().into(),
@@ -882,6 +925,15 @@ impl StatementSync {
       let ctx = unsafe { &*ctx_ptr };
       // SAFETY: The statement pointer is kept alive by `ctx.statement_ref`.
       let statement = unsafe { &*ctx.statement };
+
+      let _use_guard = match statement.enter() {
+        Ok(guard) => guard,
+        Err(err) => {
+          let err = deno_core::error::to_v8_error(scope, &err);
+          scope.throw_exception(err);
+          return;
+        }
+      };
 
       // Note: We do NOT free the IteratorContext here because `next()` may
       // still be called after `return()` (e.g., the JS protocol allows it).
