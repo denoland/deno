@@ -2867,6 +2867,71 @@ fn run_env_file_before_subcommand() {
       ..Flags::default()
     }
   );
+
+  // The `--env` alias with an explicit value.
+  let r = flags_from_vec(svec!["deno", "--env=.env.local", "run", "main.ts"]);
+  assert_eq!(
+    r.unwrap(),
+    Flags {
+      subcommand: DenoSubcommand::Run(RunFlags::new_default(
+        "main.ts".to_string(),
+      )),
+      env_file: Some(vec![".env.local".to_owned()]),
+      code_cache_enabled: true,
+      ..Flags::default()
+    }
+  );
+
+  // Multiple occurrences mixing the flag and its alias.
+  let r = flags_from_vec(svec![
+    "deno",
+    "--env-file=.env.a",
+    "--env=.env.b",
+    "run",
+    "main.ts"
+  ]);
+  assert_eq!(
+    r.unwrap(),
+    Flags {
+      subcommand: DenoSubcommand::Run(RunFlags::new_default(
+        "main.ts".to_string(),
+      )),
+      env_file: Some(vec![".env.a".to_owned(), ".env.b".to_owned()]),
+      code_cache_enabled: true,
+      ..Flags::default()
+    }
+  );
+}
+
+#[test]
+fn task_env_file_before_subcommand() {
+  for args in [
+    svec!["deno", "--env-file", "task", "build"],
+    svec!["deno", "--env", "task", "build"],
+  ] {
+    let flags = flags_from_vec(args).unwrap();
+    assert_eq!(
+      flags.subcommand,
+      DenoSubcommand::Task(TaskFlags {
+        cwd: None,
+        task: Some("build".to_string()),
+        is_run: false,
+        recursive: false,
+        members: false,
+        filter: None,
+        eval: false,
+        no_prefix: false,
+        concurrency: None,
+        if_present: false,
+      })
+    );
+    assert_eq!(flags.env_file, Some(vec![".env".to_owned()]));
+  }
+
+  let flags =
+    flags_from_vec(svec!["deno", "--env=.env.local", "task", "build"]).unwrap();
+  assert!(matches!(flags.subcommand, DenoSubcommand::Task(_)));
+  assert_eq!(flags.env_file, Some(vec![".env.local".to_owned()]));
 }
 
 #[test]
