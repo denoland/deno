@@ -138,6 +138,10 @@ pub enum SqliteError {
   #[property("code" = self.code())]
   StatementFinalized,
   #[class(generic)]
+  #[error("statement is already in use")]
+  #[property("code" = self.code())]
+  StatementInUse,
+  #[class(generic)]
   #[error("cannot close database while a user-defined callback is running")]
   #[property("code" = self.code())]
   ActiveCallback,
@@ -211,6 +215,7 @@ impl SqliteError {
       | Self::InUse
       | Self::AlreadyOpen
       | Self::StatementFinalized
+      | Self::StatementInUse
       | Self::ActiveCallback => ErrorCode::ERR_INVALID_STATE,
       Self::NumberTooLarge(_) => ErrorCode::ERR_OUT_OF_RANGE,
       Self::LoadExensionFailed(_) => ErrorCode::ERR_LOAD_SQLITE_EXTENSION,
