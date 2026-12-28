@@ -416,7 +416,7 @@ impl FileSystem for RealFs {
     let atime = filetime::FileTime::from_unix_time(atime_secs, atime_nanos);
     let mtime = filetime::FileTime::from_unix_time(mtime_secs, mtime_nanos);
     spawn_blocking(move || {
-      set_path_file_times(path, atime, mtime).map_err(Into::into)
+      set_path_file_times(&path, atime, mtime).map_err(Into::into)
     })
     .await?
   }

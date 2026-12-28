@@ -99,28 +99,41 @@ Deno.test({
   },
 });
 
-Deno.test({
-  name: "SYNC and ASYNC: utimes on read-only Windows files",
-  ignore: Deno.build.os !== "windows",
-  async fn() {
-    const file = Deno.makeTempFileSync();
-    try {
-      Deno.chmodSync(file, 0o444);
-      const syncTime = new Date(50_000_000);
-      utimesSync(file, syncTime, syncTime);
-      assertEquals(Deno.statSync(file).mtime, syncTime);
-
-      const asyncTime = new Date(60_000_000);
-      await new Promise<void>((resolve, reject) => {
-        utimes(file, asyncTime, asyncTime, (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
+for (const useAsync of [false, true]) {
+  for (const directory of [false, true]) {
+    for (const readOnly of [false, true]) {
+      Deno.test({
+        name: `utimes${useAsync ? "" : "Sync"} updates ${
+          readOnly ? "read-only" : "writable"
+        } ${directory ? "directories" : "files"} on Windows`,
+        ignore: Deno.build.os !== "windows",
+        async fn() {
+          const path = directory
+            ? Deno.makeTempDirSync()
+            : Deno.makeTempFileSync();
+          try {
+            if (readOnly) Deno.chmodSync(path, 0o444);
+            const atime = new Date(1600000111 * 1000);
+            const mtime = new Date(1610000222 * 1000);
+            if (useAsync) {
+              await new Promise<void>((resolve, reject) => {
+                utimes(path, atime, mtime, (err) => {
+                  if (err) reject(err);
+                  else resolve();
+                });
+              });
+            } else {
+              utimesSync(path, atime, mtime);
+            }
+            const info = Deno.statSync(path);
+            assertEquals(info.atime, atime);
+            assertEquals(info.mtime, mtime);
+          } finally {
+            Deno.chmodSync(path, 0o666);
+            Deno.removeSync(path);
+          }
+        },
       });
-      assertEquals(Deno.statSync(file).mtime, asyncTime);
-    } finally {
-      Deno.chmodSync(file, 0o666);
-      Deno.removeSync(file);
     }
-  },
-});
+  }
+}
