@@ -25,6 +25,24 @@ const key = Deno.readTextFileSync(join(tlsTestdataDir, "localhost.key"));
 const cert = Deno.readTextFileSync(join(tlsTestdataDir, "localhost.crt"));
 const rootCaCert = Deno.readTextFileSync(join(tlsTestdataDir, "RootCA.pem"));
 
+for (const transport of ["tcp", "pipe"]) {
+  Deno.test(`tls attachment keeps closed ${transport} handle alive`, async () => {
+    const command = new Deno.Command(Deno.execPath(), {
+      args: [
+        "run",
+        "--quiet",
+        "--v8-flags=--expose-gc",
+        "tests/unit_node/testdata/tls_attach_gc.ts",
+        transport,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    });
+    const { code, stderr } = await command.output();
+    assertEquals(code, 0, new TextDecoder().decode(stderr));
+  });
+}
+
 // Regression test for https://github.com/denoland/deno/issues/30724
 // TLS over a back-to-back Duplex pair (like native-duplexpair used by
 // tedious/mssql) previously panicked with "RefCell already borrowed"
