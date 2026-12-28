@@ -22,6 +22,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
@@ -53,6 +54,8 @@ struct WefDesktopApi {
   event_tx: deno_runtime::ops::desktop::DesktopEventTx,
   pending_responses: deno_runtime::ops::desktop::PendingBindResponses,
   closed_windows: Arc<Mutex<HashSet<u32>>>,
+  initial_window_id: Arc<AtomicU32>,
+  initial_window_shown: Arc<AtomicBool>,
   /// IDs of every window currently displayed. Shared with the HMR reload
   /// callback so it can refresh all windows, not just the initial one.
   open_windows: Arc<Mutex<HashSet<u32>>>,
@@ -83,7 +86,7 @@ impl WefDesktopApi {
     let close_tx = self.event_tx.clone();
     let closed_windows = self.closed_windows.clone();
     let open_windows_on_close = self.open_windows.clone();
-    let shown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shown = self.initial_window_shown.clone();
 
     window
       .on_keyboard_event(move |ev| {
@@ -345,6 +348,9 @@ impl denort::desktop::DesktopApi for WefDesktopApi {
   }
 
   fn show(&self, window_id: u32) {
+    if self.initial_window_id.load(Ordering::Acquire) == window_id {
+      self.initial_window_shown.store(true, Ordering::Release);
+    }
     laufey::Window::from_id(window_id).show();
   }
 
@@ -1793,6 +1799,8 @@ async fn run_desktop(
   // Shared initial window ID for navigate_fut and HMR reload.
   let initial_window_id = Arc::new(AtomicU32::new(0));
   let initial_window_id_for_navigate = initial_window_id.clone();
+  let initial_window_shown = Arc::new(AtomicBool::new(false));
+  let initial_window_shown_for_navigate = initial_window_shown.clone();
 
   // Track every live window so HMR can refresh secondary windows too,
   // not just the initial one. The same Arc is handed to WefDesktopApi
@@ -1868,6 +1876,8 @@ async fn run_desktop(
         event_tx: event_tx.0.clone(),
         pending_responses: pending_responses.clone(),
         closed_windows: Arc::new(Mutex::new(HashSet::new())),
+        initial_window_id: initial_window_id.clone(),
+        initial_window_shown: initial_window_shown.clone(),
         open_windows: open_windows_for_api.clone(),
         trays: Arc::new(Mutex::new(HashMap::new())),
         notifications: Arc::new(Mutex::new(HashMap::new())),
@@ -2020,10 +2030,12 @@ async fn run_desktop(
     // The window was created hidden and is normally revealed from its
     // `on_page_load` handler the moment content paints. If that load never
     // finishes (e.g. the initial navigation errors), fall back to showing it
-    // anyway so the user isn't left with no window at all. `show()` is
-    // idempotent, so racing the on_page_load reveal is harmless.
+    // anyway so the user isn't left with no window at all. Share the guard
+    // with the page-load handler to avoid revealing it twice.
     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-    laufey::Window::from_id(id).show();
+    if !initial_window_shown_for_navigate.swap(true, Ordering::AcqRel) {
+      laufey::Window::from_id(id).show();
+    }
   };
 
   // Hold the JoinHandle so we can abort it when the runtime / Laufey
