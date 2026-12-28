@@ -2019,6 +2019,40 @@ pub struct WriteCompletion {
   pub status: i32,
 }
 
+/// Reentrancy guards shared between a `Session` method that is inside an
+/// nghttp2 `mem_recv` / `mem_send` call and the nghttp2 callbacks / JS ops
+/// that re-enter the same `Session` from that call.
+///
+/// These must not be plain `bool` fields of `Session`. Methods such as
+/// `receive_data(&mut self)` set a flag, call into nghttp2, then clear it.
+/// Because `&mut self` is `noalias`, the optimizer may assume the FFI call
+/// cannot observe the flag and drop the first store as dead. Re-entrant
+/// callbacks (which reach the `Session` through nghttp2's `user_data`) then
+/// see the stale value; e.g. `destroy()` frees the nghttp2 session while
+/// `mem_recv` is still running on it. Keeping the flags in a separate `Rc`
+/// allocation (like `NativeResources`) puts them outside the `&mut Session`
+/// pointee, so every write is visible to re-entrant code.
+#[derive(Default)]
+struct ReentrancyFlags {
+  /// Prevents recursive send_pending_data calls. When mem_recv fires
+  /// JS callbacks that call back into send_pending_data, the nested
+  /// mem_send can close/free streams that mem_recv still references
+  /// (double-free). Like Node.js's is_sending() guard.
+  is_sending: Cell<bool>,
+  /// Set when destroy() is called while is_sending is true. The TCP
+  /// handle close is deferred until send_pending_data can run, allowing
+  /// GOAWAY to be sent before the connection closes.
+  pending_destroy: Cell<bool>,
+  /// True while `get_outgoing_chunk` is inside `nghttp2_session_mem_send`
+  /// on the JS-socket transport. It complements `is_sending`: native
+  /// teardown uses `is_sending` to defer resource release, while write
+  /// completions use this flag to remain parked until the outer drain's
+  /// trailing send pass. This prevents producer JS from nesting a second
+  /// `mem_send` while the outer one is still on the stack (double-free with
+  /// `no_closed_streams=1`).
+  draining_outgoing: Cell<bool>,
+}
+
 pub struct Session {
   pub session: *mut ffi::nghttp2_session,
   native: Rc<NativeResources>,
@@ -2038,23 +2072,10 @@ pub struct Session {
   pub padding_strategy: PaddingStrategy,
   pub graceful_close_initiated: bool,
   pub stream: Option<*mut deno_core::uv_compat::UvStream>,
-  /// Prevents recursive send_pending_data calls. When mem_recv fires
-  /// JS callbacks that call back into send_pending_data, the nested
-  /// mem_send can close/free streams that mem_recv still references
-  /// (double-free). Like Node.js's is_sending() guard.
-  pub is_sending: bool,
-  /// Set when destroy() is called while is_sending is true. The TCP
-  /// handle close is deferred until send_pending_data can run, allowing
-  /// GOAWAY to be sent before the connection closes.
-  pub pending_destroy: bool,
-  /// True while `get_outgoing_chunk` is inside `nghttp2_session_mem_send`
-  /// on the JS-socket transport. It complements `is_sending`: native
-  /// teardown uses `is_sending` to defer resource release, while write
-  /// completions use this flag to remain parked until the outer drain's
-  /// trailing send pass. This prevents producer JS from nesting a second
-  /// `mem_send` while the outer one is still on the stack (double-free with
-  /// `no_closed_streams=1`).
-  pub draining_outgoing: bool,
+  /// Reentrancy guards (`is_sending`, `pending_destroy`,
+  /// `draining_outgoing`). See [`ReentrancyFlags`] for why these live
+  /// behind an `Rc` instead of being plain fields.
+  flags: Rc<ReentrancyFlags>,
   /// RST_STREAM submissions deferred because is_sending was true.
   /// Matches Node.js's pending_rst_streams_ mechanism: submitting
   /// RST_STREAM during mem_recv/mem_send can cause nghttp2 to
@@ -2273,7 +2294,7 @@ impl Session {
     // Leave the completions queued — the drain's trailing send pass
     // (`origSendPending` -> `send_pending_data`) or the session teardown
     // flush runs them once the outer `mem_send` has unwound.
-    if self.draining_outgoing {
+    if self.flags.draining_outgoing.get() {
       return;
     }
 
@@ -2346,7 +2367,7 @@ impl Session {
     if self.session.is_null() {
       return;
     }
-    if self.is_sending {
+    if self.flags.is_sending.get() {
       self.pending_rst_streams.push((stream_id, code));
       return;
     }
@@ -2471,7 +2492,7 @@ impl Session {
   }
 
   fn finish_pending_destroy(&mut self) {
-    self.pending_destroy = false;
+    self.flags.pending_destroy.set(false);
     self.close_stream_gracefully();
     self.close_native_resources();
   }
@@ -2553,7 +2574,7 @@ impl Session {
     // nghttp2_session_mem_send can close/free streams that mem_recv still
     // references (double-free with no_closed_streams=1). Matches Node.js
     // is_sending() guard in SendPendingData.
-    if self.is_sending {
+    if self.flags.is_sending.get() {
       return;
     }
     let stream = match self.stream {
@@ -2570,7 +2591,7 @@ impl Session {
         self.flush_write_completions();
         self.emit_pending_internal_error();
         self.maybe_notify_graceful_close_complete();
-        if self.pending_destroy {
+        if self.flags.pending_destroy.get() {
           self.finish_pending_destroy();
         }
         return;
@@ -2584,13 +2605,13 @@ impl Session {
     if handle_type != deno_core::uv_compat::uv_handle_type::UV_TCP {
       self.stream = None;
       self.emit_pending_internal_error();
-      if self.pending_destroy {
+      if self.flags.pending_destroy.get() {
         self.finish_pending_destroy();
       }
       return;
     }
 
-    self.is_sending = true;
+    self.flags.is_sending.set(true);
     loop {
       // Drain any chunks queued by on_send_data_callback (NO_COPY DATA
       // frames) before pulling the next frame from nghttp2.
@@ -2654,7 +2675,7 @@ impl Session {
         break;
       }
     }
-    self.is_sending = false;
+    self.flags.is_sending.set(false);
 
     if !self.outgoing_buffers.is_empty() {
       for buffer in &self.outgoing_buffers {
@@ -2701,7 +2722,7 @@ impl Session {
     // destroy() may be called reentrantly by an nghttp2 callback above. The
     // session and its callback table must remain alive until mem_send has
     // completely unwound, then can be released before returning to JS.
-    if self.pending_destroy {
+    if self.flags.pending_destroy.get() {
       self.finish_pending_destroy();
     }
   }
@@ -2719,7 +2740,7 @@ impl Session {
     // mem_send which closes/frees a stream, frame N+1 (RST_STREAM for
     // the same stream) would crash with a double-free. Matches Node.js
     // behavior where sends are deferred until after mem_recv completes.
-    self.is_sending = true;
+    self.flags.is_sending.set(true);
     // SAFETY: self.session is valid; data slice pointer and length are valid
     let ret = unsafe {
       ffi::nghttp2_session_mem_recv(
@@ -2728,7 +2749,7 @@ impl Session {
         data.len(),
       )
     };
-    self.is_sending = false;
+    self.flags.is_sending.set(false);
     if (ret as i64) < 0 {
       // nghttp2 reported a fatal error processing the inbound frames.
       // Mirrors Node.js HTTP2Session::OnStreamRead: hand the error to JS
@@ -2912,9 +2933,7 @@ impl Http2Session {
       padding_strategy: options.padding_strategy(),
       graceful_close_initiated: false,
       stream: None,
-      is_sending: false,
-      pending_destroy: false,
-      draining_outgoing: false,
+      flags: Rc::new(ReentrancyFlags::default()),
       pending_rst_streams: Vec::new(),
       max_header_pairs: options.max_header_pairs(),
       outgoing_chunks: VecDeque::new(),
@@ -3149,18 +3168,18 @@ impl Http2Session {
     // to drain the queued GOAWAY through this method. Entering mem_send before
     // mem_recv has unwound corrupts nghttp2's session state, so leave the
     // frame queued for the outer receive_data -> send_pending_data path.
-    if session.is_sending || session.draining_outgoing {
+    if session.flags.is_sending.get() || session.flags.draining_outgoing.get() {
       return Box::new([]);
     }
 
     // nghttp2 may invoke reentrant JS callbacks while serializing a frame.
     // Keep native teardown and write completions deferred until mem_send has
     // unwound and the JS send loop calls send_pending().
-    session.draining_outgoing = true;
-    session.is_sending = true;
+    session.flags.draining_outgoing.set(true);
+    session.flags.is_sending.set(true);
     let chunk = session.drain_outgoing_chunk();
-    session.is_sending = false;
-    session.draining_outgoing = false;
+    session.flags.is_sending.set(false);
+    session.flags.draining_outgoing.set(false);
     chunk
   }
 
@@ -3185,12 +3204,12 @@ impl Http2Session {
     // teardown itself runs inside an outgoing drain.
     session.flush_write_completions();
 
-    let destroy_deferred = session.is_sending;
+    let destroy_deferred = session.flags.is_sending.get();
     if destroy_deferred {
       // We're inside receive_data's mem_recv. Defer the TCP handle
       // and native-resource close so nghttp2 and the Session remain valid
       // until the active mem_recv/mem_send call has fully unwound.
-      session.pending_destroy = true;
+      session.flags.pending_destroy.set(true);
     } else {
       // Close the stream handle we took ownership of via consume_stream.
       // Use uv_shutdown first to send TCP FIN (graceful close) so the
