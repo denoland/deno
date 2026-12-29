@@ -100,10 +100,10 @@ pub struct LexedItem {
 }
 
 const PUNCTUATORS: &[&str] = &[
-  ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=",
-  "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "**", "<<", ">>",
-  "+=", "-=", "*=", "%=", "&=", "|=", "^=", "=", "<", ">", "+", "-", "*",
-  "%", "&", "|", "^", "!", "~", "?", ":", ";", ",", "@", "#",
+  ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
+  "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "**", "<<", ">>", "+=", "-=",
+  "*=", "%=", "&=", "|=", "^=", "=", "<", ">", "+", "-", "*", "%", "&", "|",
+  "^", "!", "~", "?", ":", ";", ",", "@", "#",
 ];
 
 fn keyword_kind(word: &str) -> Option<Word> {
@@ -231,8 +231,9 @@ impl Lexer<'_> {
           self.bump();
           self.push_token(start, Token::Dot);
         }
-        '?' if self.peek_at(1) == Some('.')
-          && !matches!(self.peek_at(2), Some('0'..='9')) =>
+        '?'
+          if self.peek_at(1) == Some('.')
+            && !matches!(self.peek_at(2), Some('0'..='9')) =>
         {
           // optional chaining is reported as `?` followed by `.` like swc
           self.bump();
@@ -270,9 +271,7 @@ impl Lexer<'_> {
             self.lex_template_chunk();
           }
         }
-        '+' | '-'
-          if self.peek_at(1) == Some(c) =>
-        {
+        '+' | '-' if self.peek_at(1) == Some(c) => {
           self.pos += 2;
           self.push_token(start, Token::Update);
         }
@@ -371,10 +370,7 @@ impl Lexer<'_> {
     let rest = &self.text[self.pos..];
     if rest.len() > 1
       && rest.starts_with('0')
-      && matches!(
-        rest.as_bytes()[1],
-        b'x' | b'X' | b'o' | b'O' | b'b' | b'B'
-      )
+      && matches!(rest.as_bytes()[1], b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
     {
       self.pos += 2;
       while let Some(c) = self.peek() {
@@ -476,7 +472,11 @@ mod test {
     assert_eq!(tokens("5."), vec![Token::Num]);
     assert_eq!(
       tokens("a.b"),
-      vec![Token::Word(Word::Ident), Token::Dot, Token::Word(Word::Ident)]
+      vec![
+        Token::Word(Word::Ident),
+        Token::Dot,
+        Token::Word(Word::Ident)
+      ]
     );
   }
 }

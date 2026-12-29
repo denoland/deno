@@ -279,12 +279,13 @@ fn validate(input: &str) -> ValidationResult {
   // a wrong "valid" is recovered by V8 reporting the real syntax error, but a
   // wrong "invalid"/"incomplete" wedges the REPL waiting for input.
   let mut skipped_regex = false;
-  let tokens = lexer::lex(input)
-    .into_iter()
-    .filter_map(|item| match item.inner {
-      lexer::TokenOrComment::Token(token) => Some((token, item.range)),
-      lexer::TokenOrComment::Comment => None,
-    });
+  let tokens =
+    lexer::lex(input)
+      .into_iter()
+      .filter_map(|item| match item.inner {
+        lexer::TokenOrComment::Token(token) => Some((token, item.range)),
+        lexer::TokenOrComment::Comment => None,
+      });
 
   for (token, range) in tokens {
     if range.start < skip_until {

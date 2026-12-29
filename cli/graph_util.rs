@@ -498,10 +498,6 @@ impl ModuleGraphCreator {
     }
   }
 
-  pub fn module_graph_builder(&self) -> &Arc<ModuleGraphBuilder> {
-    &self.module_graph_builder
-  }
-
   pub async fn create_graph(
     &self,
     graph_kind: GraphKind,
@@ -740,6 +736,7 @@ impl ModuleGraphCreator {
         lib: self.options.ts_type_lib_window(),
         reload: self.options.reload_flag(),
         type_check_mode: self.options.type_check_mode(),
+        log_roots: true,
       },
     )
   }

@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use deno_ast::MediaType;
 use deno_ast::oxc::ast::CommentKind;
-use text_lines::TextLines;
 use deno_core::url::Url;
+use text_lines::TextLines;
 
 static COVERAGE_IGNORE_START_DIRECTIVE: &str = "deno-coverage-ignore-start";
 static COVERAGE_IGNORE_STOP_DIRECTIVE: &str = "deno-coverage-ignore-stop";

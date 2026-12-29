@@ -52,6 +52,35 @@
       "cwd": "resolve_cache_bust",
       "args": "run -A main.mjs",
       "output": "resolve_cache_bust/main.out"
+    },
+    "masquerade_internal": {
+      "cwd": "masquerade_internal",
+      "steps": [{
+        "args": "run -A dynamic.mjs",
+        "output": "masquerade_internal/dynamic.out",
+        "exitCode": 1
+      }, {
+        "args": "run -A static.mjs",
+        "output": "masquerade_internal/static.out"
+      }, {
+        "args": "run -A require.cjs",
+        "output": "masquerade_internal/require.out"
+      }, {
+        "args": "run -A register.mjs",
+        "output": "masquerade_internal/register.out"
+      }, {
+        "args": "run -A internal_builtin.mjs",
+        "output": "masquerade_internal/internal_builtin.out"
+      }, {
+        "args": "run -A builtin_passthrough.mjs",
+        "output": "masquerade_internal/builtin_passthrough.out"
+      }, {
+        "args": "run -A node_url.mjs",
+        "output": "masquerade_internal/node_url.out"
+      }, {
+        "args": "run -A require_internal.cjs",
+        "output": "masquerade_internal/require_internal.out"
+      }]
     }
   }
 }

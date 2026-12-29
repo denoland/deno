@@ -12,7 +12,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use deno_ast::ModuleSpecifier;
-use linter::LintedSource;
 use deno_config::deno_json::LintRulesConfig;
 use deno_config::glob::FileCollector;
 use deno_config::glob::FilePatterns;
@@ -32,6 +31,7 @@ use deno_lib::util::hash::FastInsecureHasher;
 use deno_lint::diagnostic::LintDiagnostic;
 use deno_print::drop_println;
 use deno_resolver::deno_json::CompilerOptionsResolver;
+use linter::LintedSource;
 use log::debug;
 use reporters::LintReporter;
 use reporters::create_reporter;

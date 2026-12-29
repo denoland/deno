@@ -107,7 +107,8 @@ impl LintReporter for CompactLintReporter {
       Some(range) => {
         let text_info = &range.text_info;
         let range = &range.range;
-        let line_and_column = text_info.line_and_column_display(range.start as usize);
+        let line_and_column =
+          text_info.line_and_column_display(range.start as usize);
         log::error!(
           "{}: line {}, col {} - {} ({})",
           d.specifier,

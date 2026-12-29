@@ -9,6 +9,7 @@ import {
   defineArtifact,
   defineExprObj,
   defineMatrix,
+  expr,
   type ExpressionValue,
   job,
   literal,
@@ -18,9 +19,10 @@ import {
 // Bump this number when you want to purge the cache.
 // Note: the tools/release/01_bump_crate_versions.ts script will update this version
 // automatically via regex, so ensure that this line maintains this format.
-const cacheVersion = 127;
+const cacheVersion = 129;
 
 const ubuntuX86Runner = "ubuntu-24.04";
+const ubuntuX86XlRunner = "ubuntu-24.04-xl";
 const ubuntuARMRunner = "ubuntu-24.04-arm";
 const ubuntuARMXlRunner = "ubuntu-24.04-arm64-xl";
 const windowsX86Runner = "windows-2022";
@@ -31,10 +33,22 @@ const macosArmRunner = "macos-15";
 
 // shared conditions
 const isDenoland = conditions.isRepository("denoland/deno");
+// Other repositories skip the non-Linux release builds and release tests and
+// use standard runners, to keep contributor forks cheap. A repository can opt
+// in to the full set by defining the `DENO_FULL_CI` variable as `1`. It must
+// have access to the larger runners. Nothing is signed or published outside
+// of denoland/deno either way.
+const hasFullCiOptIn = expr("vars.DENO_FULL_CI").equals("1");
+const isOfficialRepo = isDenoland.or(hasFullCiOptIn);
 const isMainBranch = conditions.isBranch("main");
 const isTag = conditions.isTag();
 const isNotTag = isTag.not();
 const isMainOrTag = isMainBranch.or(isTag);
+// denoland/deno signs canary (main) and tagged builds; an opted-in repository
+// signs tagged builds only.
+const shouldSignWindows = isDenoland.and(isMainOrTag).or(
+  hasFullCiOptIn.and(isTag),
+);
 const isPr = conditions.isPr();
 const hasCiFullLabel = conditions.hasPrLabel("ci-full");
 const hasCiBenchLabel = conditions.hasPrLabel("ci-bench");
@@ -48,7 +62,9 @@ const Runners = {
   linuxX86Xl: {
     os: "linux",
     arch: "x86_64",
-    runner: ubuntuX86Runner,
+    // Standard runners are smaller in private repositories and cannot finish
+    // the release build, so an opted-in repository uses the larger one.
+    runner: hasFullCiOptIn.then(ubuntuX86XlRunner).else(ubuntuX86Runner),
   },
   linuxArm: {
     os: "linux",
@@ -58,7 +74,7 @@ const Runners = {
   linuxArmXl: {
     os: "linux",
     arch: "aarch64",
-    runner: isDenoland.and(isMainOrTag.or(hasCiFullLabel)).then(
+    runner: isOfficialRepo.and(isMainOrTag.or(hasCiFullLabel)).then(
       ubuntuARMXlRunner,
     ).else(ubuntuARMRunner),
     testRunner: ubuntuARMRunner,
@@ -86,7 +102,7 @@ const Runners = {
   windowsX86Xl: {
     os: "windows",
     arch: "x86_64",
-    runner: isDenoland.then(windowsX86XlRunner).else(windowsX86Runner),
+    runner: isOfficialRepo.then(windowsX86XlRunner).else(windowsX86Runner),
     testRunner: windowsX86Runner,
   },
   windowsArm: {
@@ -741,7 +757,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
         const preRelease = step(
           {
             name: "Pre-release (linux)",
-            if: isLinux.and(isDenoland),
+            if: isLinux.and(isOfficialRepo),
             run: [
               "cd target/release",
               `./deno -A ../../tools/release/create_symcache.ts deno-${buildItem.arch}-unknown-linux-gnu.symcache`,
@@ -793,7 +809,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           step.dependsOn(setupPrebuiltMacStep, installDenoStep)({
             name: "Install rust-codesign",
-            if: buildItem.os.equals("macos").and(isDenoland),
+            if: buildItem.os.equals("macos").and(isOfficialRepo),
             env: {
               GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
             },
@@ -801,7 +817,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           }),
           {
             name: "Pre-release (mac)",
-            if: isMacos.and(isDenoland),
+            if: isMacos.and(isOfficialRepo),
             env: {
               "APPLE_CODESIGN_KEY": "${{ secrets.APPLE_CODESIGN_KEY }}",
               "APPLE_CODESIGN_PASSWORD":
@@ -810,7 +826,9 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             run: [
               `target/release/deno -A tools/release/create_symcache.ts target/release/deno-${buildItem.arch}-apple-darwin.symcache`,
               "strip -x -S target/release/deno",
-              'if [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == refs/tags/* ]]; then',
+              // Sign canary builds only in denoland/deno; an opted-in repository
+              // signs tagged builds only.
+              'if [[ "$GITHUB_REF" == refs/tags/* || ( "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REPOSITORY" == "denoland/deno" ) ]]; then',
               '  echo "Key is $(echo $APPLE_CODESIGN_KEY | base64 -d | wc -c) bytes"',
               "  rcodesign sign target/release/deno " +
               "--code-signature-flags=runtime " +
@@ -852,7 +870,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             // Note: Azure OIDC credentials are only valid for 5 minutes, so
             // authentication must be done right before signing.
             name: "Authenticate with Azure (windows)",
-            if: isWindows.and(isDenoland).and(isMainOrTag),
+            if: isWindows.and(shouldSignWindows),
             uses: "azure/login@v2",
             with: {
               "client-id": "${{ secrets.AZURE_CLIENT_ID }}",
@@ -863,7 +881,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           {
             name: "Code sign deno.exe (windows)",
-            if: isWindows.and(isDenoland).and(isMainOrTag),
+            if: isWindows.and(shouldSignWindows),
             uses: "Azure/artifact-signing-action@v0",
             with: {
               "endpoint": "https://eus.codesigning.azure.net/",
@@ -881,11 +899,17 @@ const buildJobs = buildItems.map((rawBuildItem) => {
               "exclude-visual-studio-credential": true,
               "exclude-visual-studio-code-credential": true,
               "exclude-azure-cli-credential": false,
+              // The action's cache keys only include the dependency versions, so
+              // windows-x86_64 (workspace on C:) and windows-aarch64 (workspace
+              // on D:) share entries. An entry saved on C: stores relative paths
+              // that restore onto D: on arm64, where PowerShell can't find the
+              // module ("Invoke-TrustedSigning is not recognized").
+              "cache-dependencies": false,
             },
           },
           {
             name: "Verify signature (windows)",
-            if: isWindows.and(isDenoland).and(isMainOrTag),
+            if: isWindows.and(shouldSignWindows),
             shell: "pwsh",
             run: [
               '$SignTool = Get-ChildItem -Path "C:\\Program Files*\\Windows Kits\\*\\bin\\*\\x64\\signtool.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1',
@@ -895,7 +919,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           {
             name: "Pre-release (windows)",
-            if: isWindows.and(isDenoland),
+            if: isWindows.and(isOfficialRepo),
             shell: "pwsh",
             run: [
               `Get-FileHash target/release/deno.exe -Algorithm SHA256 | Format-List > target/release/deno-${buildItem.arch}-pc-windows-msvc.sha256sum`,
@@ -929,14 +953,14 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           {
             name: "Build bsdiff helper",
-            if: isDenoland.and(isTag),
+            if: isOfficialRepo.and(isTag),
             run: [
               "cargo build --release -p bsdiff_helper",
             ],
           },
           {
             name: "Generate delta patch (linux)",
-            if: isLinux.and(isDenoland).and(isTag),
+            if: isLinux.and(isOfficialRepo).and(isTag),
             run: [
               `TARGET="${buildItem.arch}-unknown-linux-gnu"`,
               'PREV_VERSION=$(curl -sf https://dl.deno.land/release-latest.txt | tr -d "v\\n") || true',
@@ -950,7 +974,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           {
             name: "Generate delta patch (mac)",
-            if: isMacos.and(isDenoland).and(isTag),
+            if: isMacos.and(isOfficialRepo).and(isTag),
             run: [
               `TARGET="${buildItem.arch}-apple-darwin"`,
               'PREV_VERSION=$(curl -sf https://dl.deno.land/release-latest.txt | tr -d "v\\n") || true',
@@ -964,7 +988,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           },
           {
             name: "Generate delta patch (windows)",
-            if: isWindows.and(isDenoland).and(isTag),
+            if: isWindows.and(isOfficialRepo).and(isTag),
             shell: "pwsh",
             run: [
               `$Target = "${buildItem.arch}-pc-windows-msvc"`,
@@ -1000,7 +1024,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           `cargo build${buildStdArgs} --release --locked ${packagesToBuild} ${binsToBuild} --features=${panicTraceFeatures}`;
         const cargoBuildReleaseStep = step
           .if(
-            isRelease.and(isDenoland.or(buildItem.use_sysroot)),
+            isRelease.and(isOfficialRepo.or(buildItem.use_sysroot)),
           )
           .dependsOn(
             installLldStep,
@@ -1047,10 +1071,12 @@ const buildJobs = buildItems.map((rawBuildItem) => {
                 // dlopen'd on first use instead of loaded at launch, cutting dyld
                 // startup cost. lzld needs an absolute -fuse-ld path (Apple clang
                 // rejects relative ones), so patch it in here rather than in the
-                // committed .cargo/config.toml. See tools/lzld.
+                // committed .cargo/config.toml. See tools/lzld. `make -B` because
+                // lzld commits a prebuilt liblzld_arm64.a that a fresh checkout
+                // treats as up to date even when it's older than lzld.m.
                 'if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then',
                 "  git submodule update --init tools/lzld",
-                "  make -C tools/lzld",
+                "  make -B -C tools/lzld",
                 "  sed -i '' \"s#-fuse-ld=lld #-fuse-ld=$GITHUB_WORKSPACE/tools/lzld/lzld -L$GITHUB_WORKSPACE/tools/lzld -llzld_arm64 #\" .cargo/config.toml",
                 "  grep -n fuse-ld .cargo/config.toml",
                 "fi",
@@ -1226,11 +1252,15 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             testServerArtifact.upload(),
           );
 
-        const shouldPublishCondition = isRelease.and(isDenoland)
+        // Tagged builds publish to dl.deno.land only from denoland/deno. An
+        // opted-in repository stops at the draft GitHub release, which then
+        // holds everything a release needs.
+        const shouldPublishCondition = isRelease.and(isOfficialRepo)
           .and(isTag);
         const publishStep = step.if(shouldPublishCondition)(
           {
             name: "Upload release to dl.deno.land",
+            if: isDenoland,
             env: S3Envs,
             run: [
               'aws s3 sync ./target/release/ s3://dl-deno-land/release/${GITHUB_REF#refs/*/}/ --exclude "*" --include "*.zip"',
@@ -1305,6 +1335,26 @@ const buildJobs = buildItems.map((rawBuildItem) => {
               draft: true,
               // Flag pre-release tags (e.g. -alpha./-beta./-rc.) as pre-releases
               // so they are not marked "Latest" when the draft is published.
+              prerelease: "${{ contains(github.ref_name, '-') }}",
+            },
+          },
+          {
+            // Outside denoland/deno nothing goes to dl.deno.land, so attach
+            // the files that would have gone there to the draft release too.
+            name: "Upload remaining release files to GitHub",
+            if: isDenoland.not(),
+            uses: "softprops/action-gh-release@v2",
+            env: {
+              GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
+            },
+            with: {
+              files: [
+                "target/release/*.zip",
+                "target/release/*.sha256sum",
+                "target/release/*.symcache",
+                "target/release/*.bsdiff",
+              ].join("\n"),
+              draft: true,
               prerelease: "${{ contains(github.ref_name, '-') }}",
             },
           },
@@ -1450,6 +1500,13 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             run: "sudo modprobe vsock_loopback",
           },
           {
+            name: "Install jsr CLI",
+            if: testCrateNameExpr.equals("integration")
+              .or(testCrateNameExpr.equals("specs")),
+            run:
+              `target/${buildItem.profile}/deno run --allow-read --allow-write --allow-net --allow-env --config=tests/config/deno.json tools/install_jsr_cli.ts`,
+          },
+          {
             name: "Build ffi (debug)",
             if: isDebug.and(testCrateNameExpr.equals("specs")),
             run: "cargo build -p test_ffi",
@@ -1473,7 +1530,7 @@ const buildJobs = buildItems.map((rawBuildItem) => {
           {
             name: "Test (release)",
             if: isRelease.and(
-              isDenoland.or(buildItem.use_sysroot),
+              isOfficialRepo.or(buildItem.use_sysroot),
             ),
             run:
               `cargo test -p ${testMatrix.test_package} --test ${testMatrix.test_crate} --release`,

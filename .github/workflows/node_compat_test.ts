@@ -8,6 +8,7 @@ import {
   step,
 } from "jsr:@david/gagen@0.3.1";
 
+const isDenoland = conditions.isRepository("denoland/deno");
 const isMainBranch = conditions.isBranch("main");
 
 const shardCount = 3;
@@ -75,7 +76,7 @@ const gzipReport = step.dependsOn(runTests)({
 
 const uploadReport = step.dependsOn(gzipReport)({
   name: "Upload the report to dl.deno.land",
-  if: isMainBranch,
+  if: isMainBranch.and(isDenoland),
   env: {
     AWS_ACCESS_KEY_ID: "${{ vars.S3_ACCESS_KEY_ID }}",
     AWS_SECRET_ACCESS_KEY: "${{ secrets.S3_SECRET_ACCESS_KEY }}",
@@ -171,7 +172,7 @@ const workflow = createWorkflow({
       id: "summary",
       runsOn: "ubuntu-latest",
       needs: [testJob],
-      if: conditions.status.always().and(isMainBranch),
+      if: conditions.status.always().and(isMainBranch).and(isDenoland),
       steps: [uploadMonthSummary],
     },
   ],

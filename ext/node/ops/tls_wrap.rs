@@ -25,6 +25,7 @@
 //   - Cycle:    Drive the state machine: ClearIn → ClearOut → EncOut
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::c_char;
 use std::io::Read;
 use std::io::Write;
@@ -49,6 +50,7 @@ use deno_core::uv_compat::uv_stream_t;
 use deno_core::uv_compat::uv_write_t;
 use deno_core::v8;
 use deno_core::v8_static_strings;
+use deno_error::JsErrorBox;
 use deno_node_crypto::x509::Certificate;
 use deno_node_crypto::x509::CertificateObject;
 use deno_tls::rustls;
@@ -354,8 +356,12 @@ unsafe fn do_emit_read_through_user_buffer(
   while offset < data.len() {
     // Re-read the user buffer pointer/length each iteration so a
     // `bufGen`-driven rotation during the previous callback is honored.
-    let user_buf =
-      unsafe { (*inner_ptr).user_buffer.as_ref().map(|ub| (ub.ptr, ub.len)) };
+    let user_buf = unsafe {
+      (*inner_ptr)
+        .user_buffer
+        .as_ref()
+        .and_then(|ub| ub.current())
+    };
     let Some((ptr, len)) = user_buf else {
       // User buffer was cleared mid-emit — fall back to the
       // ArrayBuffer-allocating path for the remaining bytes so they
@@ -378,8 +384,8 @@ unsafe fn do_emit_read_through_user_buffer(
     }
     let chunk_len = std::cmp::min(data.len() - offset, len);
     // SAFETY: `ptr` references at least `len >= chunk_len` writable
-    // bytes (the registered user buffer's backing store, held alive by
-    // its retained `Global<Uint8Array>`). `data[offset..offset+chunk_len]`
+    // bytes (the registered user buffer's backing store, pinned by its
+    // retained `SharedRef<BackingStore>` and revalidated by `current()`). `data[offset..offset+chunk_len]`
     // is in-bounds. Source and destination are distinct allocations.
     unsafe {
       std::ptr::copy_nonoverlapping(
@@ -2077,9 +2083,13 @@ unsafe extern "C" fn enc_write_cb(req: *mut uv_write_t, status: i32) {
 pub struct TLSWrap {
   base: LibUvStreamWrap,
   inner: OwnedPtr<TLSWrapInner>,
+  // Keep the owner of UnderlyingStream::Uv's raw pointer alive, even after
+  // close() releases the transport's own JS references. Trace this edge so
+  // cycles between the transport and TLS wrapper remain collectable.
+  underlying_handle: RefCell<v8::TracedReference<v8::Object>>,
 }
 
-// SAFETY: TLSWrap is CppGC-managed; trace correctly visits the base member
+// SAFETY: trace visits the base and the attached transport's JS wrapper.
 unsafe impl GarbageCollected for TLSWrap {
   fn get_name(&self) -> &'static std::ffi::CStr {
     c"TLSWrap"
@@ -2087,6 +2097,7 @@ unsafe impl GarbageCollected for TLSWrap {
 
   fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
     self.base.trace(visitor);
+    visitor.trace(&*self.underlying_handle.borrow());
   }
 }
 
@@ -2240,6 +2251,7 @@ impl TLSWrap {
     TLSWrap {
       base,
       inner: OwnedPtr::from_box(Box::new(inner)),
+      underlying_handle: RefCell::new(v8::TracedReference::empty()),
     }
   }
 
@@ -2320,24 +2332,32 @@ impl TLSWrap {
   #[nofast]
   fn attach(
     &self,
-    #[cppgc] tcp: &crate::ops::tcp_wrap::TCPWrap,
+    handle: v8::Local<v8::Object>,
     scope: &mut v8::PinScope,
     op_state: &mut OpState,
-  ) -> i32 {
+  ) -> Result<i32, JsErrorBox> {
+    let tcp = deno_core::cppgc::try_unwrap_cppgc_object::<
+      crate::ops::tcp_wrap::TCPWrap,
+    >(scope, handle.into())
+    .ok_or_else(|| JsErrorBox::type_error("expected TCPWrap"))?;
     let stream = tcp.stream_ptr();
-    Self::do_attach_uv_stream(&self.inner, stream, scope, op_state)
+    Ok(self.do_attach_uv_stream(stream, handle, scope, op_state))
   }
 
   /// Attach to a PipeWrap (Unix domain socket) for encrypted I/O.
   #[nofast]
   fn attach_pipe(
     &self,
-    #[cppgc] pipe: &crate::ops::pipe_wrap::PipeWrap,
+    handle: v8::Local<v8::Object>,
     scope: &mut v8::PinScope,
     op_state: &mut OpState,
-  ) -> i32 {
+  ) -> Result<i32, JsErrorBox> {
+    let pipe = deno_core::cppgc::try_unwrap_cppgc_object::<
+      crate::ops::pipe_wrap::PipeWrap,
+    >(scope, handle.into())
+    .ok_or_else(|| JsErrorBox::type_error("expected PipeWrap"))?;
     let stream = pipe.stream_ptr();
-    Self::do_attach_uv_stream(&self.inner, stream, scope, op_state)
+    Ok(self.do_attach_uv_stream(stream, handle, scope, op_state))
   }
 
   /// Store the JS handle reference for callbacks.
@@ -3340,6 +3360,7 @@ impl TLSWrap {
       as *mut uv_compat::uv_loop_t;
 
     inner.underlying = UnderlyingStream::Js { loop_ptr: loop_ };
+    self.underlying_handle.borrow_mut().reset(scope, None);
     // SAFETY: scope is valid for the current isolate
     inner.isolate = Some(unsafe { scope.as_raw_isolate_ptr() });
 
@@ -4779,8 +4800,9 @@ impl rustls::client::danger::ServerCertVerifier for NodeServerCertVerifier {
 
 impl TLSWrap {
   fn do_attach_uv_stream(
-    inner_ptr: &OwnedPtr<TLSWrapInner>,
+    &self,
     stream: *mut uv_compat::uv_stream_t,
+    handle: v8::Local<v8::Object>,
     scope: &mut v8::PinScope,
     op_state: &mut OpState,
   ) -> i32 {
@@ -4788,8 +4810,12 @@ impl TLSWrap {
       return UV_EBADF;
     }
 
-    let inner = unsafe { &mut *inner_ptr.as_mut_ptr() };
+    let inner = unsafe { &mut *self.inner.as_mut_ptr() };
     inner.underlying = UnderlyingStream::Uv { stream };
+    self
+      .underlying_handle
+      .borrow_mut()
+      .reset(scope, Some(handle));
     inner.isolate = Some(unsafe { scope.as_raw_isolate_ptr() });
     inner.cached_loop_ptr = unsafe { (*stream).loop_ };
 

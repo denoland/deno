@@ -155,6 +155,23 @@ pub(crate) struct WriteRequestCallbackState {
     reason = "retention anchor; read via Drop when the request completes"
   )]
   pub owned_buffers: smallvec::SmallVec<[Box<[std::mem::MaybeUninit<u8>]>; 1]>,
+  /// Strong references to the backing stores of zero-copied Buffer chunks.
+  ///
+  /// Buffer-chunk iovecs point directly into an `ArrayBuffer`'s backing
+  /// store. JS-side `req.buffer = data` retention keeps the *view* alive but
+  /// does NOT stop the underlying `ArrayBuffer` from being detached (e.g.
+  /// `structuredClone(ab, { transfer: [ab] })`), which can free or reuse the
+  /// backing store while the async write is still in flight and leak that
+  /// memory to the peer. Holding a `SharedRef<BackingStore>` here keeps the
+  /// store alive until the request completes in `after_uv_write`, where it is
+  /// dropped. Resizable stores are never placed here (their data pointer is
+  /// not stable across the async call) — those chunks are copied instead.
+  #[allow(
+    dead_code,
+    reason = "retention anchor; dropped when the request completes"
+  )]
+  pub retained_backing_stores:
+    smallvec::SmallVec<[v8::SharedRef<v8::BackingStore>; 4]>,
 }
 
 pub(crate) struct ShutdownRequestCallbackState {

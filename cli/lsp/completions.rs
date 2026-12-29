@@ -137,9 +137,9 @@ fn to_narrow_lsp_range(
   range: deno_graph::PositionRange,
 ) -> lsp::Range {
   let end_byte_index =
-    crate::tools::unfurl_utils::position_to_byte_index(text_info, &range.end);
+    crate::util::text_encoding::position_to_byte_index(text_info, &range.end);
   let start_byte_index =
-    crate::tools::unfurl_utils::position_to_byte_index(text_info, &range.start);
+    crate::util::text_encoding::position_to_byte_index(text_info, &range.start);
   let text_bytes = text_info.text().as_bytes();
   let has_leading_quote = text_bytes
     .get(start_byte_index)

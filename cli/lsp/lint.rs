@@ -328,8 +328,9 @@ pub fn get_deno_lint_code_actions(
         ps.with_parsed(|ps| {
           let last_comment = ps.get_leading_comments().last()?;
           Some(
-            module.text_info().line_index(last_comment.span.end as usize)
-              as u32
+            module
+              .text_info()
+              .line_index(last_comment.span.end as usize) as u32
               + 1,
           )
         })

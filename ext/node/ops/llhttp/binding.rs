@@ -80,6 +80,7 @@ struct Inner {
   header_nread: u32,
   header_overflow: bool,
   initialized: bool,
+  is_being_freed: bool,
 
   /// Bytes consumed up to (but not including) the parse error position
   /// from the most recent execute() call. Set to 0 on success, valid
@@ -148,6 +149,7 @@ impl HTTPParser {
         header_nread: 0,
         header_overflow: false,
         initialized: false,
+        is_being_freed: false,
         last_bytes_parsed: 0,
         last_errno: 0,
         consumed_stream: None,
@@ -238,6 +240,7 @@ impl Inner {
     self.last_errno = sys::HPE_OK;
     self.header_overflow = false;
     self.initialized = true;
+    self.is_being_freed = false;
   }
 
   /// Create a flat JS array [field1, val1, field2, val2, ...]
@@ -310,6 +313,9 @@ fn check_header_overflow(inner: &mut Inner) -> c_int {
 unsafe extern "C" fn on_message_begin(parser: *mut sys::llhttp_t) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  if inner.is_being_freed {
+    return 0;
+  }
   inner.url.clear();
   inner.status_message.clear();
   inner.header_fields.clear();
@@ -349,6 +355,9 @@ unsafe extern "C" fn on_url(
 ) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  if inner.is_being_freed {
+    return 0;
+  }
   let data = unsafe { std::slice::from_raw_parts(at as *const u8, length) };
   inner.url.extend_from_slice(data);
   inner.header_nread += length as u32;
@@ -362,6 +371,9 @@ unsafe extern "C" fn on_status(
 ) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  if inner.is_being_freed {
+    return 0;
+  }
   let data = unsafe { std::slice::from_raw_parts(at as *const u8, length) };
   inner.status_message.extend_from_slice(data);
   inner.header_nread += length as u32;
@@ -375,6 +387,9 @@ unsafe extern "C" fn on_header_field(
 ) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  if inner.is_being_freed {
+    return 0;
+  }
   let data = unsafe { std::slice::from_raw_parts(at as *const u8, length) };
   if inner.in_header_value {
     inner.in_header_value = false;
@@ -391,6 +406,9 @@ unsafe extern "C" fn on_header_value(
 ) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  if inner.is_being_freed {
+    return 0;
+  }
   let data = unsafe { std::slice::from_raw_parts(at as *const u8, length) };
   inner.in_header_value = true;
   inner.current_header_value.extend_from_slice(data);
@@ -403,6 +421,9 @@ unsafe extern "C" fn on_header_value_complete(
 ) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  if inner.is_being_freed {
+    return 0;
+  }
   let field = std::mem::take(&mut inner.current_header_field);
   let mut value = std::mem::take(&mut inner.current_header_value);
   // Strip trailing OWS (spaces and tabs) in place, matching Node.js's
@@ -447,6 +468,9 @@ unsafe extern "C" fn on_headers_complete(parser: *mut sys::llhttp_t) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner_ptr = ctx.inner;
   let inner = unsafe { &mut *inner_ptr };
+  if inner.is_being_freed {
+    return 0;
+  }
   let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
 
   let Some(cb) = cb_obj.get_index(scope, K_ON_HEADERS_COMPLETE) else {
@@ -596,6 +620,9 @@ unsafe extern "C" fn on_body(
 ) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner_ptr = ctx.inner;
+  if unsafe { (*inner_ptr).is_being_freed } {
+    return 0;
+  }
   let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
 
   let Some(cb) = cb_obj.get_index(scope, K_ON_BODY) else {
@@ -639,6 +666,9 @@ unsafe extern "C" fn on_body(
 unsafe extern "C" fn on_message_complete(parser: *mut sys::llhttp_t) -> c_int {
   let ctx = unsafe { get_ctx(parser) };
   let inner = unsafe { &mut *ctx.inner };
+  if inner.is_being_freed {
+    return 0;
+  }
   let (scope, cb_obj) = unsafe { ctx.scope_and_callbacks() };
 
   // Flush any remaining headers (e.g. trailing headers after chunked body)
@@ -1087,7 +1117,9 @@ impl HTTPParser {
   }
 
   #[fast]
-  fn remove(&self) {}
+  fn remove(&self) {
+    self.inner().is_being_freed = true;
+  }
 
   /// Check if the last parse error was caused by header overflow.
   #[fast]

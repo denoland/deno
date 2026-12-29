@@ -2128,13 +2128,18 @@ impl LspParsedSource {
     text: Arc<str>,
   ) -> Result<Self, deno_ast::ParseDiagnostic> {
     let allocator = deno_ast::oxc::allocator::Allocator::default();
-    parse_program_with_allocator(&allocator, specifier.clone(), text, media_type)
-      .map(|parsed_source| LspParsedSource {
-        is_script: parsed_source.compute_is_script(),
-        text_info: parsed_source.text_info_lazy().clone(),
-        specifier,
-        media_type,
-      })
+    parse_program_with_allocator(
+      &allocator,
+      specifier.clone(),
+      text,
+      media_type,
+    )
+    .map(|parsed_source| LspParsedSource {
+      is_script: parsed_source.compute_is_script(),
+      text_info: parsed_source.text_info_lazy().clone(),
+      specifier,
+      media_type,
+    })
   }
 
   #[cfg(test)]

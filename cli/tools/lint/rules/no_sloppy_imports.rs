@@ -97,11 +97,11 @@ impl LintRule for NoSloppyImportsRule {
     for (referrer, (specifier, sloppy_reason)) in
       resolver.captures.borrow_mut().drain()
     {
-      let start_range = crate::tools::unfurl_utils::position_to_byte_index(
+      let start_range = crate::util::text_encoding::position_to_byte_index(
         context.text_info(),
         &referrer.range.start,
       );
-      let end_range = crate::tools::unfurl_utils::position_to_byte_index(
+      let end_range = crate::util::text_encoding::position_to_byte_index(
         context.text_info(),
         &referrer.range.end,
       );

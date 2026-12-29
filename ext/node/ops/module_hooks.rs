@@ -152,7 +152,9 @@ impl LoaderHookRegistry {
     if result.is_string() {
       let result = v8::Local::<v8::String>::try_from(result)
         .map_err(|_| JsErrorBox::generic("module resolve hook failed"))?;
-      return Ok(Some(result.to_rust_string_lossy(scope)));
+      let url = result.to_rust_string_lossy(scope);
+      check_hook_resolved_builtin(scope, &url)?;
+      return Ok(Some(url));
     }
     if let Ok(result) = v8::Local::<v8::Object>::try_from(result) {
       let error_key = v8::String::new(scope, "error")
@@ -250,6 +252,34 @@ impl LoaderHookRegistry {
     }
     receiver
   }
+}
+
+/// Like Node.js, a resolve hook may return any `node:` URL; whether it names
+/// a real builtin is only checked when it's loaded, and a load hook can serve
+/// source for it. The exception is a URL naming a runtime module that isn't
+/// a public builtin (e.g. a helper of `node:http` that is only loaded
+/// lazily): the runtime would serve its own module there before any load
+/// hook runs, which would hand user code a runtime-internal module. Node.js
+/// has the same restriction — its internal modules are not reachable from
+/// user loaders — so report it as an unknown builtin.
+fn check_hook_resolved_builtin(
+  scope: &mut v8::PinScope,
+  url: &str,
+) -> Result<(), JsErrorBox> {
+  let Ok(parsed) = deno_core::url::Url::parse(url) else {
+    return Ok(());
+  };
+  if parsed.scheme() == "node"
+    && !crate::is_builtin_node_module(parsed.path())
+    && deno_core::is_runtime_module(scope, parsed.as_str())
+  {
+    return Err(JsErrorBox::from_err(
+      node_resolver::errors::UnknownBuiltInNodeModuleError {
+        module_name: parsed.path().to_string(),
+      },
+    ));
+  }
+  Ok(())
 }
 
 /// Mark hooks as active. Called from JS when `registerHooks()` is invoked.

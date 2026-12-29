@@ -1407,11 +1407,11 @@ impl EszipV2 {
               let mut parsed_source = parser.parse_program(
                 &allocator,
                 ParseOptions {
-                specifier: &module.specifier,
-                source: module.source.text.clone(),
-                media_type: module.media_type,
-                scope_analysis: false,
-              },
+                  specifier: &module.specifier,
+                  source: module.source.text.clone(),
+                  media_type: module.media_type,
+                  scope_analysis: false,
+                },
               )?;
               let emit_options = match relative_file_base {
                 Some(relative_file_base)
