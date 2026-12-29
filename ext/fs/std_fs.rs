@@ -20,6 +20,7 @@ use deno_io::fs::FsError;
 use deno_io::fs::FsResult;
 use deno_io::fs::FsStat;
 use deno_io::fs::FsStatFs;
+use deno_io::fs::file_times_from_unix;
 use deno_maybe_sync::new_rc;
 use deno_permissions::CheckedPath;
 use deno_permissions::CheckedPathBuf;
@@ -379,10 +380,6 @@ impl FileSystem for RealFs {
     spawn_blocking(move || truncate(&path, len)).await?
   }
 
-  #[allow(
-    deprecated,
-    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
-  )]
   fn utime_sync(
     &self,
     path: &CheckedPath,
@@ -391,14 +388,10 @@ impl FileSystem for RealFs {
     mtime_secs: i64,
     mtime_nanos: u32,
   ) -> FsResult<()> {
-    let atime = filetime::FileTime::from_unix_time(atime_secs, atime_nanos);
-    let mtime = filetime::FileTime::from_unix_time(mtime_secs, mtime_nanos);
-    filetime::set_file_times(path, atime, mtime).map_err(Into::into)
+    let times =
+      file_times_from_unix(atime_secs, atime_nanos, mtime_secs, mtime_nanos)?;
+    std::fs::set_times(path, times).map_err(Into::into)
   }
-  #[allow(
-    deprecated,
-    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
-  )]
   async fn utime_async(
     &self,
     path: CheckedPathBuf,
@@ -407,18 +400,12 @@ impl FileSystem for RealFs {
     mtime_secs: i64,
     mtime_nanos: u32,
   ) -> FsResult<()> {
-    let atime = filetime::FileTime::from_unix_time(atime_secs, atime_nanos);
-    let mtime = filetime::FileTime::from_unix_time(mtime_secs, mtime_nanos);
-    spawn_blocking(move || {
-      filetime::set_file_times(path, atime, mtime).map_err(Into::into)
-    })
-    .await?
+    let times =
+      file_times_from_unix(atime_secs, atime_nanos, mtime_secs, mtime_nanos)?;
+    spawn_blocking(move || std::fs::set_times(path, times).map_err(Into::into))
+      .await?
   }
 
-  #[allow(
-    deprecated,
-    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
-  )]
   fn lutime_sync(
     &self,
     path: &CheckedPath,
@@ -427,15 +414,11 @@ impl FileSystem for RealFs {
     mtime_secs: i64,
     mtime_nanos: u32,
   ) -> FsResult<()> {
-    let atime = filetime::FileTime::from_unix_time(atime_secs, atime_nanos);
-    let mtime = filetime::FileTime::from_unix_time(mtime_secs, mtime_nanos);
-    filetime::set_symlink_file_times(path, atime, mtime).map_err(Into::into)
+    let times =
+      file_times_from_unix(atime_secs, atime_nanos, mtime_secs, mtime_nanos)?;
+    std::fs::set_times_nofollow(path, times).map_err(Into::into)
   }
 
-  #[allow(
-    deprecated,
-    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
-  )]
   async fn lutime_async(
     &self,
     path: CheckedPathBuf,
@@ -444,10 +427,10 @@ impl FileSystem for RealFs {
     mtime_secs: i64,
     mtime_nanos: u32,
   ) -> FsResult<()> {
-    let atime = filetime::FileTime::from_unix_time(atime_secs, atime_nanos);
-    let mtime = filetime::FileTime::from_unix_time(mtime_secs, mtime_nanos);
+    let times =
+      file_times_from_unix(atime_secs, atime_nanos, mtime_secs, mtime_nanos)?;
     spawn_blocking(move || {
-      filetime::set_symlink_file_times(path, atime, mtime).map_err(Into::into)
+      std::fs::set_times_nofollow(path, times).map_err(Into::into)
     })
     .await?
   }

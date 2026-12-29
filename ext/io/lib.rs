@@ -1384,10 +1384,6 @@ impl crate::fs::File for StdFileResourceInner {
       .await
   }
 
-  #[allow(
-    deprecated,
-    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
-  )]
   fn utime_sync(
     self: Rc<Self>,
     atime_secs: i64,
@@ -1395,18 +1391,14 @@ impl crate::fs::File for StdFileResourceInner {
     mtime_secs: i64,
     mtime_nanos: u32,
   ) -> FsResult<()> {
-    let atime = filetime::FileTime::from_unix_time(atime_secs, atime_nanos);
-    let mtime = filetime::FileTime::from_unix_time(mtime_secs, mtime_nanos);
-
-    self.with_sync(|file| {
-      filetime::set_file_handle_times(file, Some(atime), Some(mtime))?;
-      Ok(())
-    })
+    let times = fs::file_times_from_unix(
+      atime_secs,
+      atime_nanos,
+      mtime_secs,
+      mtime_nanos,
+    )?;
+    self.with_sync(|file| Ok(file.set_times(times)?))
   }
-  #[allow(
-    deprecated,
-    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
-  )]
   async fn utime_async(
     self: Rc<Self>,
     atime_secs: i64,
@@ -1414,14 +1406,14 @@ impl crate::fs::File for StdFileResourceInner {
     mtime_secs: i64,
     mtime_nanos: u32,
   ) -> FsResult<()> {
-    let atime = filetime::FileTime::from_unix_time(atime_secs, atime_nanos);
-    let mtime = filetime::FileTime::from_unix_time(mtime_secs, mtime_nanos);
-
+    let times = fs::file_times_from_unix(
+      atime_secs,
+      atime_nanos,
+      mtime_secs,
+      mtime_nanos,
+    )?;
     self
-      .with_inner_blocking_task(move |file| {
-        filetime::set_file_handle_times(file, Some(atime), Some(mtime))?;
-        Ok(())
-      })
+      .with_inner_blocking_task(move |file| Ok(file.set_times(times)?))
       .await
   }
 

@@ -219,3 +219,145 @@ Deno.test("[node/wasi] - constructor emits ExperimentalWarning with the expected
     proc.off("warning", listener);
   }
 });
+
+function setupFilestatWasi() {
+  const dir = Deno.makeTempDirSync();
+  const wasi = new WASI({ version: "preview1", preopens: { "/sandbox": dir } });
+  const instance = new WebAssembly.Instance(
+    new WebAssembly.Module(MEMONLY_WASM),
+    {},
+  );
+  const memory = instance.exports.memory as WebAssembly.Memory;
+  (wasi as any).finalizeBindings(instance, { memory });
+  const bytes = new Uint8Array(memory.buffer);
+  const writePath = (path: string) => {
+    const encoded = new TextEncoder().encode(path);
+    bytes.set(encoded, 64);
+    return [64, encoded.length] as const;
+  };
+  return { dir, wasi: wasi.wasiImport as any, memory, writePath };
+}
+
+// The first preopen is fd 3.
+const PREOPEN_FD = 3;
+const LOOKUPFLAGS_SYMLINK_FOLLOW = 1;
+const FSTFLAGS_ATIM = 1;
+const FSTFLAGS_MTIM = 4;
+const NS_PER_SEC = 1_000_000_000;
+
+Deno.test("[node/wasi] - path_filestat_set_times sets both times", () => {
+  const { dir, wasi, writePath } = setupFilestatWasi();
+  try {
+    Deno.writeTextFileSync(`${dir}/file.txt`, "");
+    const [ptr, len] = writePath("file.txt");
+    assertEquals(
+      wasi.path_filestat_set_times(
+        PREOPEN_FD,
+        LOOKUPFLAGS_SYMLINK_FOLLOW,
+        ptr,
+        len,
+        1_000_000 * NS_PER_SEC + 500,
+        2_000_000 * NS_PER_SEC,
+        FSTFLAGS_ATIM | FSTFLAGS_MTIM,
+      ),
+      0,
+    );
+    const stat = Deno.statSync(`${dir}/file.txt`);
+    assertEquals(stat.atime?.getTime(), 1_000_000_000);
+    assertEquals(stat.mtime?.getTime(), 2_000_000_000);
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test("[node/wasi] - path_filestat_set_times keeps a time that is not set", () => {
+  const { dir, wasi, writePath } = setupFilestatWasi();
+  try {
+    const path = `${dir}/file.txt`;
+    Deno.writeTextFileSync(path, "");
+    Deno.utimeSync(path, 1_000_000, 1_000_000);
+    const [ptr, len] = writePath("file.txt");
+    assertEquals(
+      wasi.path_filestat_set_times(
+        PREOPEN_FD,
+        LOOKUPFLAGS_SYMLINK_FOLLOW,
+        ptr,
+        len,
+        0,
+        3_000_000 * NS_PER_SEC,
+        FSTFLAGS_MTIM,
+      ),
+      0,
+    );
+    const stat = Deno.statSync(path);
+    assertEquals(stat.atime?.getTime(), 1_000_000_000);
+    assertEquals(stat.mtime?.getTime(), 3_000_000_000);
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test({
+  name: "[node/wasi] - path_filestat_set_times without SYMLINK_FOLLOW sets the link's times",
+  ignore: Deno.build.os === "windows",
+  fn() {
+    const { dir, wasi, writePath } = setupFilestatWasi();
+    try {
+      const target = `${dir}/target.txt`;
+      Deno.writeTextFileSync(target, "");
+      Deno.utimeSync(target, 1_000_000, 1_000_000);
+      Deno.symlinkSync(target, `${dir}/link`);
+      const [ptr, len] = writePath("link");
+      assertEquals(
+        wasi.path_filestat_set_times(
+          PREOPEN_FD,
+          0,
+          ptr,
+          len,
+          4_000_000 * NS_PER_SEC,
+          4_000_000 * NS_PER_SEC,
+          FSTFLAGS_ATIM | FSTFLAGS_MTIM,
+        ),
+        0,
+      );
+      assertEquals(
+        Deno.lstatSync(`${dir}/link`).mtime?.getTime(),
+        4_000_000_000,
+      );
+      assertEquals(Deno.statSync(target).mtime?.getTime(), 1_000_000_000);
+    } finally {
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("[node/wasi] - fd_filestat_set_times sets the times of an open file", () => {
+  const { dir, wasi, memory, writePath } = setupFilestatWasi();
+  try {
+    Deno.writeTextFileSync(`${dir}/file.txt`, "");
+    const [ptr, len] = writePath("file.txt");
+    const fdPtr = 32;
+    // All rights.
+    const rights = 0x1fffffff;
+    assertEquals(
+      wasi.path_open(PREOPEN_FD, 0, ptr, len, 0, rights, rights, 0, fdPtr),
+      0,
+    );
+    const fd = new DataView(memory.buffer).getUint32(fdPtr, true);
+    assertEquals(
+      wasi.fd_filestat_set_times(
+        fd,
+        5_000_000 * NS_PER_SEC,
+        6_000_000 * NS_PER_SEC,
+        FSTFLAGS_ATIM | FSTFLAGS_MTIM,
+      ),
+      0,
+    );
+    assertEquals(wasi.fd_close(fd), 0);
+    const stat = Deno.statSync(`${dir}/file.txt`);
+    assertEquals(stat.atime?.getTime(), 5_000_000_000);
+    assertEquals(stat.mtime?.getTime(), 6_000_000_000);
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
