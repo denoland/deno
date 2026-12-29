@@ -298,7 +298,8 @@ Deno.test("[node/wasi] - path_filestat_set_times keeps a time that is not set", 
 });
 
 Deno.test({
-  name: "[node/wasi] - path_filestat_set_times without SYMLINK_FOLLOW sets the link's times",
+  name:
+    "[node/wasi] - path_filestat_set_times without SYMLINK_FOLLOW sets the link's times",
   ignore: Deno.build.os === "windows",
   fn() {
     const { dir, wasi, writePath } = setupFilestatWasi();
