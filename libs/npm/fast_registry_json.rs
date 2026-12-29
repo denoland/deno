@@ -253,6 +253,26 @@ fn prefix_xor(mask: u64) -> u64 {
   result
 }
 
+/// Computes the 64-bit prefix XOR using carryless multiplication by all-ones
+/// (`PCLMULQDQ`), where bit `i` of `clmul(mask, !0)` is the XOR parity of bits
+/// `0..=i` of `mask`.
+///
+/// # Safety
+/// Caller must ensure the CPU supports `pclmulqdq`.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "pclmulqdq")]
+#[inline]
+unsafe fn prefix_xor_pclmulqdq(mask: u64) -> u64 {
+  use std::arch::x86_64::_mm_clmulepi64_si128;
+  use std::arch::x86_64::_mm_cvtsi64_si128;
+  use std::arch::x86_64::_mm_cvtsi128_si64;
+  use std::arch::x86_64::_mm_set1_epi8;
+
+  let all_ones = _mm_set1_epi8(-1);
+  let v = _mm_cvtsi64_si128(mask as i64);
+  _mm_cvtsi128_si64(_mm_clmulepi64_si128(v, all_ones, 0)) as u64
+}
+
 /// A block of JSON character classification results
 #[derive(Debug)]
 pub struct JsonCharacterBlock {
@@ -547,13 +567,84 @@ impl JsonScanner {
   }
 }
 
-pub(crate) struct BitIndexer {
-  last_was_quote: bool,
+/// Scans one 64-byte block with 256-bit AVX2 and `PCLMULQDQ`, returning
+/// `(ops, quotes)` where `ops` excludes bytes inside strings and `quotes`
+/// excludes escaped quotes. Skips whitespace classification since neither
+/// `Tokenizer` nor `pluck_packument_index` consumes whitespace masks.
+///
+/// # Safety
+/// Caller must ensure the CPU supports `avx2` and `pclmulqdq`.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,pclmulqdq")]
+#[inline]
+unsafe fn scan_block_ops_and_quotes_avx2(
+  block: &[u8; 64],
+  escape_scanner: &mut JsonEscapeScanner,
+  prev_in_string: &mut u64,
+) -> (u64, u64) {
+  use std::arch::x86_64::__m256i;
+  use std::arch::x86_64::_mm256_cmpeq_epi8;
+  use std::arch::x86_64::_mm256_loadu_si256;
+  use std::arch::x86_64::_mm256_movemask_epi8;
+  use std::arch::x86_64::_mm256_or_si256;
+  use std::arch::x86_64::_mm256_set1_epi8;
+  use std::arch::x86_64::_mm256_setr_epi8;
+  use std::arch::x86_64::_mm256_shuffle_epi8;
+
+  let bs_splat = _mm256_set1_epi8(b'\\' as i8);
+  let qt_splat = _mm256_set1_epi8(b'"' as i8);
+  let bit5 = _mm256_set1_epi8(0x20);
+  let op_table = _mm256_setr_epi8(
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b'{' as i8, b',' as i8, b'}' as i8, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b'{' as i8, b',' as i8, b'}' as i8, 0, 0,
+  );
+
+  let ptr = block.as_ptr().cast::<__m256i>();
+  // SAFETY: `block` is `[u8; 64]`, so reading two unaligned 32-byte vectors at
+  // offsets 0 and 32 is in bounds.
+  let (v0, v1) =
+    unsafe { (_mm256_loadu_si256(ptr), _mm256_loadu_si256(ptr.add(1))) };
+
+  let bs0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, bs_splat)) as u32 as u64;
+  let bs1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, bs_splat)) as u32 as u64;
+  let backslash = bs0 | (bs1 << 32);
+
+  let qt0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, qt_splat)) as u32 as u64;
+  let qt1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, qt_splat)) as u32 as u64;
+  let quote_raw = qt0 | (qt1 << 32);
+
+  let escaped = escape_scanner.next(backslash).escaped;
+  let quote = quote_raw & !escaped;
+
+  // SAFETY: caller guarantees `pclmulqdq` is supported.
+  let in_string = unsafe { prefix_xor_pclmulqdq(quote) } ^ *prev_in_string;
+  *prev_in_string = (in_string as i64).wrapping_shr(63) as u64;
+
+  let c0 = _mm256_or_si256(v0, bit5);
+  let c1 = _mm256_or_si256(v1, bit5);
+  let op0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+    c0,
+    _mm256_shuffle_epi8(op_table, c0),
+  )) as u32 as u64;
+  let op1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+    c1,
+    _mm256_shuffle_epi8(op_table, c1),
+  )) as u32 as u64;
+  let op_raw = op0 | (op1 << 32);
+
+  (op_raw & !in_string, quote)
 }
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[inline(always)]
-fn zero_leading_bit(rev_bits: u64, leading_zeroes: u32) -> u64 {
-  rev_bits ^ (0x8000000000000000u64.wrapping_shr(leading_zeroes))
+fn has_avx2_pclmul_bmi1() -> bool {
+  std::is_x86_feature_detected!("avx2")
+    && std::is_x86_feature_detected!("pclmulqdq")
+    && std::is_x86_feature_detected!("bmi1")
+}
+
+pub(crate) struct BitIndexer {
+  last_was_quote: bool,
 }
 
 impl BitIndexer {
@@ -565,113 +656,30 @@ impl BitIndexer {
   }
 
   #[inline(always)]
-  pub fn write_index(
-    &mut self,
-    index: u32,
-    rev_bits: &mut u64,
-    quotes: u64,
-    tail: &mut Vec<Token>,
-  ) {
-    if *rev_bits == 0 {
-      return;
-    }
-    let lz = rev_bits.leading_zeros();
-    let is_quote = quotes & (1u64.wrapping_shl(lz)) != 0;
-    if is_quote {
-      if self.last_was_quote {
-        tail.last_mut().unwrap().set_end(index + lz);
-        self.last_was_quote = false;
-      } else {
-        tail.push(Token::new(
-          index + lz + 1,
-          index + lz + 1,
-          TokenKind::String,
-        ));
-        self.last_was_quote = true;
-      }
-    } else {
-      tail.push(Token::new(index + lz, index + lz + 1, TokenKind::Operator));
-      self.last_was_quote = is_quote;
-    }
-    *rev_bits = zero_leading_bit(*rev_bits, lz);
-  }
-
-  #[inline(always)]
-  pub fn write_indexes(
-    &mut self,
-    index: u32,
-    rev_bits: &mut u64,
-    quotes: u64,
-    tail: &mut Vec<Token>,
-  ) {
-    self.write_index(index, rev_bits, quotes, tail);
-    self.write_index(index, rev_bits, quotes, tail);
-    self.write_index(index, rev_bits, quotes, tail);
-    self.write_index(index, rev_bits, quotes, tail);
-  }
-
-  #[inline(always)]
-  #[allow(
-    clippy::too_many_arguments,
-    reason = "keeps hot token indexing loop allocation-free"
-  )]
-  pub fn write_indexes_stepped(
-    &mut self,
-    index: u32,
-    rev_bits: &mut u64,
-    cnt: usize,
-    start: usize,
-    end: usize,
-    quotes: u64,
-    tail: &mut Vec<Token>,
-  ) {
-    self.write_indexes(index, rev_bits, quotes, tail);
-    if start + 4 < end && start + 4 < cnt {
-      self.write_indexes(index, rev_bits, quotes, tail);
-    }
-    if start + 8 < end && start + 8 < cnt {
-      self.write_indexes(index, rev_bits, quotes, tail);
-    }
-    if start + 12 < end && start + 12 < cnt {
-      self.write_indexes(index, rev_bits, quotes, tail);
-    }
-    if start + 16 < end && start + 16 < cnt {
-      self.write_indexes(index, rev_bits, quotes, tail);
-    }
-    if start + 20 < end && start + 20 < cnt {
-      self.write_indexes(index, rev_bits, quotes, tail);
-    }
-  }
-
-  #[inline(always)]
   pub fn write(
     &mut self,
     index: u32,
-    bits: u64,
+    mut bits: u64,
     quotes: u64,
     tail: &mut Vec<Token>,
   ) {
-    if bits == 0 {
-      return;
-    }
-
-    let cnt = bits.count_ones();
-    let mut rev_bits = bits.reverse_bits();
-
-    self.write_indexes_stepped(
-      index,
-      &mut rev_bits,
-      cnt as usize,
-      0,
-      24,
-      quotes,
-      tail,
-    );
-
-    if cnt > 24 {
-      for _ in 24..cnt {
-        self.write_index(index, &mut rev_bits, quotes, tail);
+    while bits != 0 {
+      let offset = bits.trailing_zeros();
+      let pos = index + offset;
+      let is_quote = quotes & (1u64 << offset) != 0;
+      if is_quote {
+        if self.last_was_quote {
+          tail.last_mut().unwrap().set_end(pos);
+          self.last_was_quote = false;
+        } else {
+          tail.push(Token::new(pos + 1, pos + 1, TokenKind::String));
+          self.last_was_quote = true;
+        }
+      } else {
+        tail.push(Token::new(pos, pos + 1, TokenKind::Operator));
+        self.last_was_quote = false;
       }
+      bits &= bits - 1;
     }
   }
 }
@@ -766,7 +774,62 @@ impl<'a> Tokenizer<'a> {
       .write(self.idx, ops | quotes, quotes, &mut self.tokens);
   }
 
+  #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+  /// Tokenizes the input using 256-bit AVX2, `PCLMULQDQ`, and `BMI1`.
+  ///
+  /// # Safety
+  /// Caller must ensure the CPU supports `avx2`, `pclmulqdq`, and `bmi1`.
+  #[target_feature(enable = "avx2,pclmulqdq,bmi1")]
+  unsafe fn tokenize_avx2(mut self) -> Result<Vec<Token>, Error> {
+    let mut escape_scanner = JsonEscapeScanner::new();
+    let mut prev_in_string = 0u64;
+
+    while self.block_reader.has_full_block() {
+      let block = self.block_reader.full_block();
+      // SAFETY: caller guarantees `avx2` and `pclmulqdq`.
+      let (ops, quotes) = unsafe {
+        scan_block_ops_and_quotes_avx2(
+          block,
+          &mut escape_scanner,
+          &mut prev_in_string,
+        )
+      };
+      self.block_reader.advance();
+      self
+        .bit_indexer
+        .write(self.idx, ops | quotes, quotes, &mut self.tokens);
+      self.idx += 64;
+    }
+
+    let mut remainder_buf = [0; 64];
+    let _pad = self.block_reader.get_remainder(&mut remainder_buf);
+    // SAFETY: caller guarantees `avx2` and `pclmulqdq`.
+    let (ops, quotes) = unsafe {
+      scan_block_ops_and_quotes_avx2(
+        &remainder_buf,
+        &mut escape_scanner,
+        &mut prev_in_string,
+      )
+    };
+    self.block_reader.advance();
+    self
+      .bit_indexer
+      .write(self.idx, ops | quotes, quotes, &mut self.tokens);
+    self.idx += 64;
+    if prev_in_string != 0 {
+      return Err(Error::UnclosedString);
+    }
+    Ok(self.tokens)
+  }
+
   pub fn tokenize(mut self) -> Result<Vec<Token>, Error> {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if has_avx2_pclmul_bmi1() {
+      // SAFETY: `has_avx2_pclmul_bmi1` verified `avx2`, `pclmulqdq`, and
+      // `bmi1` are supported on this CPU.
+      return unsafe { self.tokenize_avx2() };
+    }
+
     while self.block_reader.has_full_block() {
       let block = self.block_reader.full_block();
       let block = simd::Simd8x64::<u8>::load(block);
@@ -1050,6 +1113,7 @@ impl<'i> PackumentIndexer<'i> {
     }
   }
 
+  #[inline(always)]
   fn on_string(&mut self, start: u32, end: u32) {
     let is_key = self.current_string_is_key();
     if is_key {
@@ -1177,6 +1241,7 @@ impl<'i> PackumentIndexer<'i> {
     }
   }
 
+  #[inline(always)]
   fn on_operator(&mut self, start: u32, byte: u8) -> Result<(), Error> {
     if byte == b'{' {
       self.object_depth += 1;
@@ -1250,6 +1315,7 @@ impl<'i> PackumentIndexer<'i> {
     Ok(())
   }
 
+  #[inline(always)]
   fn on_separator(&mut self, byte: u8) {
     if byte == b','
       && let Some(ContainerKind::Object { expect_key }) =
@@ -1355,10 +1421,79 @@ pub struct PackumentIndex<'i> {
   pub trust_evidence: rustc_hash::FxHashMap<&'i str, TrustEvidence>,
 }
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+/// Streams a packument index using 256-bit AVX2, `PCLMULQDQ`, and `BMI1`.
+///
+/// # Safety
+/// Caller must ensure the CPU supports `avx2`, `pclmulqdq`, and `bmi1`.
+#[target_feature(enable = "avx2,pclmulqdq,bmi1")]
+unsafe fn pluck_packument_index_avx2(
+  input: &str,
+) -> Result<PackumentIndex<'_>, Error> {
+  let input_bytes = input.as_bytes();
+  let mut escape_scanner = JsonEscapeScanner::new();
+  let mut prev_in_string = 0u64;
+  let mut block_reader = BufBlockReader::<64>::new(input_bytes);
+  let mut idx = 0;
+  let mut bit_indexer = StreamingBitIndexer::new();
+  let mut packument_indexer = PackumentIndexer::new(input);
+
+  while block_reader.has_full_block() {
+    let block = block_reader.full_block();
+    // SAFETY: caller guarantees `avx2` and `pclmulqdq`.
+    let (ops, quotes) = unsafe {
+      scan_block_ops_and_quotes_avx2(
+        block,
+        &mut escape_scanner,
+        &mut prev_in_string,
+      )
+    };
+    block_reader.advance();
+    bit_indexer.write(
+      input_bytes,
+      idx,
+      ops | quotes,
+      quotes,
+      &mut packument_indexer,
+    )?;
+    idx += 64;
+  }
+
+  let mut remainder_buf = [0; 64];
+  let _pad = block_reader.get_remainder(&mut remainder_buf);
+  // SAFETY: caller guarantees `avx2` and `pclmulqdq`.
+  let (ops, quotes) = unsafe {
+    scan_block_ops_and_quotes_avx2(
+      &remainder_buf,
+      &mut escape_scanner,
+      &mut prev_in_string,
+    )
+  };
+  block_reader.advance();
+  bit_indexer.write(
+    input_bytes,
+    idx,
+    ops | quotes,
+    quotes,
+    &mut packument_indexer,
+  )?;
+  if prev_in_string != 0 {
+    return Err(Error::UnclosedString);
+  }
+  packument_indexer.finish()
+}
+
 pub fn pluck_packument_index(input: &str) -> Result<PackumentIndex<'_>, Error> {
   let input_bytes = input.as_bytes();
   if input_bytes.len() > 0x7FFF_FFFF {
     return Err(Error::InputTooLong);
+  }
+
+  #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+  if has_avx2_pclmul_bmi1() {
+    // SAFETY: `has_avx2_pclmul_bmi1` verified `avx2`, `pclmulqdq`, and `bmi1`
+    // are supported on this CPU.
+    return unsafe { pluck_packument_index_avx2(input) };
   }
 
   let mut scanner = JsonScanner::new();
@@ -1406,14 +1541,170 @@ mod tests {
 
   use super::*;
   #[test]
-  fn zero_leading_bit_works() {
-    let cases: &[(u64, u64)] = &[(0b0100, 0), (0b0101, 0b0001)];
-    for (rev_bits, expected) in cases {
-      let (rev_bits, expected) = (*rev_bits, *expected);
-      let leading_zeroes = rev_bits.leading_zeros();
-      let result = zero_leading_bit(rev_bits, leading_zeroes);
-      assert_eq!(result, expected);
+  fn bit_indexer_write_matches_naive_scan() {
+    fn naive_write(
+      last_was_quote: &mut bool,
+      index: u32,
+      bits: u64,
+      quotes: u64,
+      tail: &mut Vec<Token>,
+    ) {
+      for offset in 0..64u32 {
+        if bits & (1u64 << offset) == 0 {
+          continue;
+        }
+        let pos = index + offset;
+        if quotes & (1u64 << offset) != 0 {
+          if *last_was_quote {
+            tail.last_mut().unwrap().set_end(pos);
+            *last_was_quote = false;
+          } else {
+            tail.push(Token::new(pos + 1, pos + 1, TokenKind::String));
+            *last_was_quote = true;
+          }
+        } else {
+          tail.push(Token::new(pos, pos + 1, TokenKind::Operator));
+          *last_was_quote = false;
+        }
+      }
     }
+
+    let cases: &[(u64, u64)] = &[
+      (0, 0),
+      (1, 0),
+      (1u64 << 63, 0),
+      (0b1001, 0b1001),
+      (!0u64, 0),
+      (!0u64, !0u64),
+      (0xAAAA_AAAA_AAAA_AAAA, 0x2222_2222_2222_2222),
+      (0xFFFF_FFFF_FFFF_FFFF, 0x5555_5555_5555_5555),
+    ];
+
+    let mut bi = BitIndexer::new();
+    let mut naive_last = false;
+    let mut got = Vec::new();
+    let mut expected = Vec::new();
+    for (round, &(bits, quotes)) in cases.iter().enumerate() {
+      let base = (round as u32) * 64;
+      bi.write(base, bits, quotes, &mut got);
+      naive_write(&mut naive_last, base, bits, quotes, &mut expected);
+    }
+    assert_eq!(got, expected);
+  }
+
+  #[test]
+  fn prefix_xor_matches_bit_parity() {
+    fn ref_prefix_xor(mask: u64) -> u64 {
+      let mut out = 0u64;
+      let mut parity = 0u64;
+      for i in 0..64u32 {
+        parity ^= (mask >> i) & 1;
+        out |= parity << i;
+      }
+      out
+    }
+
+    let mut cases = vec![
+      0u64,
+      1,
+      !0u64,
+      1u64 << 63,
+      0xAAAA_AAAA_AAAA_AAAA,
+      0x5555_5555_5555_5555,
+      0x8000_0000_0000_0001,
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..256 {
+      state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+      cases.push(state);
+    }
+
+    for mask in cases {
+      let expected = ref_prefix_xor(mask);
+      assert_eq!(prefix_xor(mask), expected);
+      #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+      if std::is_x86_feature_detected!("pclmulqdq") {
+        // SAFETY: `pclmulqdq` was verified above.
+        assert_eq!(unsafe { prefix_xor_pclmulqdq(mask) }, expected);
+      }
+    }
+  }
+
+  #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+  #[test]
+  fn x86_avx2_block_scanner_matches_json_scanner() {
+    if !has_avx2_pclmul_bmi1() {
+      return;
+    }
+
+    // Check every byte value 0..=255 in both 128-bit lanes (shifts 0 and 16),
+    // plus multi-block escape and string carry across 64-byte boundaries.
+    for shift in [0usize, 16] {
+      let mut ref_scanner = JsonScanner::new();
+      let mut escape_scanner = JsonEscapeScanner::new();
+      let mut prev_in_string = 0u64;
+
+      for block_idx in 0..4usize {
+        let mut buf = [0u8; 64];
+        for (j, slot) in buf.iter_mut().enumerate() {
+          *slot = ((block_idx * 64 + j + shift) & 0xFF) as u8;
+        }
+        let simd_block = simd::Simd8x64::<u8>::load(&buf);
+        let (strings, characters) = ref_scanner.next(&simd_block);
+        let expected_ops = characters.op() & !strings.in_string;
+        let expected_quotes = strings.quote;
+
+        // SAFETY: `has_avx2_pclmul_bmi1` was verified above.
+        let (ops, quotes) = unsafe {
+          scan_block_ops_and_quotes_avx2(
+            &buf,
+            &mut escape_scanner,
+            &mut prev_in_string,
+          )
+        };
+        assert_eq!(ops, expected_ops);
+        assert_eq!(quotes, expected_quotes);
+      }
+    }
+
+    // Cross-block backslash and quote carry: trailing `\` escapes leading `"`.
+    let mut b0 = [b'a'; 64];
+    b0[0] = b'{';
+    b0[1] = b'"';
+    b0[63] = b'\\';
+    let mut b1 = [b'b'; 64];
+    b1[0] = b'"';
+    b1[1] = b',';
+    b1[2] = b'"';
+    b1[3] = b'}';
+    b1[62] = b'\\';
+    b1[63] = b'\\';
+    let mut b2 = [b'c'; 64];
+    b2[0] = b'"';
+    b2[1] = b'[';
+    b2[2] = b'"';
+    b2[3] = b']';
+
+    let mut ref_scanner = JsonScanner::new();
+    let mut escape_scanner = JsonEscapeScanner::new();
+    let mut prev_in_string = 0u64;
+    for blk in [&b0, &b1, &b2] {
+      let simd_block = simd::Simd8x64::<u8>::load(blk);
+      let (strings, characters) = ref_scanner.next(&simd_block);
+      // SAFETY: `has_avx2_pclmul_bmi1` was verified above.
+      let (ops, quotes) = unsafe {
+        scan_block_ops_and_quotes_avx2(
+          blk,
+          &mut escape_scanner,
+          &mut prev_in_string,
+        )
+      };
+      assert_eq!(ops, characters.op() & !strings.in_string);
+      assert_eq!(quotes, strings.quote);
+    }
+    assert_eq!(prev_in_string != 0, ref_scanner.finish().is_err());
   }
 
   fn string(start: u32, s: &str) -> Token {
