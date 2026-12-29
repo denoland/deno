@@ -26,6 +26,40 @@ use deno_permissions::PermissionCheckError;
 use deno_subprocess_windows::Stdio as StdStdio;
 use tokio::task::JoinError;
 
+/// Converts a time given as seconds and nanoseconds relative to the unix
+/// epoch to a `SystemTime`. `nanos` is added to `secs`, so a negative `secs`
+/// with a positive `nanos` is a time just after `secs`, as with `timespec`.
+pub fn system_time_from_unix(secs: i64, nanos: u32) -> io::Result<SystemTime> {
+  let whole_secs = std::time::Duration::from_secs(secs.unsigned_abs());
+  let time = if secs >= 0 {
+    UNIX_EPOCH.checked_add(whole_secs)
+  } else {
+    UNIX_EPOCH.checked_sub(whole_secs)
+  };
+  time
+    .and_then(|time| {
+      time.checked_add(std::time::Duration::from_nanos(u64::from(nanos)))
+    })
+    .ok_or_else(|| {
+      io::Error::new(io::ErrorKind::InvalidInput, "time is out of range")
+    })
+}
+
+/// Builds the `FileTimes` for setting both the access and the modification
+/// time from unix seconds and nanoseconds.
+pub fn file_times_from_unix(
+  atime_secs: i64,
+  atime_nanos: u32,
+  mtime_secs: i64,
+  mtime_nanos: u32,
+) -> io::Result<std::fs::FileTimes> {
+  Ok(
+    std::fs::FileTimes::new()
+      .set_accessed(system_time_from_unix(atime_secs, atime_nanos)?)
+      .set_modified(system_time_from_unix(mtime_secs, mtime_nanos)?),
+  )
+}
+
 #[derive(Debug, deno_error::JsError)]
 pub enum FsError {
   #[class(inherit)]

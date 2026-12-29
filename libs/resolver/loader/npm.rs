@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
+use boxed_error::Boxed;
 use deno_media_type::MediaType;
 use node_resolver::InNpmPackageChecker;
 use node_resolver::IsBuiltInNodeModuleChecker;
@@ -33,8 +34,11 @@ impl StrippingTypesNodeModulesError {
   }
 }
 
+#[derive(Debug, Boxed, deno_error::JsError)]
+pub struct NpmModuleLoadError(pub Box<NpmModuleLoadErrorKind>);
+
 #[derive(Debug, Error, deno_error::JsError)]
-pub enum NpmModuleLoadError {
+pub enum NpmModuleLoadErrorKind {
   #[class(inherit)]
   #[error(transparent)]
   UrlToFilePath(#[from] deno_path_util::UrlToFilePathError),
@@ -171,10 +175,6 @@ impl<
     }
   }
 
-  #[allow(
-    clippy::result_large_err,
-    reason = "NpmModuleLoadError is returned rarely; boxing would change the public API"
-  )]
   pub async fn load<'a>(
     &self,
     specifier: Cow<'a, Url>,
@@ -188,14 +188,14 @@ impl<
         let suggestion = ["index.mjs", "index.js", "index.cjs"]
           .into_iter()
           .find(|e| self.sys.fs_is_file_no_err(file_path.join(e)));
-        NpmModuleLoadError::DirImport {
+        NpmModuleLoadErrorKind::DirImport {
           file_path,
           maybe_referrer: maybe_referrer.cloned(),
           suggestion,
           source,
         }
       } else {
-        NpmModuleLoadError::UnableToLoad {
+        NpmModuleLoadErrorKind::UnableToLoad {
           file_path,
           maybe_referrer: maybe_referrer.cloned(),
           source,
@@ -207,10 +207,13 @@ impl<
     if matches!(requested_module_type, RequestedModuleType::Json)
       && media_type != MediaType::Json
     {
-      return Err(NpmModuleLoadError::ExpectedJsonModule {
-        specifier: specifier.clone().into_owned(),
-        actual: media_type_name(media_type),
-      });
+      return Err(
+        NpmModuleLoadErrorKind::ExpectedJsonModule {
+          specifier: specifier.clone().into_owned(),
+          actual: media_type_name(media_type),
+        }
+        .into_box(),
+      );
     }
 
     match requested_module_type {
@@ -225,11 +228,14 @@ impl<
       | RequestedModuleType::Json
       | RequestedModuleType::Other(_) => {
         if media_type.is_emittable() {
-          return Err(NpmModuleLoadError::StrippingTypesNodeModules(
-            StrippingTypesNodeModulesError {
-              specifier: specifier.into_owned(),
-            },
-          ));
+          return Err(
+            NpmModuleLoadErrorKind::StrippingTypesNodeModules(
+              StrippingTypesNodeModulesError {
+                specifier: specifier.into_owned(),
+              },
+            )
+            .into_box(),
+          );
         }
 
         let source = if self.cjs_tracker.is_maybe_cjs(&specifier, media_type)? {
