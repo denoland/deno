@@ -171,6 +171,10 @@ impl<
     }
   }
 
+  #[allow(
+    clippy::result_large_err,
+    reason = "NpmModuleLoadError is returned rarely; boxing would change the public API"
+  )]
   pub async fn load<'a>(
     &self,
     specifier: Cow<'a, Url>,

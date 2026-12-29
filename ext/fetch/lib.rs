@@ -622,6 +622,7 @@ pub struct FetchResponse {
 }
 
 #[op2]
+#[allow(clippy::result_large_err, reason = "TODO: investigate")]
 pub async fn op_fetch_send(
   state: Rc<RefCell<OpState>>,
   #[smi] rid: ResourceId,
@@ -1538,6 +1539,7 @@ impl Client {
     }
   }
 
+  #[allow(clippy::result_large_err, reason = "TODO: investigate")]
   pub async fn send(
     self,
     mut req: http::Request<ReqBody>,
@@ -1561,6 +1563,7 @@ impl Client {
   /// The response body will contain raw bytes (potentially compressed).
   /// The caller is responsible for checking Content-Encoding and
   /// decompressing if needed.
+  #[allow(clippy::result_large_err, reason = "TODO: investigate")]
   pub async fn send_no_decompress(
     self,
     mut req: http::Request<ReqBody>,
