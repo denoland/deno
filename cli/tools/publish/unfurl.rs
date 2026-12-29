@@ -921,9 +921,7 @@ impl<TSys: SpecifierUnfurlerSys> SpecifierUnfurler<TSys> {
             PositionOrSourceRangeRef::PositionRange(position_range) => {
               to_range(text_info, position_range)
             }
-            PositionOrSourceRangeRef::SourceRange(source_range) => {
-              source_range
-            }
+            PositionOrSourceRangeRef::SourceRange(source_range) => source_range,
           };
           if let Some(text_change) =
             specifier_text_change(text_info, range, &unfurled, context)
@@ -1288,7 +1286,7 @@ mod tests {
 
     // Unfurling TS file should apply changes.
     {
-      let source_code = r#"import express from "express";"
+      let source_code = r#"import express from "express";
 import foo from "lib/foo.ts";
 import bar from "lib/bar.ts";
 import fizz from "fizz";
@@ -1350,7 +1348,7 @@ import.meta.resolve(nonAnalyzable);
         "{:?}",
         d[2]
       );
-      let expected_source = r#"import express from "npm:express@5";"
+      let expected_source = r#"import express from "npm:express@5";
 import foo from "./lib/foo.ts";
 import bar from "./lib/bar.ts";
 import fizz from "./fizz/mod.ts";
@@ -1387,12 +1385,12 @@ import.meta.resolve(nonAnalyzable);
 
     // Unfurling .d.ts file should use types resolution.
     {
-      let source_code = r#"import express from "express";"
+      let source_code = r#"import express from "express";
 export type * from "./c";
 "#;
       let unfurled_source =
         unfurl_text(&cwd.join("mod.d.ts"), source_code, &unfurler);
-      let expected_source = r#"import express from "npm:express@5";"
+      let expected_source = r#"import express from "npm:express@5";
 export type * from "./c.d.ts";
 "#;
       assert_eq!(unfurled_source, expected_source);
