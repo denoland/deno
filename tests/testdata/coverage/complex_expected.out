@@ -1,14 +1,15 @@
-cover [WILDCARD]/coverage/complex.ts ... 62.857% (22/35)
+cover [WILDCARD]/coverage/complex.ts ... 62.500% (25/40)
   55 | export function unused(
   56 |   foo: string,
   57 |   bar: string,
   58 |   baz: string,
+  59 | ): Complex {
 -----|-----
   61 |   return complex(
   62 |     foo,
   63 |     bar,
   64 |     baz,
------|-----
+  65 |   );
   66 | }
 -----|-----
   74 | export function ƒ(): number {

@@ -13,6 +13,12 @@ import {
   assertFalse,
 } from "@std/assert";
 
+// V8 natives syntax is not valid JavaScript, so it is only used through the
+// Function constructor, which is compiled by V8 directly.
+const NeverOptimizeFunction = new Function("f", "%NeverOptimizeFunction(f)");
+const OptimizeFunctionOnNextCall = new Function("f", "%OptimizeFunctionOnNextCall(f)");
+const PrepareFunctionForOptimization = new Function("f", "%PrepareFunctionForOptimization(f)");
+
 const targetDir = Deno.execPath().replace(/[^\/\\]+$/, "");
 const [libPrefix, libSuffix] = {
   darwin: ["lib", "dylib"],
@@ -320,9 +326,9 @@ dylib.symbols.print_buffer2(buffer, buffer.length, buffer2, buffer2.length);
 const { return_buffer } = symbols;
 function returnBuffer() { return return_buffer(); };
 
-%PrepareFunctionForOptimization(returnBuffer);
+PrepareFunctionForOptimization(returnBuffer);
 returnBuffer();
-%OptimizeFunctionOnNextCall(returnBuffer);
+OptimizeFunctionOnNextCall(returnBuffer);
 const ptr0 = returnBuffer();
 assertFastCall("return_buffer");
 
@@ -360,10 +366,10 @@ console.log("false", dylib.symbols.is_null_ptr(Deno.UnsafePointer.of(emptySlice)
 const { is_null_buf } = symbols;
 function isNullBuffer(buffer) { return is_null_buf(buffer); };
 function isNullBufferDeopt(buffer) { return is_null_buf(buffer); };
-%PrepareFunctionForOptimization(isNullBuffer);
+PrepareFunctionForOptimization(isNullBuffer);
 isNullBuffer(emptyBuffer);
-%NeverOptimizeFunction(isNullBufferDeopt);
-%OptimizeFunctionOnNextCall(isNullBuffer);
+NeverOptimizeFunction(isNullBufferDeopt);
+OptimizeFunctionOnNextCall(isNullBuffer);
 isNullBuffer(emptyBuffer);
 assertFastCall("is_null_buf");
 
@@ -884,12 +890,12 @@ function assertFastCall(name) {
 }
 
 function testOptimized(fn, callback, symbol) {
-  %PrepareFunctionForOptimization(fn);
+  PrepareFunctionForOptimization(fn);
   const r1 = callback();
   if (r1 !== undefined) {
     console.log(r1);
   }
-  %OptimizeFunctionOnNextCall(fn);
+  OptimizeFunctionOnNextCall(fn);
   getTurbocallTarget();
   const r2 = callback();
   if (r2 !== undefined) {

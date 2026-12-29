@@ -104,13 +104,18 @@ fn get_first_expression(code: &str, original_start_col_index: usize) -> &str {
   };
 
   let items = deno_ast::lex(code, MediaType::JavaScript);
-  let tokens: Vec<(Token, std::ops::Range<usize>)> = items
+  let mut tokens: Vec<(Token, std::ops::Range<usize>)> = items
     .into_iter()
     .filter_map(|item| match item.inner {
       TokenOrComment::Token(token) => Some((token.kind(), item.range)),
       TokenOrComment::Comment { .. } => None,
     })
     .collect();
+  if tokens.is_empty() {
+    // `deno_ast::lex` returns no tokens for code with a syntax error, which
+    // a single line of a multi-line call usually is (ex. `  assert.ok(`).
+    tokens = lex_line_tolerant(code);
+  }
 
   let mut last_token = None;
   let mut second_last_token = None;
@@ -212,6 +217,85 @@ fn get_first_expression(code: &str, original_start_col_index: usize) -> &str {
   code.get(start..end).unwrap_or(code)
 }
 
+/// A minimal tokenizer for a single line of code that might not parse on its
+/// own. It only distinguishes the tokens `get_first_expression` looks at.
+fn lex_line_tolerant(code: &str) -> Vec<(Token, std::ops::Range<usize>)> {
+  let bytes = code.as_bytes();
+  let mut tokens = Vec::new();
+  let mut i = 0;
+  while i < bytes.len() {
+    let start = i;
+    let c = code[i..].chars().next().unwrap();
+    let kind = match c {
+      c if c.is_whitespace() => {
+        i += c.len_utf8();
+        continue;
+      }
+      '/' if bytes.get(i + 1) == Some(&b'/') => break,
+      '/' if bytes.get(i + 1) == Some(&b'*') => {
+        i = code[i + 2..]
+          .find("*/")
+          .map(|p| i + 2 + p + 2)
+          .unwrap_or(code.len());
+        continue;
+      }
+      '"' | '\'' | '`' => {
+        let quote = c as u8;
+        i += 1;
+        while i < bytes.len() && bytes[i] != quote {
+          i += if bytes[i] == b'\\' { 2 } else { 1 };
+        }
+        i = (i + 1).min(bytes.len());
+        if quote == b'`' {
+          Kind::NoSubstitutionTemplate
+        } else {
+          Kind::Str
+        }
+      }
+      c if c.is_ascii_digit() => {
+        while i < bytes.len()
+          && (bytes[i].is_ascii_alphanumeric()
+            || bytes[i] == b'.'
+            || bytes[i] == b'_')
+        {
+          i += 1;
+        }
+        Kind::Decimal
+      }
+      c if c == '$' || c == '_' || c.is_alphabetic() => {
+        while let Some(c) = code[i..].chars().next()
+          && (c == '$' || c == '_' || c.is_alphanumeric())
+        {
+          i += c.len_utf8();
+        }
+        Kind::Ident
+      }
+      '?'
+        if bytes.get(i + 1) == Some(&b'.')
+          && !bytes.get(i + 2).is_some_and(|b| b.is_ascii_digit()) =>
+      {
+        i += 2;
+        Kind::QuestionDot
+      }
+      _ => {
+        i += c.len_utf8();
+        match c {
+          '.' => Kind::Dot,
+          '[' => Kind::LBrack,
+          ']' => Kind::RBrack,
+          '(' => Kind::LParen,
+          ')' => Kind::RParen,
+          ';' => Kind::Semicolon,
+          '?' => Kind::Question,
+          _ => Kind::Undetermined,
+        }
+      }
+    };
+    tokens.push((kind, start..i));
+  }
+  tokens
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -226,6 +310,19 @@ mod tests {
     assert_eq!(utf16_to_utf8_offset(text, 4), Some(8));
     assert_eq!(utf16_to_utf8_offset(text, 5), Some(9));
     assert_eq!(utf16_to_utf8_offset(text, 6), None);
+  }
+
+  #[test]
+  fn test_get_first_expression_with_incomplete_line() {
+    assert_eq!(get_first_expression("  strict.ok(", 9), "strict.ok(");
+    assert_eq!(
+      get_first_expression("  assert.ok(null),", 9),
+      "assert.ok(null)"
+    );
+    assert_eq!(
+      get_first_expression("  assert?.ok(x, {", 10),
+      "assert?.ok(x, {"
+    );
   }
 
   #[test]

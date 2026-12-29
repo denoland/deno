@@ -2515,7 +2515,7 @@ mod tests {
     let source = module.source().await.unwrap();
     assert_eq!(
       String::from_utf8_lossy(&source),
-      "import './sub_dir/mod.ts';\n"
+      "import \"./sub_dir/mod.ts\";\n"
     );
     let module = eszip.get_module("sub_dir/mod.ts").unwrap();
     assert_eq!(module.specifier, "sub_dir/mod.ts");
@@ -2534,7 +2534,7 @@ mod tests {
           "console.log(1);"
         ],
         "names": [],
-        "mappings": "AAAA,QAAQ,GAAG,CAAC"
+        "mappings": "AAAA,QAAQ,IAAI,CAAC"
       })
     );
   }
@@ -2598,7 +2598,7 @@ mod tests {
     let source = module.source().await.unwrap();
     assert_eq!(
       String::from_utf8_lossy(&source),
-      "import 'file:///C:/other_drive/main.ts';\n"
+      "import \"file:///C:/other_drive/main.ts\";\n"
     );
     let module = eszip.get_module("file:///C:/other_drive/main.ts").unwrap();
     assert_eq!(module.specifier, "file:///C:/other_drive/main.ts");

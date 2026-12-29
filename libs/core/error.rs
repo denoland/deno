@@ -374,10 +374,15 @@ fn build_js_error_class_exception<'s, 'i>(
 
 fn js_class_and_message_to_exception<'s, 'i>(
   scope: &mut v8::PinScope<'s, 'i>,
-  _class: &str,
+  class: &str,
   message: &str,
 ) -> v8::Local<'s, v8::Value> {
   let message = v8::String::new(scope, message).unwrap();
+  // A module that fails to parse (ex. a dynamic import of a file with a
+  // syntax error) should reject with a SyntaxError, as in Node and browsers.
+  if class == SYNTAX_ERROR {
+    return v8::Exception::syntax_error(scope, message);
+  }
   /*
   commented out since this was previously only handling type errors, but this
   change is breaking CLI, so visiting on a later date
