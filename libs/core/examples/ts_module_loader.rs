@@ -92,17 +92,22 @@ impl ModuleLoader for TypescriptModuleLoader {
       let code =
         std::fs::read_to_string(&path).map_err(JsErrorBox::from_err)?;
       let code = if should_transpile {
-        let parsed = deno_ast::parse_module(ParseParams {
-          specifier: module_specifier.clone(),
-          text: code.into(),
-          media_type,
-          capture_tokens: false,
-          scope_analysis: false,
-          maybe_syntax: None,
-        })
+        let allocator = deno_ast::oxc::allocator::Allocator::default();
+        let mut parsed = deno_ast::parse_module(
+          &allocator,
+          ParseParams {
+            specifier: module_specifier.clone(),
+            text: code.into(),
+            media_type,
+            capture_tokens: false,
+            scope_analysis: false,
+            maybe_source_type: None,
+          },
+        )
         .map_err(JsErrorBox::from_err)?;
         let res = parsed
           .transpile(
+            &allocator,
             &deno_ast::TranspileOptions {
               imports_not_used_as_values:
                 deno_ast::ImportsNotUsedAsValues::Remove,
@@ -117,7 +122,6 @@ impl ModuleLoader for TypescriptModuleLoader {
             },
           )
           .map_err(JsErrorBox::from_err)?;
-        let res = res.into_source();
         let source_map = res.source_map.unwrap().into_bytes();
         source_maps
           .borrow_mut()
