@@ -845,6 +845,52 @@ fn decoder_param(
   }
 }
 
+/// Returns the error to report for the result of a decoder call, if any.
+///
+/// Malformed input (e.g. CVE-2026-111497 block-switch streams) and input that
+/// ends too early must surface an error instead of silently returning the
+/// partial output decoded so far.
+///
+/// # Safety
+///
+/// `inst` must be a valid decoder instance.
+unsafe fn brotli_decoder_error_info(
+  inst: *mut ffi::decompressor::ffi::BrotliDecoderState,
+  res: ffi::decompressor::ffi::interface::BrotliDecoderResult,
+  flush: i32,
+) -> Option<(i32, String)> {
+  use ffi::decompressor::ffi::interface::BrotliDecoderResult;
+
+  const FINISH: i32 = BrotliEncoderOperation::BROTLI_OPERATION_FINISH as i32;
+
+  match res {
+    BrotliDecoderResult::BROTLI_DECODER_RESULT_ERROR => {
+      // SAFETY: `inst` is valid per this function's contract. A non-null error
+      // string is static and null-terminated.
+      unsafe {
+        let error_code =
+          ffi::decompressor::ffi::BrotliDecoderGetErrorCode(inst);
+        let error_str =
+          ffi::decompressor::ffi::BrotliDecoderErrorString(error_code);
+        let msg = if error_str.is_null() {
+          "Decompression failed".to_string()
+        } else {
+          let c_str = std::ffi::CStr::from_ptr(error_str as *const _);
+          format!("ERR_{}", c_str.to_str().unwrap_or("Decompression failed"))
+        };
+        Some((error_code as i32, msg))
+      }
+    }
+    // Brotli has no error of its own for this, so use zlib's like Node.js.
+    BrotliDecoderResult::BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT
+      if flush == FINISH =>
+    {
+      Some((Z_BUF_ERROR, "unexpected end of file".to_string()))
+    }
+    _ => None,
+  }
+}
+
 #[op2]
 impl BrotliDecoder {
   #[constructor]
@@ -901,7 +947,7 @@ impl BrotliDecoder {
     &self,
     #[this] this: v8::Global<v8::Object>,
     scope: &mut v8::PinScope<'_, '_>,
-    #[smi] _flush: i32,
+    #[smi] flush: i32,
     #[buffer] input: &[u8],
     #[smi] in_off: u32,
     #[smi] in_len: u32,
@@ -936,27 +982,7 @@ impl BrotliDecoder {
           write_result[1] = avail_in as u32;
         }
 
-        if matches!(
-          res,
-          ffi::decompressor::ffi::interface::BrotliDecoderResult::BROTLI_DECODER_RESULT_ERROR
-        ) {
-          let error_code =
-            ffi::decompressor::ffi::BrotliDecoderGetErrorCode(ctx.inst);
-          let error_str =
-            ffi::decompressor::ffi::BrotliDecoderErrorString(error_code);
-          let msg = if error_str.is_null() {
-            "Decompression failed".to_string()
-          } else {
-            let c_str = std::ffi::CStr::from_ptr(error_str as *const _);
-            format!(
-              "ERR_{}",
-              c_str.to_str().unwrap_or("Decompression failed")
-            )
-          };
-          Some((error_code as i32, msg))
-        } else {
-          None
-        }
+        brotli_decoder_error_info(ctx.inst, res, flush)
       };
 
       (error_info, v8::Local::new(scope, &ctx.callback))
@@ -987,7 +1013,7 @@ impl BrotliDecoder {
     &self,
     #[this] this: v8::Global<v8::Object>,
     scope: &mut v8::PinScope<'_, '_>,
-    #[smi] _flush: i32,
+    #[smi] flush: i32,
     #[buffer] input: &[u8],
     #[smi] in_off: u32,
     #[smi] in_len: u32,
@@ -1023,31 +1049,7 @@ impl BrotliDecoder {
           write_result[1] = avail_in as u32;
         }
 
-        // A malformed stream must surface an error instead of silently
-        // returning the partial output decoded so far. This mirrors the
-        // async `write` path above; without it `brotliDecompressSync`
-        // accepts invalid input (e.g. CVE-2026-111497 block-switch streams).
-        if matches!(
-          res,
-          ffi::decompressor::ffi::interface::BrotliDecoderResult::BROTLI_DECODER_RESULT_ERROR
-        ) {
-          let error_code =
-            ffi::decompressor::ffi::BrotliDecoderGetErrorCode(ctx.inst);
-          let error_str =
-            ffi::decompressor::ffi::BrotliDecoderErrorString(error_code);
-          let msg = if error_str.is_null() {
-            "Decompression failed".to_string()
-          } else {
-            let c_str = std::ffi::CStr::from_ptr(error_str as *const _);
-            format!(
-              "ERR_{}",
-              c_str.to_str().unwrap_or("Decompression failed")
-            )
-          };
-          Some((error_code as i32, msg))
-        } else {
-          None
-        }
+        brotli_decoder_error_info(ctx.inst, res, flush)
       }
     };
 

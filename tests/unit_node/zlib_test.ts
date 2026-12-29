@@ -1,6 +1,12 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-import { assert, assertEquals, assertThrows } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertObjectMatch,
+  assertRejects,
+  assertThrows,
+} from "@std/assert";
 import { fromFileUrl, relative } from "@std/path";
 import { randomBytes } from "node:crypto";
 import {
@@ -31,6 +37,7 @@ import { Buffer } from "node:buffer";
 import { createReadStream, createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { promisify } from "node:util";
 
 Deno.test("brotli compression sync", () => {
   const buf = Buffer.from("hello world");
@@ -62,6 +69,62 @@ Deno.test("brotli decompress rejects invalid block switch", async () => {
   }
   brotli.end();
   await promise;
+});
+
+Deno.test("brotli decompress rejects truncated input", async () => {
+  const input = Buffer.from("hello world ".repeat(5000));
+  const compressed = brotliCompressSync(input);
+
+  for (
+    const truncated of [
+      Buffer.alloc(0),
+      compressed.subarray(0, compressed.length >> 1),
+      compressed.subarray(0, -1),
+    ]
+  ) {
+    const expected = { code: "Z_BUF_ERROR", errno: constants.Z_BUF_ERROR };
+
+    const syncError = assertThrows(
+      () => brotliDecompressSync(truncated),
+      Error,
+      "unexpected end of file",
+    );
+    assertObjectMatch(syncError, expected);
+
+    const asyncError = await assertRejects(
+      () => promisify(brotliDecompress)(truncated),
+      Error,
+      "unexpected end of file",
+    );
+    assertObjectMatch(asyncError, expected);
+
+    const streamError = await assertRejects(
+      () => buffer(Readable.from([truncated]).pipe(createBrotliDecompress())),
+      Error,
+      "unexpected end of file",
+    );
+    assertObjectMatch(streamError, expected);
+  }
+});
+
+Deno.test("brotli decompress accepts truncated input when not finishing", async () => {
+  const input = Buffer.from("hello world ".repeat(5000));
+  const flushed = await new Promise<Buffer>((resolve) => {
+    const compress = createBrotliCompress();
+    const chunks: Buffer[] = [];
+    compress.on("data", (chunk) => chunks.push(chunk));
+    compress.write(input);
+    compress.flush(() => resolve(Buffer.concat(chunks)));
+  });
+  const options = { finishFlush: constants.BROTLI_OPERATION_FLUSH };
+
+  assertEquals(brotliDecompressSync(flushed, options), input);
+  assertEquals(
+    await buffer(
+      Readable.from([flushed]).pipe(createBrotliDecompress(options)),
+    ),
+    input,
+  );
 });
 
 Deno.test("brotli compression async", async () => {
