@@ -1325,7 +1325,7 @@ export function add(a: number, b: number): number {
         expected: vec![Expected {
           source: r#"import { assertEquals } from "@std/assert/equal";
 import { add } from "file:///main.ts";
-Deno.test("file:///main.ts#3-8.ts", async ()=>{
+Deno.test("file:///main.ts#3-8.ts", async () => {
     assertEquals(add(1, 2), 3);
 });
 "#,
@@ -1349,7 +1349,7 @@ export default class Bar {}
         },
         expected: vec![Expected {
           source: r#"import Bar, { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-6.ts", async ()=>{
+Deno.test("file:///main.ts#3-6.ts", async () => {
     foo();
 });
 "#,
@@ -1374,10 +1374,8 @@ export type Args = { a: number };
         },
         expected: vec![Expected {
           source: r#"import { type Args, foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", async ()=>{
-    const input = {
-        a: 42
-    } satisfies Args;
+Deno.test("file:///main.ts#3-7.ts", async () => {
+    const input = { a: 42 } satisfies Args;
     foo(input);
 });
 "#,
@@ -1405,11 +1403,7 @@ export function foo(s: string) {
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#6-10.ts", {
-    permissions: {
-        read: "inherit"
-    }
-}, async ()=>{
+Deno.test("file:///main.ts#6-10.ts", { permissions: { read: "inherit" } }, async () => {
     foo("bar");
 });
 "#,
@@ -1433,7 +1427,7 @@ Deno.test("file:///main.ts#6-10.ts", {
           specifier: "file:///main.ts",
         },
         expected: vec![Expected {
-          source: r#"Deno.test("file:///main.ts#5-8.ts", async ()=>{
+          source: r#"Deno.test("file:///main.ts#5-8.ts", async () => {
     foo();
 });
 "#,
@@ -1470,7 +1464,7 @@ export * from "./other.ts";
         expected: vec![
           Expected {
             source: r#"import MyClass, { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#5-8.js", async ()=>{
+Deno.test("file:///main.ts#5-8.js", async () => {
     const cls = new MyClass();
 });
 "#,
@@ -1479,7 +1473,7 @@ Deno.test("file:///main.ts#5-8.js", async ()=>{
           },
           Expected {
             source: r#"import MyClass, { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#13-16.ts", async ()=>{
+Deno.test("file:///main.ts#13-16.ts", async () => {
     foo();
 });
 "#,
@@ -1506,7 +1500,7 @@ export default TWO;
         },
         expected: vec![Expected {
           source: r#"import TWO, { ONE, foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-6.ts", async ()=>{
+Deno.test("file:///main.ts#3-6.ts", async () => {
     foo();
 });
 "#,
@@ -1542,7 +1536,7 @@ export { DUPLICATE3 };
 import * as DUPLICATE2 from "./other2.js";
 import { foo as DUPLICATE3 } from "./other3.tsx";
 import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-10.ts", async ()=>{
+Deno.test("file:///main.ts#3-10.ts", async () => {
     foo();
 });
 "#,
@@ -1570,7 +1564,7 @@ export const foo = () => "foo";
         },
         expected: vec![Expected {
           source: r#"import { createFoo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", async ()=>{
+Deno.test("file:///main.ts#3-7.ts", async () => {
     const foo = createFoo();
     foo();
 });
@@ -1608,7 +1602,7 @@ Deno.test("file:///main.ts#3-7.ts", async ()=>{
         },
         expected: vec![Expected {
           source: r#"import { getLogger } from "@std/log";
-Deno.test("file:///main.ts#3-12.ts", async ()=>{
+Deno.test("file:///main.ts#3-12.ts", async () => {
     const logger = getLogger("my-awesome-module");
     function foo() {
         logger.debug("hello");
@@ -1638,7 +1632,7 @@ assertEquals(add(1, 2), 3);
         expected: vec![Expected {
           source: r#"import { assertEquals } from "@std/assert/equal";
 import { add } from "jsr:@deno/non-existent";
-Deno.test("file:///README.md#6-12.js", async ()=>{
+Deno.test("file:///README.md#6-12.js", async () => {
     assertEquals(add(1, 2), 3);
 });
 "#,
@@ -1676,7 +1670,7 @@ console.log("ts");
           specifier: "file:///README.md",
         },
         expected: vec![Expected {
-          source: r#"Deno.test("file:///README.md#4-7.ts", async ()=>{
+          source: r#"Deno.test("file:///README.md#4-7.ts", async () => {
     console.log("ts");
 });
 "#,
@@ -1700,7 +1694,7 @@ console.log("ts");
         },
         expected: vec![Expected {
           source: r#"import { assertEquals } from "@std/assert/equals";
-Deno.test("file:///README.md#4-9.ts", async ()=>{
+Deno.test("file:///README.md#4-9.ts", async () => {
     assertEquals(1 + 2, 3);
 });
 "#,
@@ -1724,7 +1718,7 @@ export default Foo
         },
         expected: vec![Expected {
           source: r#"import { Foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-6.ts", async ()=>{
+Deno.test("file:///main.ts#3-6.ts", async () => {
     console.log(Foo);
 });
 "#,
@@ -1750,9 +1744,9 @@ export function add(first: number, second: number) {
         },
         expected: vec![Expected {
           source: r#"import { add } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", async ()=>{
+Deno.test("file:///main.ts#3-7.ts", async () => {
     // @ts-expect-error: can only add numbers
-    add('1', '2');
+    add("1", "2");
 });
 "#,
           specifier: "file:///main.ts#3-7.ts",
@@ -1777,7 +1771,7 @@ Deno.test("add", () => {
         },
         expected: vec![Expected {
           source: r#"import { assertEquals } from "@std/assert/equals";
-Deno.test("add", ()=>{
+Deno.test("add", () => {
     assertEquals(1 + 2, 3);
 });
 "#,
@@ -1806,7 +1800,7 @@ export function add(a: number, b: number): number {
         expected: vec![Expected {
           source: r#"import { assertEquals } from "@std/assert/equals";
 import { add } from "file:///main.ts";
-Deno.test("add", ()=>{
+Deno.test("add", () => {
     assertEquals(add(1, 2), 3);
 });
 "#,
@@ -1834,7 +1828,7 @@ export function add(a: number, b: number): number {
         expected: vec![Expected {
           source: r#"import { assertEquals } from "@std/assert/equals";
 import { add } from "file:///main.ts";
-Deno.test("file:///main.ts#3-8.ts", async ()=>{
+Deno.test("file:///main.ts#3-8.ts", async () => {
     // Deno.test("add", () => {});
     assertEquals(add(1, 2), 3);
 });
@@ -1859,9 +1853,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", {
-    permissions: "inherit"
-}, async ()=>{
+Deno.test("file:///main.ts#3-7.ts", { permissions: "inherit" }, async () => {
     foo();
 });
 "#,
@@ -1885,9 +1877,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", {
-    permissions: "none"
-}, async ()=>{
+Deno.test("file:///main.ts#3-7.ts", { permissions: "none" }, async () => {
     foo();
 });
 "#,
@@ -1911,11 +1901,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", {
-    permissions: {
-        read: "inherit"
-    }
-}, async ()=>{
+Deno.test("file:///main.ts#3-7.ts", { permissions: { read: "inherit" } }, async () => {
     foo();
 });
 "#,
@@ -1939,14 +1925,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", {
-    permissions: {
-        read: [
-            "/tmp",
-            "/var"
-        ]
-    }
-}, async ()=>{
+Deno.test("file:///main.ts#3-7.ts", { permissions: { read: ["/tmp", "/var"] } }, async () => {
     foo();
 });
 "#,
@@ -1970,7 +1949,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", async ()=>{
+Deno.test("file:///main.ts#3-7.ts", async () => {
     throw new Error("invalid doc test hashbang: #!/bin/sh (binary basename needs to be 'deno')");
     foo();
 });
@@ -1996,7 +1975,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", async ()=>{
+Deno.test("file:///main.ts#3-7.ts", async () => {
     throw new Error("invalid doc test hashbang: #!/usr/bin/env -S deno run --allow-read --deny-read=/etc (scoped --deny-* flags aren't supported yet, either remove them or ignore the test)");
     foo();
 });
@@ -2022,12 +2001,10 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", {
-    permissions: {
-        env: false,
-        read: "inherit"
-    }
-}, async ()=>{
+Deno.test("file:///main.ts#3-7.ts", { permissions: {
+    env: false,
+    read: "inherit"
+} }, async () => {
     foo();
 });
 "#,
@@ -2051,13 +2028,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-7.ts", {
-    permissions: {
-        read: [
-            "/tmp/with space"
-        ]
-    }
-}, async ()=>{
+Deno.test("file:///main.ts#3-7.ts", { permissions: { read: ["/tmp/with space"] } }, async () => {
     foo();
 });
 "#,
@@ -2078,13 +2049,7 @@ foo();
           specifier: "file:///README.md",
         },
         expected: vec![Expected {
-          source: r#"Deno.test("file:///README.md#3-7.ts", {
-    permissions: {
-        net: [
-            "example.com"
-        ]
-    }
-}, async ()=>{
+          source: r#"Deno.test("file:///README.md#3-7.ts", { permissions: { net: ["example.com"] } }, async () => {
     foo();
 });
 "#,
@@ -2112,7 +2077,7 @@ export class Quux {}
         },
         expected: vec![Expected {
           source: r#"import { type Bar, type Foo, Quux, useFoo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-6.ts", async ()=>{
+Deno.test("file:///main.ts#3-6.ts", async () => {
     useFoo();
 });
 "#,
@@ -2140,7 +2105,7 @@ export { null_ as null, dashed as "key-with-hyphens" };
         },
         expected: vec![Expected {
           source: r#"import { useFoo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-6.ts", async ()=>{
+Deno.test("file:///main.ts#3-6.ts", async () => {
     useFoo();
 });
 "#,
@@ -2163,7 +2128,7 @@ export { nullValue as null, dashed as "key-with-hyphens" } from "./deps.ts";
         },
         expected: vec![Expected {
           source: r#"import { useFoo } from "file:///main.ts";
-Deno.test("file:///main.ts#3-6.ts", async ()=>{
+Deno.test("file:///main.ts#3-6.ts", async () => {
     useFoo();
 });
 "#,
@@ -2192,7 +2157,7 @@ export const Foo = 1;
         },
         expected: vec![Expected {
           source: r#"import { Foo, doSomething } from "file:///main.ts";
-Deno.test("file:///main.ts#3-6.ts", async ()=>{
+Deno.test("file:///main.ts#3-6.ts", async () => {
     doSomething();
 });
 "#,
@@ -2224,7 +2189,7 @@ export function foo() {}
         expected: vec![
           Expected {
             source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#2-5.ts", async ()=>{
+Deno.test("file:///main.ts#2-5.ts", async () => {
     console.log("outside");
 });
 "#,
@@ -2233,7 +2198,7 @@ Deno.test("file:///main.ts#2-5.ts", async ()=>{
           },
           Expected {
             source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#9-12.ts", async ()=>{
+Deno.test("file:///main.ts#9-12.ts", async () => {
     console.log("inside blockquote");
 });
 "#,
@@ -2257,7 +2222,7 @@ export function foo() {}
         },
         expected: vec![Expected {
           source: r#"import { foo } from "file:///main.ts";
-Deno.test("file:///main.ts#2-5.ts", async ()=>{
+Deno.test("file:///main.ts#2-5.ts", async () => {
     console.log("nested");
 });
 "#,
@@ -2283,7 +2248,7 @@ export function bar() {}
         },
         expected: vec![Expected {
           source: r#"import { bar } from "file:///main.ts";
-Deno.test("file:///main.ts#2-8.ts", async ()=>{
+Deno.test("file:///main.ts#2-8.ts", async () => {
     const s = `
 > real content
 `;
@@ -2526,7 +2491,7 @@ export function add(first: number, second: number) {
         expected: vec![Expected {
           source: r#"import { add } from "file:///main.ts";
 // @ts-expect-error: can only add numbers
-add('1', '2');
+add("1", "2");
 "#,
           specifier: "file:///main.ts#3-7.ts",
           media_type: MediaType::TypeScript,
