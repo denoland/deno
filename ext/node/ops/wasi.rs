@@ -1265,7 +1265,13 @@ impl WasiContext {
       Ok(v) => v,
       Err(e) => return e,
     };
-    match filetime::set_file_handle_times(file_ref, Some(atime), Some(mtime)) {
+    #[allow(
+      deprecated,
+      reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
+    )]
+    let result =
+      filetime::set_file_handle_times(file_ref, Some(atime), Some(mtime));
+    match result {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
     }
@@ -1841,6 +1847,10 @@ impl WasiContext {
       Ok(v) => v,
       Err(e) => return e,
     };
+    #[allow(
+      deprecated,
+      reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
+    )]
     let result = if follow_symlinks {
       filetime::set_file_times(&resolved, atime, mtime)
     } else {
@@ -2265,6 +2275,10 @@ impl WasiContext {
 /// the WASI `_NOW` and absent-bit semantics. When neither the bit for the
 /// explicit time nor the `_NOW` bit is set for a given component, the
 /// existing time on the file is preserved.
+#[allow(
+  deprecated,
+  reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
+)]
 fn resolve_filestat_times_from_meta(
   meta: &std::fs::Metadata,
   atim_ns: u64,
