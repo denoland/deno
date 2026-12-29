@@ -138,10 +138,11 @@ impl Simd8<bool> {
                 0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80,
             ]);
             let m_input = self.base & bit_mask;
-            let mut tmp = m_input + m_input;
-            tmp = tmp + tmp;
-            tmp = tmp + tmp;
-            bytemuck::must_cast::<u8x16, wide::u16x8>(tmp).as_array_ref()[0] as u32
+            let tmp = m_input.pairwise_add(m_input);
+            let tmp = tmp.pairwise_add(tmp);
+            let tmp = tmp.pairwise_add(tmp);
+            let bytes = tmp.as_array_ref();
+            u16::from_le_bytes([bytes[0], bytes[1]]) as u32
         }
     }
   }
@@ -449,4 +450,27 @@ pick! {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn simd8_bool_to_bitmask_all_masks() {
+    for expected in 0u32..=0xFFFF {
+      let mut lanes = [0u8; 16];
+      for (i, lane) in lanes.iter_mut().enumerate() {
+        if (expected >> i) & 1 != 0 {
+          *lane = 0xFF;
+        }
+      }
+      let mask: Simd8<bool> = u8x16::new(lanes).into();
+      assert_eq!(
+        mask.to_bitmask(),
+        expected,
+        "mismatch for bitmask {expected:#06x}"
+      );
+    }
+  }
 }
