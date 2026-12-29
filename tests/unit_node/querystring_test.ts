@@ -49,3 +49,17 @@ Deno.test({
     );
   },
 });
+
+Deno.test({
+  name: "parse resets encoded flags between pairs",
+  fn() {
+    // A literal "%" plus non-ASCII in a later pair must not be decoded
+    // (and corrupted) just because an earlier pair was percent-encoded.
+    assertEquals(parse("a=%41&b=%€"), { a: "A", b: "%€" });
+    assertEquals(parse("%41=x&%€=y"), { A: "x", "%€": "y" });
+    assertEquals(parse("q=%41&discount=50%+€"), {
+      q: "A",
+      discount: "50% €",
+    });
+  },
+});
