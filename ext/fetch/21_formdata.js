@@ -11,7 +11,6 @@ const {
 } = core.loadExtScript("ext:deno_web/09_file.js");
 const {
   ArrayPrototypePush,
-  ArrayPrototypeSlice,
   ArrayPrototypeSplice,
   MapPrototypeGet,
   MapPrototypeHas,
@@ -346,25 +345,57 @@ function formDataToBlob(formData) {
   });
 }
 
-const QUOTE_CONTENT_PATTERN = new SafeRegExp(/^"([^"]*)"$/);
-
 /**
+ * Parses the parameters of a Content-Disposition header value. A quoted value
+ * can contain `;` and `=`, so the value is scanned instead of split on them.
  * @param {string} value
  * @returns {Map<string, string>}
  */
 function parseContentDisposition(value) {
   /** @type {Map<string, string>} */
   const params = new SafeMap();
-  // Forced to do so for some Map constructor param mismatch
-  const values = ArrayPrototypeSlice(StringPrototypeSplit(value, ";"), 1);
-  for (let i = 0; i < values.length; i++) {
-    const entries = StringPrototypeSplit(StringPrototypeTrim(values[i]), "=");
-    if (entries.length > 1) {
-      MapPrototypeSet(
-        params,
-        entries[0],
-        StringPrototypeReplace(entries[1], QUOTE_CONTENT_PATTERN, "$1"),
+  let i = StringPrototypeIndexOf(value, ";");
+  while (i !== -1) {
+    i++;
+    const equalsIndex = StringPrototypeIndexOf(value, "=", i);
+    const semicolonIndex = StringPrototypeIndexOf(value, ";", i);
+    if (
+      equalsIndex === -1 ||
+      (semicolonIndex !== -1 && semicolonIndex < equalsIndex)
+    ) {
+      // A parameter without a value.
+      i = semicolonIndex;
+      continue;
+    }
+
+    const name = StringPrototypeTrim(
+      StringPrototypeSlice(value, i, equalsIndex),
+    );
+    i = equalsIndex + 1;
+    while (value[i] === " " || value[i] === "\t") {
+      i++;
+    }
+
+    let paramValue;
+    if (value[i] === '"') {
+      const closingQuoteIndex = StringPrototypeIndexOf(value, '"', i + 1);
+      if (closingQuoteIndex === -1) {
+        paramValue = StringPrototypeSlice(value, i + 1);
+        i = -1;
+      } else {
+        paramValue = StringPrototypeSlice(value, i + 1, closingQuoteIndex);
+        i = StringPrototypeIndexOf(value, ";", closingQuoteIndex + 1);
+      }
+    } else {
+      const end = StringPrototypeIndexOf(value, ";", i);
+      paramValue = StringPrototypeTrim(
+        StringPrototypeSlice(value, i, end === -1 ? value.length : end),
       );
+      i = end;
+    }
+
+    if (name !== "") {
+      MapPrototypeSet(params, name, paramValue);
     }
   }
   return params;

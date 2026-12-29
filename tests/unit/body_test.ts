@@ -145,6 +145,23 @@ Deno.test(
   },
 );
 
+// FormData: names and filenames containing ";" and "=" roundtrip
+Deno.test(async function bodyMultipartFormDataSeparatorsInNamesRoundtrip() {
+  for (const name of ["sales;2026.txt", "sales=2026.txt", "a; b=c"]) {
+    const inFormData = new FormData();
+    inFormData.append(name, "hello");
+    inFormData.append("file", new File(["hello"], name));
+
+    const formData = await buildBody(inFormData).formData();
+    assertEquals([...formData.keys()], [name, "file"]);
+    assertEquals(formData.get(name), "hello");
+    const file = formData.get("file");
+    assert(file instanceof File);
+    assertEquals(file.name, name);
+    assertEquals(await file.text(), "hello");
+  }
+});
+
 Deno.test(async function bodyMultipartFormDataEmptyFilenameIsFile() {
   const boundary = "AaB03x";
   const payload = [
