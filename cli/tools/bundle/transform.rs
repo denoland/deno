@@ -1,8 +1,9 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 use deno_ast::oxc::allocator::Allocator;
-use deno_ast::oxc::ast::builder::AstBuilder;
 use deno_ast::oxc::ast::ast::Expression;
+use deno_ast::oxc::ast::ast::Program;
+use deno_ast::oxc::ast::builder::AstBuilder;
 use deno_ast::oxc::ast_visit::VisitMut;
 use deno_ast::oxc::ast_visit::walk_mut;
 
@@ -12,10 +13,14 @@ pub struct BundleImportMetaMainTransform<'a> {
 }
 
 impl<'a> BundleImportMetaMainTransform<'a> {
-  pub fn new(allocator: &'a Allocator, is_entrypoint: bool) -> Self {
+  pub fn new(
+    allocator: &'a Allocator,
+    program: &Program<'a>,
+    is_entrypoint: bool,
+  ) -> Self {
     Self {
       is_entrypoint,
-      ast_builder: AstBuilder::new(allocator),
+      ast_builder: AstBuilder::from_program(allocator, program),
     }
   }
 }

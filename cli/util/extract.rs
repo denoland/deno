@@ -289,11 +289,7 @@ fn extract_files_from_source_comments(
   let files = comments
     .iter()
     .filter(|comment| {
-      if !comment.is_block() || !comment_text(text, comment).starts_with('*') {
-        return false;
-      }
-
-      true
+      comment.is_block() && comment_text(text, comment).starts_with('*')
     })
     .flat_map(|comment| {
       extract_files_from_regex_blocks(
@@ -698,9 +694,7 @@ fn is_importable_binding_identifier(name: &str) -> bool {
 fn module_export_name_text(name: &ast::ModuleExportName) -> String {
   match name {
     ast::ModuleExportName::IdentifierName(ident) => ident.name.to_string(),
-    ast::ModuleExportName::IdentifierReference(ident) => {
-      ident.name.to_string()
-    }
+    ast::ModuleExportName::IdentifierReference(ident) => ident.name.to_string(),
     ast::ModuleExportName::StringLiteral(s) => {
       use deno_ast::JSStrExt;
       s.value.to_string_lossy()
@@ -773,7 +767,10 @@ impl<'a> Visit<'a> for ExportCollector {
     walk::walk_ts_global_declaration(self, decl);
   }
 
-  fn visit_export_declaration(&mut self, export_decl: &ast::ExportDeclaration<'a>) {
+  fn visit_export_declaration(
+    &mut self,
+    export_decl: &ast::ExportDeclaration<'a>,
+  ) {
     match &export_decl.declaration {
       ast::Declaration::ClassDeclaration(class) => {
         if let Some(id) = &class.id {
@@ -878,7 +875,11 @@ fn extract_sym_from_pat(pat: &ast::BindingPattern) -> Vec<String> {
         atoms.push(binding_ident.name.to_string());
       }
       ast::BindingPattern::ArrayPattern(array_pat) => {
-        for elem in array_pat.elements.iter().flatten() {
+        for elem in array_pat
+          .elements
+          .iter()
+          .filter_map(|elem| elem.as_binding_pattern())
+        {
           rec(elem, atoms);
         }
         if let Some(rest) = &array_pat.rest {
@@ -1081,7 +1082,8 @@ fn compose_pseudo_file_text(
   // skip over the hashbang
   let mut last_end = program.hashbang.as_ref().map(|h| h.span.end).unwrap_or(0);
   for directive in &program.directives {
-    stmts.push(text[last_end as usize..directive.span.end as usize].to_string());
+    stmts
+      .push(text[last_end as usize..directive.span.end as usize].to_string());
     last_end = directive.span.end;
   }
 
@@ -1108,7 +1110,9 @@ fn compose_pseudo_file_text(
             span_text(export_decl.declaration.span())
           ));
         }
-        ast::ModuleDeclaration::ExportDefaultDeclaration(export_default_decl) => {
+        ast::ModuleDeclaration::ExportDefaultDeclaration(
+          export_default_decl,
+        ) => {
           let decl = &export_default_decl.declaration;
           let stmt = match decl {
             ast::ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => {
@@ -2564,9 +2568,7 @@ add('1', '2');
     assert!(is_importable_binding_identifier("async"));
     assert!(!is_importable_binding_identifier("null"));
     assert!(!is_importable_binding_identifier("default"));
-    assert!(!is_importable_binding_identifier(
-      "key-with-hyphens"
-    ));
+    assert!(!is_importable_binding_identifier("key-with-hyphens"));
     assert!(!is_importable_binding_identifier("with spaces"));
     assert!(!is_importable_binding_identifier(""));
   }

@@ -2428,10 +2428,6 @@ impl DenoPluginHandler {
   ) -> Result<String, BundleLoadError> {
     let graph = module_graph_container.graph();
     let allocator = deno_ast::oxc::allocator::Allocator::default();
-    let mut transform = transform::BundleImportMetaMainTransform::new(
-      &allocator,
-      graph.roots.contains(specifier) || resolved_roots.contains(specifier),
-    );
     // A CJS module imported from ESM reaches us as an ESM facade the module
     // loader generated (`import { createRequire } ...; export default mod;`).
     // Parsing that under `MediaType::Cjs` forces script mode (see
@@ -2456,6 +2452,11 @@ impl DenoPluginHandler {
     )?;
     {
       use deno_ast::oxc::ast_visit::VisitMut;
+      let mut transform = transform::BundleImportMetaMainTransform::new(
+        &allocator,
+        parsed_source.program(),
+        graph.roots.contains(specifier) || resolved_roots.contains(specifier),
+      );
       transform.visit_program(parsed_source.program_mut());
     }
     let code = deno_ast::emit(

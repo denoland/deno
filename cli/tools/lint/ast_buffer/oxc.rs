@@ -1463,7 +1463,7 @@ impl Serializer<'_> {
           .elements
           .iter()
           .map(|elem| {
-            elem.as_ref().map_or(NodeRef(0), |pat| {
+            elem.as_binding_pattern().map_or(NodeRef(0), |pat| {
               self.serialize_binding_pattern(pat, None, false, None)
             })
           })
@@ -1569,9 +1569,11 @@ impl Serializer<'_> {
           .elements
           .iter()
           .map(|elem| {
-            elem.as_ref().map_or(NodeRef(0), |elem| {
-              self.serialize_assign_target_maybe_default(elem)
-            })
+            elem
+              .as_assignment_target_maybe_default()
+              .map_or(NodeRef(0), |elem| {
+                self.serialize_assign_target_maybe_default(elem)
+              })
           })
           .collect::<Vec<_>>();
         if let Some(rest) = &node.rest {
@@ -2256,66 +2258,82 @@ impl Serializer<'_> {
       ObjectPropertyKind::SpreadProperty(spread) => {
         return self.serialize_spread(spread);
       }
+      ObjectPropertyKind::MethodProperty(method) => {
+        return self.serialize_object_method_prop(method);
+      }
       ObjectPropertyKind::ObjectProperty(prop) => prop,
     };
 
-    let mut computed = false;
-    let mut kind = TsEstreePropertyKind::Init;
-
-    let (key, value) = if prop.shorthand {
+    let (computed, key, value) = if prop.shorthand {
       let key = self.serialize_prop_key(&prop.key);
       let value = self.serialize_expr(&prop.value);
-      (key, value)
-    } else if prop.kind == PropertyKind::Get || prop.kind == PropertyKind::Set {
-      let key = self.serialize_prop_key(&prop.key);
-      // swc synthesized a function expression spanning the whole property
-      let value = match &prop.value {
-        Expression::FunctionExpression(func) => {
-          let (params, return_type) = if prop.kind == PropertyKind::Get {
-            kind = TsEstreePropertyKind::Get;
-            (vec![], self.maybe_serialize_ts_type_ann(&func.return_type))
-          } else {
-            kind = TsEstreePropertyKind::Set;
-            (self.serialize_params(&func.params, None, true), None)
-          };
-          let body =
-            func.body.as_ref().map(|body| self.serialize_fn_body(body));
-          self.ctx.write_fn_expr(
-            &prop.span,
-            false,
-            false,
-            None,
-            None,
-            params,
-            return_type,
-            body,
-          )
-        }
-        value => self.serialize_expr(value),
-      };
-      (key, value)
-    } else if prop.method {
-      let key = self.serialize_prop_key(&prop.key);
-      let value = match &prop.value {
-        // swc's function spanned the whole method
-        Expression::FunctionExpression(func) => {
-          self.serialize_fn_expr_with_span(func, &prop.span)
-        }
-        value => self.serialize_expr(value),
-      };
-      (key, value)
+      (false, key, value)
     } else {
-      computed = prop.key.is_computed();
+      let computed = prop.key.is_computed();
       let key = self.serialize_prop_key(&prop.key);
       let value = self.serialize_expr(&prop.value);
-      (key, value)
+      (computed, key, value)
     };
 
     self.ctx.write_property(
       &prop.span,
       prop.shorthand,
       computed,
-      prop.method,
+      false,
+      TsEstreePropertyKind::Init,
+      key,
+      value,
+    )
+  }
+
+  fn serialize_object_method_prop(
+    &mut self,
+    prop: &ObjectMethodProperty,
+  ) -> NodeRef {
+    let key = self.serialize_prop_key(&prop.key);
+    let func = &prop.value;
+    let (kind, value) = match prop.kind {
+      ObjectMethodKind::Get | ObjectMethodKind::Set => {
+        // swc synthesized a function expression spanning the whole property
+        let (kind, params, return_type) = if prop.kind == ObjectMethodKind::Get
+        {
+          (
+            TsEstreePropertyKind::Get,
+            vec![],
+            self.maybe_serialize_ts_type_ann(&func.return_type),
+          )
+        } else {
+          (
+            TsEstreePropertyKind::Set,
+            self.serialize_params(&func.params, None, true),
+            None,
+          )
+        };
+        let body = func.body.as_ref().map(|body| self.serialize_fn_body(body));
+        let value = self.ctx.write_fn_expr(
+          &prop.span,
+          false,
+          false,
+          None,
+          None,
+          params,
+          return_type,
+          body,
+        );
+        (kind, value)
+      }
+      // swc's function spanned the whole method
+      ObjectMethodKind::Method => (
+        TsEstreePropertyKind::Init,
+        self.serialize_fn_expr_with_span(func, &prop.span),
+      ),
+    };
+
+    self.ctx.write_property(
+      &prop.span,
+      false,
+      false,
+      prop.kind == ObjectMethodKind::Method,
       kind,
       key,
       value,

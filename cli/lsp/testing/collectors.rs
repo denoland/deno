@@ -158,7 +158,9 @@ pub(crate) fn parse_test_context_param(
 }
 
 /// Gets the name from a template literal with only a single quasi.
-pub(crate) fn tpl_single_quasi_raw(tpl: &ast::TemplateLiteral) -> Option<String> {
+pub(crate) fn tpl_single_quasi_raw(
+  tpl: &ast::TemplateLiteral,
+) -> Option<String> {
   if tpl.quasis.len() == 1 {
     Some(tpl.quasis[0].value.raw.to_string())
   } else {
@@ -168,7 +170,7 @@ pub(crate) fn tpl_single_quasi_raw(tpl: &ast::TemplateLiteral) -> Option<String>
 
 /// Whether the property is a plain `key: value` property.
 pub(crate) fn is_key_value_prop(prop: &ast::ObjectProperty) -> bool {
-  prop.kind == ast::PropertyKind::Init && !prop.method && !prop.shorthand
+  !prop.shorthand
 }
 
 fn visit_call_expr(
@@ -229,10 +231,20 @@ fn visit_call_expr(
           return;
         }
         for prop in &obj_lit.properties {
-          let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
-            continue;
+          let prop = match prop {
+            ast::ObjectPropertyKind::ObjectProperty(prop) => prop,
+            ast::ObjectPropertyKind::MethodProperty(method) => {
+              if method.kind != ast::ObjectMethodKind::Method
+                || ident_key_name(&method.key) != Some("fn")
+              {
+                continue;
+              }
+              visit_fn(&method.value, &id, text_info, test_module, is_describe);
+              break;
+            }
+            ast::ObjectPropertyKind::SpreadProperty(_) => continue,
           };
-          if prop.shorthand || prop.kind != ast::PropertyKind::Init {
+          if prop.shorthand {
             continue;
           }
           let Some(sym) = ident_key_name(&prop.key) else {
@@ -240,13 +252,6 @@ fn visit_call_expr(
           };
           if sym != "fn" {
             continue;
-          }
-          if prop.method {
-            if let ast::Expression::FunctionExpression(function) = &prop.value
-            {
-              visit_fn(function, &id, text_info, test_module, is_describe);
-            }
-            break;
           }
           match &prop.value {
             ast::Expression::ArrowFunctionExpression(arrow_expr) => {
@@ -464,7 +469,8 @@ impl<'a> Visit<'a> for TestStepCollector<'_> {
             if ident.name != test_context.as_str() {
               continue;
             }
-            let ast::BindingPattern::ObjectPattern(object_pat) = &decl.id else {
+            let ast::BindingPattern::ObjectPattern(object_pat) = &decl.id
+            else {
               continue;
             };
 
@@ -560,7 +566,10 @@ impl<'b> Visit<'b> for TestCollector<'b> {
     );
   }
 
-  fn visit_variable_declaration(&mut self, node: &ast::VariableDeclaration<'b>) {
+  fn visit_variable_declaration(
+    &mut self,
+    node: &ast::VariableDeclaration<'b>,
+  ) {
     for decl in &node.declarations {
       let Some(init) = &decl.init else { continue };
 

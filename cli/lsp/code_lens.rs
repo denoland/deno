@@ -107,19 +107,22 @@ fn find_test_fn_body<'b, 'a>(
   match arg_expr(node.arguments.first()) {
     Some(ast::Expression::ObjectExpression(obj_lit)) => {
       for prop in &obj_lit.properties {
-        let ast::ObjectPropertyKind::ObjectProperty(prop) = prop else {
-          continue;
+        let prop = match prop {
+          ast::ObjectPropertyKind::ObjectProperty(prop) => prop,
+          ast::ObjectPropertyKind::MethodProperty(method) => {
+            if method.kind == ast::ObjectMethodKind::Method
+              && ident_key_name(&method.key) == Some("fn")
+            {
+              return Some(TestFnBody::Fn(&method.value));
+            }
+            continue;
+          }
+          ast::ObjectPropertyKind::SpreadProperty(_) => continue,
         };
-        if prop.shorthand || prop.kind != ast::PropertyKind::Init {
+        if prop.shorthand {
           continue;
         }
         if ident_key_name(&prop.key) != Some("fn") {
-          continue;
-        }
-        if prop.method {
-          if let ast::Expression::FunctionExpression(function) = &prop.value {
-            return Some(TestFnBody::Fn(function));
-          }
           continue;
         }
         match &prop.value {
@@ -752,10 +755,8 @@ mod tests {
       },
     )
     .unwrap();
-    let mut collector = DenoTestCollector::new(
-      specifier,
-      parsed_module.text_info_lazy().clone(),
-    );
+    let mut collector =
+      DenoTestCollector::new(specifier, parsed_module.text_info_lazy().clone());
     collector.visit_program(parsed_module.program());
     assert_eq!(
       collector.take(),
@@ -1276,10 +1277,8 @@ mod tests {
       },
     )
     .unwrap();
-    let mut collector = DenoTestCollector::new(
-      specifier,
-      parsed_module.text_info_lazy().clone(),
-    );
+    let mut collector =
+      DenoTestCollector::new(specifier, parsed_module.text_info_lazy().clone());
     collector.visit_program(parsed_module.program());
     collector.take()
   }

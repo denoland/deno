@@ -180,10 +180,7 @@ impl<'a> TestCodeActionCollector<'a> {
       let ast::ObjectPropertyKind::ObjectProperty(key_value_prop) = prop else {
         continue;
       };
-      if key_value_prop.kind != ast::PropertyKind::Init
-        || key_value_prop.method
-        || key_value_prop.shorthand
-      {
+      if key_value_prop.shorthand {
         continue;
       }
       if !prop_name_matches(&key_value_prop.key, kind.property_name()) {
