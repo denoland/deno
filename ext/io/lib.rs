@@ -1384,6 +1384,10 @@ impl crate::fs::File for StdFileResourceInner {
       .await
   }
 
+  #[allow(
+    deprecated,
+    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
+  )]
   fn utime_sync(
     self: Rc<Self>,
     atime_secs: i64,
@@ -1399,6 +1403,10 @@ impl crate::fs::File for StdFileResourceInner {
       Ok(())
     })
   }
+  #[allow(
+    deprecated,
+    reason = "filetime is deprecated on rust >= 1.99; migrating to std::fs::set_times is a separate change"
+  )]
   async fn utime_async(
     self: Rc<Self>,
     atime_secs: i64,
