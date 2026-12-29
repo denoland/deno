@@ -6,10 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
-use super::lexer;
-use super::lexer::LexError;
-use super::lexer::Token;
-use super::lexer::Word;
 use deno_core::anyhow::Context as _;
 use deno_core::error::AnyError;
 use deno_core::parking_lot::Mutex;
@@ -37,6 +33,10 @@ use rustyline_derive::Helper;
 use rustyline_derive::Hinter;
 
 use super::channel::RustylineSyncMessageSender;
+use super::lexer;
+use super::lexer::LexError;
+use super::lexer::Token;
+use super::lexer::Word;
 use crate::cdp;
 use crate::colors;
 

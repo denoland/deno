@@ -220,10 +220,15 @@ fn run_exec_time(
 fn rlib_size(target_dir: &std::path::Path, prefix: &str) -> i64 {
   let mut size = 0;
   let mut seen = std::collections::HashSet::new();
-  for entry in std::fs::read_dir(target_dir.join("deps")).unwrap() {
-    let entry = entry.unwrap();
-    let os_str = entry.file_name();
-    let name = os_str.to_str().unwrap();
+  // rlibs are in `deps/` with the old cargo build-dir layout and in
+  // `build/<pkg>/<hash>/out/` with the new one (default since cargo 1.100).
+  for entry in walkdir::WalkDir::new(target_dir) {
+    let Ok(entry) = entry else {
+      continue;
+    };
+    let Some(name) = entry.file_name().to_str() else {
+      continue;
+    };
     if name.starts_with(prefix) && name.ends_with(".rlib") {
       let start = name.split('-').next().unwrap().to_string();
       if seen.contains(&start) {
@@ -253,10 +258,10 @@ fn get_binary_sizes(target_dir: &Path) -> Result<HashMap<String, i64>> {
     test_util::deno_exe_path().as_path().metadata()?.len() as i64,
   );
 
-  // add up size for everything in target/release/deps/libswc*
-  let swc_size = rlib_size(target_dir, "libswc");
-  println!("swc {swc_size} bytes");
-  sizes.insert("swc_rlib".to_string(), swc_size);
+  // add up size for every oxc rlib
+  let oxc_size = rlib_size(target_dir, "liboxc");
+  println!("oxc {oxc_size} bytes");
+  sizes.insert("oxc_rlib".to_string(), oxc_size);
 
   let v8_size = rlib_size(target_dir, "libv8");
   println!("v8 {v8_size} bytes");
