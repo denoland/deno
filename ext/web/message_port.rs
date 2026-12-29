@@ -73,6 +73,28 @@ fn note_message_port_received() {
   QUEUED_MESSAGE_PORT_MESSAGES.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// Decrements `counter` unless Drop already cleared it to 0.
+/// Returns true when this call performed the decrement.
+fn rollback_queued_if_open(counter: &AtomicUsize) -> bool {
+  loop {
+    let current = counter.load(Ordering::SeqCst);
+    if current == 0 {
+      return false;
+    }
+    if counter
+      .compare_exchange(
+        current,
+        current - 1,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+      )
+      .is_ok()
+    {
+      return true;
+    }
+  }
+}
+
 pub struct MessagePort {
   pub rx: RefCell<UnboundedReceiver<MessagePortMessage>>,
   pub tx: RefCell<Option<UnboundedSender<MessagePortMessage>>>,
@@ -114,8 +136,12 @@ impl MessagePort {
       self.peer_inbound_queued.fetch_add(1, Ordering::SeqCst);
       note_message_port_queued();
       if tx.send((data, transferables)).is_err() {
-        self.peer_inbound_queued.fetch_sub(1, Ordering::SeqCst);
-        note_message_port_received();
+        // Drop closes the inbound receiver, then swaps the peer inbound
+        // count to 0 and subtracts leftover. If that swap already included
+        // this increment, rolling back would wrap the process-wide counter.
+        if rollback_queued_if_open(&self.peer_inbound_queued) {
+          note_message_port_received();
+        }
       }
     }
   }
@@ -205,6 +231,13 @@ impl MessagePort {
 
 impl Drop for MessagePort {
   fn drop(&mut self) {
+    // Close the inbound path before subtracting leftover counts. A peer send
+    // that races with this drop then fails instead of enqueueing a message
+    // that nobody will receive.
+    let (_closed_tx, closed_rx) = unbounded_channel();
+    drop(_closed_tx);
+    drop(std::mem::replace(self.rx.get_mut(), closed_rx));
+
     // A closed or discarded port may still hold unread messages. Drop them
     // from the process-wide queue so idle exit is not blocked forever.
     let leftover = self.inbound_queued.swap(0, Ordering::SeqCst);
@@ -499,4 +532,98 @@ pub fn op_message_port_post_message_raw(
   let detached = DetachedBuffer::from_v8slice(data.into_parts());
   resource.port.send_raw(detached);
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Mutex;
+  use std::thread;
+
+  use super::*;
+
+  static QUEUE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+  fn test_buffer() -> DetachedBuffer {
+    crate::ensure_v8_initialized_for_test();
+
+    thread_local! {
+      static ISOLATE: std::cell::RefCell<deno_core::v8::OwnedIsolate> =
+        std::cell::RefCell::new(deno_core::v8::Isolate::new(Default::default()));
+    }
+
+    ISOLATE.with(|isolate| {
+      let mut isolate = isolate.borrow_mut();
+      // SAFETY: the backing store is valid for a zero-length test payload, and
+      // the thread-local isolate stays alive for the rest of the test process.
+      unsafe {
+        let store =
+          deno_core::v8::ArrayBuffer::new_backing_store(&mut isolate, 0);
+        let slice =
+          deno_core::serde_v8::V8Slice::<u8>::from_parts(store.into(), 0..0);
+        DetachedBuffer::from_v8slice(slice)
+      }
+    })
+  }
+
+  fn drain_one(port: &MessagePort) -> bool {
+    port.rx.borrow_mut().try_recv().is_ok()
+  }
+
+  #[test]
+  fn leftover_drop_clears_unread_queue_count() {
+    let _guard = QUEUE_TEST_LOCK.lock().unwrap();
+    assert_eq!(queued_message_port_messages(), 0);
+
+    let (port1, port2) = create_entangled_message_port();
+    port1.send_raw(test_buffer());
+    assert_eq!(queued_message_port_messages(), 1);
+    drop(port1);
+    drop(port2);
+    assert_eq!(queued_message_port_messages(), 0);
+  }
+
+  #[test]
+  fn send_after_peer_drop_does_not_raise_queue_count() {
+    let _guard = QUEUE_TEST_LOCK.lock().unwrap();
+    assert_eq!(queued_message_port_messages(), 0);
+
+    let (port1, port2) = create_entangled_message_port();
+    drop(port2);
+    port1.send_raw(test_buffer());
+    assert_eq!(queued_message_port_messages(), 0);
+    drop(port1);
+    assert_eq!(queued_message_port_messages(), 0);
+  }
+
+  #[test]
+  fn close_drop_races_peer_send_without_sticking_or_wrapping() {
+    let _guard = QUEUE_TEST_LOCK.lock().unwrap();
+    assert_eq!(queued_message_port_messages(), 0);
+
+    for _ in 0..2_000 {
+      let (port1, port2) = create_entangled_message_port();
+      let sender = thread::spawn(move || {
+        port1.send_raw(test_buffer());
+        port1
+      });
+      drop(port2);
+      let port1 = sender.join().unwrap();
+      drop(port1);
+      assert_eq!(queued_message_port_messages(), 0);
+    }
+  }
+
+  #[test]
+  fn receive_then_drop_clears_queue_count() {
+    let _guard = QUEUE_TEST_LOCK.lock().unwrap();
+    assert_eq!(queued_message_port_messages(), 0);
+
+    let (port1, port2) = create_entangled_message_port();
+    port1.send_raw(test_buffer());
+    assert!(drain_one(&port2));
+    port2.note_received();
+    drop(port1);
+    drop(port2);
+    assert_eq!(queued_message_port_messages(), 0);
+  }
 }
