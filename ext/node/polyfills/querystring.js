@@ -183,6 +183,7 @@ function parse(
           return obj;
         }
         key = value = "";
+        keyEncoded = valEncoded = customDecode;
         encodeCheck = 0;
         lastPos = i + 1;
         sepIdx = eqIdx = 0;
