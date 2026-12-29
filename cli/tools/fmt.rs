@@ -384,7 +384,7 @@ fn format_markdown(
               dprint_plugin_typescript::FormatTextOptions {
                 path: &fake_filename,
                 extension: None,
-                text: &text,
+                text,
                 config: &codeblock_config,
                 external_formatter: Some(
                   &create_external_formatter_for_typescript(unstable_options),
@@ -562,7 +562,7 @@ fn format_markup_embedded(
         dprint_plugin_typescript::FormatTextOptions {
           path: &path,
           extension: Some(ext),
-          text: &text,
+          text,
           config: &typescript_config,
           external_formatter: Some(&create_external_formatter_for_typescript(
             unstable_options,
@@ -881,7 +881,10 @@ pub fn format_parsed_source(
   let specifier = parsed_source.specifier();
   let file_path = deno_path_util::url_to_file_path(specifier)
     .unwrap_or_else(|_| PathBuf::from(specifier.path()));
-  let ext = parsed_source.media_type().as_ts_extension().trim_start_matches('.');
+  let ext = parsed_source
+    .media_type()
+    .as_ts_extension()
+    .trim_start_matches('.');
   Ok(dprint_plugin_typescript::format_text(
     dprint_plugin_typescript::FormatTextOptions {
       path: &file_path,

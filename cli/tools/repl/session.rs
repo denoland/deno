@@ -72,7 +72,10 @@ fn comment_source_to_position_range(
   // they don't have quotes
   let padding = if is_jsx_import_source { 0 } else { 1 };
   PositionRange {
-    start: Position::from_byte_pos(comment_start + m.start() - padding, text_info),
+    start: Position::from_byte_pos(
+      comment_start + m.start() - padding,
+      text_info,
+    ),
     end: Position::from_byte_pos(comment_start + m.end() + padding, text_info),
   }
 }
@@ -571,7 +574,7 @@ impl ReplSession {
     let wrapped_line = if line.trim_start().starts_with('{')
       && !line.trim_end().ends_with(';')
     {
-      format!("({})", &line)
+      format!("({})", line)
     } else {
       line.to_string()
     };
@@ -926,14 +929,14 @@ impl ReplSession {
         self
           .resolver
           .resolve(
-            &specifier,
+            specifier,
             &self.referrer,
             deno_graph::Position::zeroed(),
             ResolutionMode::Import,
             NodeResolutionKind::Execution,
           )
           .ok()
-          .or_else(|| ModuleSpecifier::parse(&specifier).ok())
+          .or_else(|| ModuleSpecifier::parse(specifier).ok())
       })
       .collect::<Vec<_>>();
 
@@ -1006,7 +1009,10 @@ fn string_lit_lossy(lit: &oxc_ast::StringLiteral) -> String {
 impl<'a> Visit<'a> for ImportCollector {
   // note: like the swc implementation, this intentionally does not visit
   // inside of call expressions and module declarations
-  fn visit_call_expression(&mut self, _call_expr: &oxc_ast::CallExpression<'a>) {
+  fn visit_call_expression(
+    &mut self,
+    _call_expr: &oxc_ast::CallExpression<'a>,
+  ) {
   }
 
   fn visit_import_expression(

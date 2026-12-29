@@ -95,6 +95,7 @@ impl std::fmt::Debug for ApiError {
 
 impl std::error::Error for ApiError {}
 
+#[allow(clippy::result_large_err, reason = "TODO: investigate")]
 pub async fn parse_response<T: DeserializeOwned>(
   response: http::Response<deno_fetch::ResBody>,
 ) -> Result<T, ApiError> {

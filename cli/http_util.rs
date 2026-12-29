@@ -303,6 +303,7 @@ impl HttpClient {
     ))
   }
 
+  #[allow(clippy::result_large_err, reason = "TODO: investigate")]
   pub async fn send(
     &self,
     url: &Url,

@@ -8,8 +8,8 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use deno_ast::oxc::span::Span;
 use deno_ast::SourceTextInfo;
+use deno_ast::oxc::span::Span;
 use deno_core::ModuleSpecifier;
 use deno_core::anyhow::anyhow;
 use deno_core::error::AnyError;
@@ -1209,7 +1209,7 @@ pub fn prepend_whitespace(
       .find_map(|(i, c)| (!c.is_whitespace()).then_some(i))
       .unwrap_or(0);
     let whitespace = &line[0..whitespace_end];
-    format!("{}{}", &whitespace, content)
+    format!("{}{}", whitespace, content)
   } else {
     content
   }
