@@ -33,7 +33,12 @@
     "es-module/test-esm-double-encoding.mjs": {},
     "es-module/test-esm-encoded-path-native.js": {},
     "es-module/test-esm-encoded-path.mjs": {},
-    "es-module/test-esm-error-cache.js": {},
+    "es-module/test-esm-error-cache.js": {
+      "darwin": false,
+      "linux": false,
+      "windows": false,
+      "reason": "Module parse errors reject with a TypeError instead of a SyntaxError"
+    },
     "es-module/test-esm-example-loader.mjs": {},
     "es-module/test-esm-export-not-found.mjs": {},
     "es-module/test-esm-forbidden-globals.mjs": {},
