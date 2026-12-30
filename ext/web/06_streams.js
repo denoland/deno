@@ -565,8 +565,8 @@ const _defaultWriteAlgorithm = noopAsync;
 const _defaultCloseAlgorithm = noopAsync;
 const _defaultAbortAlgorithm = noopAsync;
 // Pull algorithms may return undefined instead of a promise to signal
-// synchronous completion; callPullIfNeeded then runs its "upon
-// fulfillment" steps synchronously with no promise or microtask hop.
+// synchronous completion; callPullIfNeeded then attaches its "upon
+// fulfillment" steps to a shared resolved promise instead of a new one.
 const _defaultPullAlgorithm = noop;
 const _defaultFlushAlgorithm = noopAsync;
 const _defaultCancelAlgorithm = noopAsync;
@@ -1665,17 +1665,6 @@ function readableByteStreamControllerCallPullIfNeeded(controller) {
   controller[_pulling] = true;
   /** @type {Promise<void>} */
   const pullPromise = controller[_pullAlgorithm](controller);
-  if (pullPromise === undefined) {
-    // See readableStreamDefaultControllerCallPullIfNeeded: synchronous
-    // internal pull algorithms return undefined and run the "upon
-    // fulfillment" steps synchronously.
-    controller[_pulling] = false;
-    if (controller[_pullAgain]) {
-      controller[_pullAgain] = false;
-      readableByteStreamControllerCallPullIfNeeded(controller);
-    }
-    return;
-  }
   // See readableStreamDefaultControllerCallPullIfNeeded: reaction handlers
   // are created once per controller instead of per pull.
   if (controller[_onPullFulfilled] === undefined) {
@@ -1697,6 +1686,12 @@ function readableByteStreamControllerCallPullIfNeeded(controller) {
         rethrowAssertionErrorRejection(err);
       }
     };
+  }
+  if (pullPromise === undefined) {
+    // See readableStreamDefaultControllerCallPullIfNeeded: a synchronous
+    // pull still runs its "upon fulfillment" steps in a microtask.
+    PromisePrototypeThen(resolvedPromise(), controller[_onPullFulfilled]);
+    return;
   }
   PromisePrototypeThen(
     pullPromise,
@@ -2154,21 +2149,6 @@ function readableStreamDefaultControllerCallPullIfNeeded(controller) {
   assert(controller[_pullAgain] === false);
   controller[_pulling] = true;
   const pullPromise = controller[_pullAlgorithm](controller);
-  if (pullPromise === undefined) {
-    // The pull algorithm completed synchronously (internal algorithms
-    // signal this by returning undefined instead of a resolved promise),
-    // so the "upon fulfillment" steps run synchronously too: no promise,
-    // no reaction, no microtask hop. The recursive call re-checks
-    // shouldCallPull exactly like the async reaction would; termination
-    // is guaranteed because each internal algorithm guards re-entry (the
-    // tee reading flag, closeRequested for one-shot sources).
-    controller[_pulling] = false;
-    if (controller[_pullAgain] === true) {
-      controller[_pullAgain] = false;
-      readableStreamDefaultControllerCallPullIfNeeded(controller);
-    }
-    return;
-  }
   // The reaction handlers are created once per controller (lazily, so
   // never-pulled streams don't pay for them) instead of per pull. They
   // include the assertion-rethrow wrapping that uponPromise() would
@@ -2192,6 +2172,16 @@ function readableStreamDefaultControllerCallPullIfNeeded(controller) {
         rethrowAssertionErrorRejection(err);
       }
     };
+  }
+  if (pullPromise === undefined) {
+    // The pull algorithm completed synchronously. Internal algorithms
+    // signal this when they return undefined instead of a resolved promise.
+    // The "upon fulfillment" steps must still run in a microtask, as the
+    // spec requires. If they run synchronously, a tee branch can pull again
+    // before the source handles a rejected pull, and then reads a chunk
+    // that the source error must discard (denoland/deno#37322).
+    PromisePrototypeThen(resolvedPromise(), controller[_onPullFulfilled]);
+    return;
   }
   PromisePrototypeThen(
     pullPromise,
