@@ -197,9 +197,11 @@ async fn generate_doc_nodes_for_builtin_types(
       },
     )
     .await;
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
   let doc_parser = doc::DocParser::new(
     &graph,
     parser,
+    &allocator,
     &roots,
     doc::DocParserOptions {
       diagnostics: false,
@@ -299,9 +301,11 @@ pub async fn doc(
         !markdown_urls.contains(s) && !markdown_urls.contains(graph.resolve(s))
       });
 
+      let allocator = deno_ast::oxc::allocator::Allocator::default();
       let doc_parser = doc::DocParser::new(
         &graph,
         &capturing_parser,
+        &allocator,
         &module_specifiers,
         doc::DocParserOptions {
           private: doc_flags.private,

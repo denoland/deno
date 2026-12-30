@@ -161,14 +161,18 @@ fn analyze_cjs_live<'a>(
   media_type: MediaType,
   source: Cow<'a, str>,
 ) -> Result<CjsAnalysis<'a>, JsErrorBox> {
-  let parsed = deno_ast::parse_program(deno_ast::ParseParams {
-    specifier: specifier.clone(),
-    text: source.to_string().into(),
-    media_type,
-    capture_tokens: true,
-    scope_analysis: false,
-    maybe_syntax: None,
-  })
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let parsed = deno_ast::parse_program(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: specifier.clone(),
+      text: source.to_string().into(),
+      media_type,
+      capture_tokens: true,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )
   .map_err(JsErrorBox::from_err)?;
   let is_script = parsed.compute_is_script();
   let is_cjs = cjs_tracker

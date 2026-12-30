@@ -2346,8 +2346,6 @@ where
 
 #[cfg(test)]
 mod tests {
-  use deno_graph::ast::ParsedSourceStore;
-
   use super::*;
 
   #[tokio::test]
@@ -2361,10 +2359,13 @@ mod tests {
     let specifier = ModuleSpecifier::parse("file:///a.js").unwrap();
     let source = "const a = 'hello';";
     let parsed_source_cache = Arc::new(ParsedSourceCache::default());
-    let parsed_source = parsed_source_cache
-      .remove_or_parse_module(&specifier, MediaType::JavaScript, source.into())
+    parsed_source_cache
+      .parse_and_analyze_module(
+        &specifier,
+        MediaType::JavaScript,
+        source.into(),
+      )
       .unwrap();
-    parsed_source_cache.set_parsed_source(specifier, parsed_source);
 
     assert_eq!(parsed_source_cache.len(), 1);
     assert!(tracker.cleanup_task_handle.lock().is_none());

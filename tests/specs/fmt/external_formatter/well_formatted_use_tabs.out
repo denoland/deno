@@ -34,9 +34,9 @@ nestedCssString = tw`
   animate-pulse
   border-red
   ${css`
-	background-color: blue;
-	border-radius: 4px;
-`}
+		background-color: blue;
+		border-radius: 4px;
+	`}
 `;
 
 htmlString = html`

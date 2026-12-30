@@ -1,0 +1,5 @@
+{
+  "args": "run --reload --check ts_syntax_error.ts",
+  "output": "ts_syntax_error.ts.out",
+  "exitCode": 1
+}

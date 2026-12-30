@@ -1,1 +1,1 @@
-{"version":3,"sources":["file:///b.ts"],"sourcesContent":["export const b = \"b\";\n"],"names":[],"mappings":"AAAA,OAAO,MAAM,IAAI,IAAI"}
+{"version":3,"names":[],"sources":["file:///b.ts"],"sourcesContent":["export const b = \"b\";\n"],"mappings":"AAAA,OAAO,MAAM,IAAI"}

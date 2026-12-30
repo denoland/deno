@@ -75,17 +75,22 @@ pub fn maybe_transpile_source(
 ) -> Result<(ModuleCodeString, Option<SourceMapData>), JsErrorBox> {
   let media_type = MediaType::TypeScript;
 
-  let parsed = deno_ast::parse_module(ParseParams {
-    specifier: Url::parse(&specifier).unwrap(),
-    text: source.as_str().into(),
-    media_type,
-    capture_tokens: false,
-    scope_analysis: false,
-    maybe_syntax: None,
-  })
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let mut parsed = deno_ast::parse_module(
+    &allocator,
+    ParseParams {
+      specifier: Url::parse(&specifier).unwrap(),
+      text: source.as_str().into(),
+      media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )
   .map_err(JsErrorBox::from_err)?;
   let transpiled_source = parsed
     .transpile(
+      &allocator,
       &deno_ast::TranspileOptions {
         imports_not_used_as_values: deno_ast::ImportsNotUsedAsValues::Remove,
         ..Default::default()
@@ -99,8 +104,7 @@ pub fn maybe_transpile_source(
         ..Default::default()
       },
     )
-    .map_err(JsErrorBox::from_err)?
-    .into_source();
+    .map_err(JsErrorBox::from_err)?;
   Ok((
     transpiled_source.text.into(),
     transpiled_source.source_map.map(|s| s.into_bytes().into()),

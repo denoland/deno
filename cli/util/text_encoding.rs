@@ -11,6 +11,29 @@ use deno_error::JsErrorBox;
 use text_lines::LineAndColumnIndex;
 use text_size::TextSize;
 
+/// Converts a `deno_graph::Position` (0-indexed line and UTF-16 column) to a
+/// byte index in the text.
+pub fn position_to_byte_index(
+  text_info: &deno_ast::SourceTextInfo,
+  position: &deno_graph::Position,
+) -> usize {
+  let line_count = text_info.lines_count();
+  if position.line >= line_count {
+    return text_info.text_str().len();
+  }
+  let line_start = text_info.line_start(position.line);
+  let line_end = text_info.line_end(position.line);
+  let line_text = &text_info.text_str()[line_start..line_end];
+  let mut utf16_offset = 0;
+  for (byte_index, c) in line_text.char_indices() {
+    if utf16_offset >= position.character {
+      return line_start + byte_index;
+    }
+    utf16_offset += c.len_utf16();
+  }
+  line_end
+}
+
 static SOURCE_MAP_PREFIX: &[u8] =
   b"//# sourceMappingURL=data:application/json;base64,";
 

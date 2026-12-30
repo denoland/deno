@@ -1,4 +1,4 @@
-error: SyntaxError: Expected ',', got 'following'
+error: SyntaxError: Expected `,` or `)` but found `Identifier`
   |
 3 | (the following is a syntax error  ^^ ! )
   |      ~~~~~~~~~

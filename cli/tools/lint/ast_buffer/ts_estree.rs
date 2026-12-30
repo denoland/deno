@@ -4,8 +4,7 @@ use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Display;
 
-use deno_ast::swc::common::Span;
-use deno_ast::view::TruePlusMinus;
+use deno_ast::oxc::span::Span;
 
 use super::buffer::AstBufSerializer;
 use super::buffer::CommentKind;
@@ -2615,8 +2614,8 @@ impl TsEsTreeBuilder {
   pub fn write_ts_mapped_type(
     &mut self,
     span: &Span,
-    readonly: Option<TruePlusMinus>,
-    optional: Option<TruePlusMinus>,
+    readonly: Option<PlusMinusTrue>,
+    optional: Option<PlusMinusTrue>,
     name: Option<NodeRef>,
     type_ann: Option<NodeRef>,
     key: NodeRef,
@@ -2882,12 +2881,12 @@ impl TsEsTreeBuilder {
   fn write_plus_minus_true(
     &mut self,
     prop: AstProp,
-    value: Option<TruePlusMinus>,
+    value: Option<PlusMinusTrue>,
   ) {
     match value {
-      Some(TruePlusMinus::Plus) => self.ctx.write_str(prop, "+"),
-      Some(TruePlusMinus::Minus) => self.ctx.write_str(prop, "-"),
-      Some(TruePlusMinus::True) => self.ctx.write_bool(prop, true),
+      Some(PlusMinusTrue::Plus) => self.ctx.write_str(prop, "+"),
+      Some(PlusMinusTrue::Minus) => self.ctx.write_str(prop, "-"),
+      Some(PlusMinusTrue::True) => self.ctx.write_bool(prop, true),
       _ => self.ctx.write_undefined(prop),
     }
   }
@@ -2940,4 +2939,12 @@ pub enum MethodKind {
 pub enum SourceKind {
   Module,
   Script,
+}
+
+/// Modifier of a mapped type's `readonly` or `?`.
+#[derive(Debug, Clone, Copy)]
+pub enum PlusMinusTrue {
+  True,
+  Plus,
+  Minus,
 }

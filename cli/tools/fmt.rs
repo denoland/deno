@@ -20,7 +20,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use deno_ast::ParsedSource;
 use deno_config::deno_json::NewLineKind;
 use deno_config::glob::FileCollector;
 use deno_config::glob::FilePatterns;
@@ -381,17 +380,16 @@ fn format_markdown(
             let mut codeblock_config =
               get_resolved_typescript_config(fmt_options);
             codeblock_config.line_width = line_width;
-            dprint_plugin_typescript::format_text(
-              dprint_plugin_typescript::FormatTextOptions {
-                path: &fake_filename,
-                extension: None,
-                text: text.to_string(),
-                config: &codeblock_config,
-                external_formatter: Some(
-                  &create_external_formatter_for_typescript(unstable_options),
-                ),
-              },
-            )
+            format_typescript(dprint_plugin_typescript::FormatTextOptions {
+              path: &fake_filename,
+              extension: None,
+              text,
+              config: &codeblock_config,
+              external_formatter: Some(
+                &create_external_formatter_for_typescript(unstable_options),
+              ),
+              memory: &typescript_format_memory(),
+            })
           }
         }
       } else {
@@ -557,17 +555,16 @@ fn format_markup_embedded(
       let mut typescript_config =
         get_typescript_config_builder(fmt_options).build();
       typescript_config.line_width = print_width;
-      dprint_plugin_typescript::format_text(
-        dprint_plugin_typescript::FormatTextOptions {
-          path: &path,
-          extension: Some(ext),
-          text: text.to_string(),
-          config: &typescript_config,
-          external_formatter: Some(&create_external_formatter_for_typescript(
-            unstable_options,
-          )),
-        },
-      )
+      format_typescript(dprint_plugin_typescript::FormatTextOptions {
+        path: &path,
+        extension: Some(ext),
+        text,
+        config: &typescript_config,
+        external_formatter: Some(&create_external_formatter_for_typescript(
+          unstable_options,
+        )),
+        memory: &typescript_format_memory(),
+      })
     }
     _ => Ok(None),
   }
@@ -580,20 +577,28 @@ fn create_external_formatter_for_typescript(
   &str,
   String,
   &dprint_plugin_typescript::configuration::Configuration,
-) -> deno_core::anyhow::Result<Option<String>>
-+ use<> {
+) -> Result<
+  Option<String>,
+  Box<dyn std::error::Error + Send + Sync + 'static>,
+> + use<> {
   let unstable_sql = unstable_options.sql;
-  move |lang, text, config| match lang {
-    "css" => format_embedded_css(&text, config),
-    "html" | "xml" | "svg" => format_embedded_html(lang, &text, config),
-    "sql" => {
-      if unstable_sql {
-        format_embedded_sql(&text, config)
-      } else {
-        Ok(None)
+  move |lang, text, config| {
+    let result = match lang {
+      // dprint-plugin-typescript provides the file extension of the
+      // language, which is `less` for css tagged templates (the expression
+      // placeholders are Less variables)
+      "css" | "less" => format_embedded_css(&text, config),
+      "html" | "xml" | "svg" => format_embedded_html(lang, &text, config),
+      "sql" => {
+        if unstable_sql {
+          format_embedded_sql(&text, config)
+        } else {
+          Ok(None)
+        }
       }
-    }
-    _ => Ok(None),
+      _ => Ok(None),
+    };
+    result.map_err(|err| err.into())
   }
 }
 
@@ -827,17 +832,16 @@ pub fn format_file(
     }
     _ => {
       let config = get_resolved_typescript_config(fmt_options);
-      dprint_plugin_typescript::format_text(
-        dprint_plugin_typescript::FormatTextOptions {
-          path: file_path,
-          extension: Some(&ext),
-          text: file.text.to_string(),
-          config: &config,
-          external_formatter: Some(&create_external_formatter_for_typescript(
-            unstable_options,
-          )),
-        },
-      )?
+      format_typescript(dprint_plugin_typescript::FormatTextOptions {
+        path: file_path,
+        extension: Some(&ext),
+        text: &file.text,
+        config: &config,
+        external_formatter: Some(&create_external_formatter_for_typescript(
+          unstable_options,
+        )),
+        memory: &typescript_format_memory(),
+      })?
     }
   };
 
@@ -851,16 +855,84 @@ pub fn format_file(
   })
 }
 
+/// Formats JS/TS with dprint-plugin-typescript.
+fn format_typescript(
+  options: dprint_plugin_typescript::FormatTextOptions,
+) -> Result<Option<String>, AnyError> {
+  let path = options.path;
+  let extension = options.extension;
+  let text = options.text;
+  dprint_plugin_typescript::format_text(options).map_err(|err| match err {
+    dprint_plugin_typescript::FormatError::SyntaxErrors(_) => {
+      deno_ast_syntax_error(path, extension, text).unwrap_or_else(|| err.into())
+    }
+    err => err.into(),
+  })
+}
+
+/// dprint-plugin-typescript renders syntax errors in its own format, so
+/// report the error as deno_ast renders it, like the rest of the CLI does.
+/// Returns `None` when deno_ast parses the text without an error.
+fn deno_ast_syntax_error(
+  path: &Path,
+  extension: Option<&str>,
+  text: &str,
+) -> Option<AnyError> {
+  let specifier = deno_path_util::url_from_file_path(path).ok()?;
+  let media_type = match extension {
+    Some(extension) => {
+      deno_ast::MediaType::from_path(&path.with_extension(extension))
+    }
+    None => deno_ast::MediaType::from_path(path),
+  };
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  deno_ast::parse_program(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier,
+      text: text.into(),
+      media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )
+  .err()
+  .map(AnyError::from)
+}
+
+/// The memory used for formatting JS/TS, which is reused between formats.
+fn typescript_format_memory() -> dprint_plugin_typescript::FormatMemory {
+  static MEMORY: std::sync::LazyLock<dprint_plugin_typescript::FormatMemory> =
+    std::sync::LazyLock::new(dprint_plugin_typescript::FormatMemory::new);
+  MEMORY.clone()
+}
+
 pub fn format_parsed_source(
-  parsed_source: &ParsedSource,
+  parsed_source: &crate::lsp::documents::LspParsedSource,
   fmt_options: &FmtOptionsConfig,
   unstable_options: &UnstableFmtOptions,
 ) -> Result<Option<String>, AnyError> {
-  dprint_plugin_typescript::format_parsed_source(
-    parsed_source,
-    &get_resolved_typescript_config(fmt_options),
-    Some(&create_external_formatter_for_typescript(unstable_options)),
-  )
+  // dprint-plugin-typescript requires the program to be parsed with its own
+  // parse options (ex. preserved parens), so format from the text instead of
+  // re-using deno_ast's program.
+  let specifier = parsed_source.specifier();
+  let file_path = deno_path_util::url_to_file_path(specifier)
+    .unwrap_or_else(|_| PathBuf::from(specifier.path()));
+  let ext = parsed_source
+    .media_type()
+    .as_ts_extension()
+    .trim_start_matches('.');
+  format_typescript(dprint_plugin_typescript::FormatTextOptions {
+    path: &file_path,
+    extension: Some(ext),
+    text: parsed_source.text(),
+    config: &get_resolved_typescript_config(fmt_options),
+    external_formatter: Some(&create_external_formatter_for_typescript(
+      unstable_options,
+    )),
+    memory: &typescript_format_memory(),
+  })
 }
 
 #[async_trait]
@@ -1313,9 +1385,9 @@ fn get_typescript_config_builder(
   }
 
   if let Some(semi_colons) = options.semi_colons {
-    builder.semi_colons(match semi_colons {
-      true => dprint_plugin_typescript::configuration::SemiColons::Prefer,
-      false => dprint_plugin_typescript::configuration::SemiColons::Asi,
+    builder.semicolons(match semi_colons {
+      true => dprint_plugin_typescript::configuration::Semicolons::Prefer,
+      false => dprint_plugin_typescript::configuration::Semicolons::Asi,
     });
   }
 
@@ -1329,18 +1401,18 @@ fn get_typescript_config_builder(
 
   if let Some(new_line_kind) = options.new_line_kind {
     builder.new_line_kind(match new_line_kind {
-      NewLineKind::Auto => dprint_core::configuration::NewLineKind::Auto,
+      NewLineKind::Auto => dprint_core_ts::configuration::NewLineKind::Auto,
       NewLineKind::CarriageReturnLineFeed => {
-        dprint_core::configuration::NewLineKind::CarriageReturnLineFeed
+        dprint_core_ts::configuration::NewLineKind::CarriageReturnLineFeed
       }
       NewLineKind::LineFeed => {
-        dprint_core::configuration::NewLineKind::LineFeed
+        dprint_core_ts::configuration::NewLineKind::LineFeed
       }
       NewLineKind::System => {
         if cfg!(windows) {
-          dprint_core::configuration::NewLineKind::CarriageReturnLineFeed
+          dprint_core_ts::configuration::NewLineKind::CarriageReturnLineFeed
         } else {
-          dprint_core::configuration::NewLineKind::LineFeed
+          dprint_core_ts::configuration::NewLineKind::LineFeed
         }
       }
     });
@@ -1452,8 +1524,8 @@ fn get_typescript_config_builder(
   if let Some(type_literal_separator_kind) = options.type_literal_separator_kind
   {
     builder.type_literal_separator_kind(match type_literal_separator_kind {
-      SeparatorKind::Comma => dprint_config::SemiColonOrComma::Comma,
-      SeparatorKind::SemiColon => dprint_config::SemiColonOrComma::SemiColon,
+      SeparatorKind::Comma => dprint_config::SemicolonOrComma::Comma,
+      SeparatorKind::SemiColon => dprint_config::SemicolonOrComma::Semicolon,
     });
   }
 

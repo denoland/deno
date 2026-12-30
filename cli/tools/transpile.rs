@@ -112,14 +112,18 @@ pub async fn transpile(
     let source_code = String::from_utf8(source_bytes.into_owned())
       .with_context(|| format!("{} is not valid UTF-8", file_path.display()))?;
 
-    let parsed_source = deno_ast::parse_module(deno_ast::ParseParams {
-      specifier: specifier.clone(),
-      text: source_code.into(),
-      media_type: *media_type,
-      capture_tokens: false,
-      scope_analysis: false,
-      maybe_syntax: None,
-    })?;
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    let mut parsed_source = deno_ast::parse_module(
+      &allocator,
+      deno_ast::ParseParams {
+        specifier: specifier.clone(),
+        text: source_code.into(),
+        media_type: *media_type,
+        capture_tokens: false,
+        scope_analysis: false,
+        maybe_source_type: None,
+      },
+    )?;
 
     // Use transpile options from deno.json, with source map overridden by CLI flag
     let transpile_and_emit_options = compiler_options_resolver
@@ -167,13 +171,12 @@ pub async fn transpile(
       ..transpile_and_emit_options.emit.clone()
     };
 
-    let transpile_result = parsed_source.transpile(
+    let mut emitted = parsed_source.transpile(
+      &allocator,
       transpile_options,
       &TranspileModuleOptions { module_kind: None },
       &emit_options,
     )?;
-
-    let mut emitted = transpile_result.into_source();
     patch_public_decorator_access_has(&mut emitted.text);
     // Skip the newline restoration pass when source maps are requested,
     // since inserting newlines would shift line numbers in the generated

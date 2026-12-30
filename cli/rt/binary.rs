@@ -722,18 +722,23 @@ pub(crate) fn transpile_runtime_module(
     _ => return Ok(source),
   }
 
-  let parsed = deno_ast::parse_module(deno_ast::ParseParams {
-    specifier: specifier.clone(),
-    text: source.into(),
-    media_type,
-    capture_tokens: false,
-    scope_analysis: false,
-    maybe_syntax: None,
-  })
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let mut parsed = deno_ast::parse_module(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier: specifier.clone(),
+      text: source.into(),
+      media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )
   .map_err(JsErrorBox::from_err)?;
   let opts = runtime_transpile_options(specifier);
   let transpiled = parsed
     .transpile(
+      &allocator,
       opts,
       &deno_ast::TranspileModuleOptions { module_kind: None },
       &deno_ast::EmitOptions {
@@ -742,7 +747,7 @@ pub(crate) fn transpile_runtime_module(
       },
     )
     .map_err(JsErrorBox::from_err)?;
-  Ok(transpiled.into_source().text)
+  Ok(transpiled.text)
 }
 
 /// Resolved JSX/decorator options for runtime transpiles, discovered lazily

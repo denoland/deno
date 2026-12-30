@@ -1,0 +1,5 @@
+error: SyntaxError: Unexpected token
+  |
+4 | }
+  | ~
+    at [WILDCARD]syntax_error.ts:4:1

@@ -66,7 +66,7 @@ v8.workspace = true
 winres.workspace = true
 
 [dependencies]
-deno_ast = { workspace = true, features = ["cjs", "codegen", "proposal", "react", "sourcemap", "transforms", "typescript", "view", "visit", "utils"] }
+deno_ast = { workspace = true, features = ["cjs", "codegen", "transforms", "transpiling", "scopes", "visit"] }
 deno_bundle_runtime.workspace = true
 deno_cache_dir = { workspace = true, features = ["sync"] }
 deno_cli_parser.workspace = true
@@ -122,6 +122,8 @@ dashmap.workspace = true
 deno_dotenv.workspace = true
 dhat = { workspace = true, optional = true }
 dprint-core.workspace = true
+# dprint-plugin-typescript uses a newer dprint-core than the other dprint plugins
+dprint-core-ts = { package = "dprint-core", version = "0.80.8" }
 dprint-plugin-json.workspace = true
 dprint-plugin-jupyter.workspace = true
 dprint-plugin-markdown.workspace = true

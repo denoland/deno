@@ -90,17 +90,22 @@ fn maybe_transpile_source_inner(
     ),
   }
 
-  let parsed = deno_ast::parse_module(ParseParams {
-    specifier: deno_core::url::Url::parse(&name).unwrap(),
-    text: source.into(),
-    media_type,
-    capture_tokens: false,
-    scope_analysis: false,
-    maybe_syntax: None,
-  })
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let mut parsed = deno_ast::parse_module(
+    &allocator,
+    ParseParams {
+      specifier: deno_core::url::Url::parse(&name).unwrap(),
+      text: source.into(),
+      media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )
   .map_err(|e| JsErrorBox::from_err(JsParseDiagnostic(e)))?;
   let transpiled_source = parsed
     .transpile(
+      &allocator,
       &deno_ast::TranspileOptions {
         imports_not_used_as_values: deno_ast::ImportsNotUsedAsValues::Remove,
         ..Default::default()
@@ -112,11 +117,14 @@ fn maybe_transpile_source_inner(
         } else {
           SourceMapOption::None
         },
+        // oxc's codegen does not preserve escape sequences in string
+        // literals (ex. "\u00e9" is emitted as "é"), but V8 requires the
+        // snapshotted sources to be ASCII.
+        ascii_only: true,
         ..Default::default()
       },
     )
-    .map_err(|e| JsErrorBox::from_err(JsTranspileError(e)))?
-    .into_source();
+    .map_err(|e| JsErrorBox::from_err(JsTranspileError(e)))?;
 
   let maybe_source_map: Option<SourceMapData> = transpiled_source
     .source_map

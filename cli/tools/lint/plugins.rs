@@ -573,7 +573,7 @@ impl PluginHostProxy {
     utf16_map: &Utf16Map,
   ) -> Result<Vec<u8>, AnyError> {
     let start = std::time::Instant::now();
-    let r = serialize_ast_to_buffer(parsed_source, utf16_map);
+    let r = serialize_ast_to_buffer(parsed_source, utf16_map)?;
     log::debug!(
       "Serializing an AST took {:?}",
       std::time::Instant::now() - start

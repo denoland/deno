@@ -41,6 +41,7 @@ impl PackageLintRule for NoSlowTypesRule {
       .into_iter()
       .map(|d| LintDiagnostic {
         specifier: d.specifier().clone(),
+        severity: Default::default(),
         range: d.range().map(|range| LintDiagnosticRange {
           text_info: range.text_info.clone(),
           range: range.range,

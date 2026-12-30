@@ -374,14 +374,18 @@ pub async fn eval_command(
       eval_flags.code.clone()
     };
     let specifier = deno_core::url::Url::parse("file:///eval.js").unwrap();
-    let is_script = deno_ast::parse_program(deno_ast::ParseParams {
-      specifier,
-      text: source_code.clone().into(),
-      media_type: deno_ast::MediaType::JavaScript,
-      capture_tokens: false,
-      scope_analysis: false,
-      maybe_syntax: None,
-    })
+    let allocator = deno_ast::oxc::allocator::Allocator::default();
+    let is_script = deno_ast::parse_program(
+      &allocator,
+      deno_ast::ParseParams {
+        specifier,
+        text: source_code.clone().into(),
+        media_type: deno_ast::MediaType::JavaScript,
+        capture_tokens: false,
+        scope_analysis: false,
+        maybe_source_type: None,
+      },
+    )
     .map(|parsed| parsed.compute_is_script())
     .unwrap_or(true);
     // Only treat as CJS if it parses as a script AND contains CJS patterns.

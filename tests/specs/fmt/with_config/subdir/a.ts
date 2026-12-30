@@ -31,7 +31,7 @@ Deno.test(
 		for (
 			let i = 0;
 			i
-				< u8a.byteLength;
+			< u8a.byteLength;
 			i++
 		)
 		{

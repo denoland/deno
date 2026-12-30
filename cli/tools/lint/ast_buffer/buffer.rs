@@ -2,8 +2,7 @@
 
 use std::fmt::Display;
 
-use deno_ast::swc::common::DUMMY_SP;
-use deno_ast::swc::common::Span;
+use deno_ast::oxc::span::Span;
 use indexmap::IndexMap;
 
 use crate::util::text_encoding::Utf16Map;
@@ -207,7 +206,7 @@ impl SerializeCtx {
     let empty_str = ctx.str_table.insert("");
 
     // Placeholder node is always 0
-    ctx.append_node(0, &DUMMY_SP);
+    ctx.append_node(0, &Span::default());
     ctx.kind_name_map[0] = empty_str;
     ctx.kind_name_map[1] = empty_str;
 
@@ -524,7 +523,7 @@ impl SerializeCtx {
     P: Into<u8> + Display + Clone,
   {
     self.field_header(prop, PropFlags::RefArr);
-    let group_id = self.append_node(GROUP_KIND, &DUMMY_SP);
+    let group_id = self.append_node(GROUP_KIND, &Span::default());
     let group_id = self.commit_node(group_id).0;
 
     let buf = self.prop_stack.last_mut().unwrap();
@@ -686,10 +685,6 @@ impl SerializeCtx {
 }
 
 fn span_to_value(span: &Span) -> (u32, u32) {
-  if *span == DUMMY_SP {
-    (0, 0)
-  } else {
-    // -1 is because swc stores spans 1-indexed
-    (span.lo.0 - 1, span.hi.0 - 1)
-  }
+  // oxc spans are 0-indexed utf8 byte offsets into the source text
+  (span.start, span.end)
 }

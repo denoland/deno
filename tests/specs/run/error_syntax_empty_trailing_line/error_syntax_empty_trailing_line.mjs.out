@@ -1,4 +1,4 @@
-error: SyntaxError: Expression expected
+error: SyntaxError: Unexpected token
   |
 2 | setTimeout(() => {}),
   |                      ~

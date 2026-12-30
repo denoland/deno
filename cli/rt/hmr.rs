@@ -153,18 +153,23 @@ fn transpile_for_hmr(
     | deno_media_type::MediaType::Cts
     | deno_media_type::MediaType::Jsx
     | deno_media_type::MediaType::Tsx => {
-      let parsed = parse_module(ParseParams {
-        specifier: specifier.clone(),
-        text: source_code.into(),
-        media_type,
-        capture_tokens: false,
-        scope_analysis: false,
-        maybe_syntax: None,
-      })
+      let allocator = deno_ast::oxc::allocator::Allocator::default();
+      let mut parsed = parse_module(
+        &allocator,
+        ParseParams {
+          specifier: specifier.clone(),
+          text: source_code.into(),
+          media_type,
+          capture_tokens: false,
+          scope_analysis: false,
+          maybe_source_type: None,
+        },
+      )
       .map_err(JsErrorBox::from_err)?;
 
       let transpiled = parsed
         .transpile(
+          &allocator,
           &TranspileOptions::default(),
           &TranspileModuleOptions::default(),
           &EmitOptions {
@@ -172,8 +177,7 @@ fn transpile_for_hmr(
             ..Default::default()
           },
         )
-        .map_err(JsErrorBox::from_err)?
-        .into_source();
+        .map_err(JsErrorBox::from_err)?;
       Ok(transpiled.text)
     }
     // JS files don't need transpilation

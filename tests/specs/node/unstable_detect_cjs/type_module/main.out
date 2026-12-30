@@ -1,4 +1,5 @@
-error: Uncaught SyntaxError: Unexpected token '='
-import mod = require("./add.ts");
-       ^
-    at <anonymous> (file:///[WILDLINE]/main.ts:1:8)
+error: SyntaxError: Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from "mod"', 'import {a} from "mod"', 'import d from "mod"', or another module format instead.
+  |
+1 | import mod = require("./add.ts");
+  | ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    at [WILDCARD]/main.ts:1:1

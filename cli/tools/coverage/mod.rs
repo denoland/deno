@@ -396,6 +396,8 @@ fn generate_coverage_report(
   // TODO(caspervonb): collect uncovered ranges on the lines so that we can highlight specific
   // parts of a line in color (word diff style) instead of the entire line.
   let mut line_counts = Vec::with_capacity(runtime_text_lines.lines_count());
+  // runtime lines that are blank or entirely within a comment
+  let mut ignored_lines = Vec::with_capacity(runtime_text_lines.lines_count());
   for line_index in 0..runtime_text_lines.lines_count() {
     let (line_start_byte_offset, line_end_byte_offset) =
       runtime_text_lines.line_range(line_index);
@@ -413,14 +415,21 @@ fn generate_coverage_report(
     );
     let line_content_end_utf16_offset =
       utf16_offset(&utf16_map, content_end_byte_offset);
+    // a line is a comment line when a comment spans it after any leading
+    // whitespace (the emitted code keeps the comment's indentation)
+    let line_text = &options.script_runtime_source
+      [line_start_byte_offset..line_end_byte_offset];
+    let line_code_start_byte_offset =
+      line_start_byte_offset + (line_text.len() - line_text.trim_start().len());
     let ignore = runtime_comments.comments.iter().any(|comment| {
-      comment.range.start <= line_start_byte_offset
+      comment.range.start <= line_code_start_byte_offset
         && comment.range.end >= line_end_byte_offset
     }) || options.script_runtime_source
       [line_start_byte_offset..line_end_byte_offset]
       .trim()
       .is_empty();
     let mut count = 0;
+    ignored_lines.push(ignore);
 
     if ignore {
       count = 1;
@@ -531,6 +540,13 @@ fn generate_coverage_report(
         .iter()
         .enumerate()
         .flat_map(|(index, count)| {
+          // Blank and comment-only lines aren't code. They get a count of 1
+          // above, and a source map may still map them (oxc maps the start
+          // of each comment line to the preceding code), which would mark
+          // that code as covered.
+          if ignored_lines[index] {
+            return Vec::new().into_iter();
+          }
           // get all the mappings from this destination line to a different src line
           let mut results = source_map
             .tokens()

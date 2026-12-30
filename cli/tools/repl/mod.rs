@@ -23,6 +23,7 @@ use crate::file_fetcher::TextDecodedFile;
 
 mod channel;
 mod editor;
+mod lexer;
 mod session;
 
 use channel::RustylineSyncMessage;

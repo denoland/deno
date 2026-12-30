@@ -258,10 +258,10 @@ fn get_binary_sizes(target_dir: &Path) -> Result<HashMap<String, i64>> {
     test_util::deno_exe_path().as_path().metadata()?.len() as i64,
   );
 
-  // add up size for every swc rlib
-  let swc_size = rlib_size(target_dir, "libswc");
-  println!("swc {swc_size} bytes");
-  sizes.insert("swc_rlib".to_string(), swc_size);
+  // add up size for every oxc rlib
+  let oxc_size = rlib_size(target_dir, "liboxc");
+  println!("oxc {oxc_size} bytes");
+  sizes.insert("oxc_rlib".to_string(), oxc_size);
 
   let v8_size = rlib_size(target_dir, "libv8");
   println!("v8 {v8_size} bytes");

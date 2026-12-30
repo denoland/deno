@@ -1,4 +1,4 @@
-error: SyntaxError: The left-hand side of an assignment expression must be a variable or a property access.
+error: SyntaxError: Cannot assign to this expression
   |
 1 | for (console.log("a") of [1]);
   |      ~~~~~~~~~~~~~~~~

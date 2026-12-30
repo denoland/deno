@@ -18,14 +18,14 @@ deno_error::js_error_wrapper!(
   "SyntaxError"
 );
 deno_error::js_error_wrapper!(
-  deno_ast::TranspileError,
-  JsTranspileError,
-  "Error"
-);
-deno_error::js_error_wrapper!(
   deno_ast::TypeStripError,
   JsTypeStripError,
   "SyntaxError"
+);
+deno_error::js_error_wrapper!(
+  deno_ast::TranspileError,
+  JsTranspileError,
+  "Error"
 );
 
 #[op2]
@@ -45,18 +45,23 @@ pub fn op_node_strip_typescript_types(
     .map_err(|e| JsErrorBox::from_err(JsTypeStripError(e)));
   }
 
-  let parsed = deno_ast::parse_module(ParseParams {
-    specifier,
-    text: code.into(),
-    media_type: MediaType::TypeScript,
-    capture_tokens: false,
-    scope_analysis: false,
-    maybe_syntax: None,
-  })
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  let mut parsed = deno_ast::parse_module(
+    &allocator,
+    ParseParams {
+      specifier,
+      text: code.into(),
+      media_type: MediaType::TypeScript,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )
   .map_err(|e| JsErrorBox::from_err(JsParseDiagnostic(e)))?;
 
   let source = parsed
     .transpile(
+      &allocator,
       &TranspileOptions {
         imports_not_used_as_values: ImportsNotUsedAsValues::Remove,
         ..Default::default()
@@ -71,8 +76,7 @@ pub fn op_node_strip_typescript_types(
         ..Default::default()
       },
     )
-    .map_err(|e| JsErrorBox::from_err(JsTranspileError(e)))?
-    .into_source();
+    .map_err(|e| JsErrorBox::from_err(JsTranspileError(e)))?;
 
   Ok(source.text)
 }
