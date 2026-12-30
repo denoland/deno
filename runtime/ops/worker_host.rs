@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use deno_core::CancelFuture;
@@ -38,6 +39,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
 
+use crate::idle::IsolateIdleHandle;
 use crate::ops::TestingFeaturesEnabled;
 use crate::tokio_util::create_and_run_current_thread;
 use crate::web_worker::SendableWebWorkerHandle;
@@ -88,6 +90,7 @@ pub struct CreateWebWorkerArgs {
   pub resource_limits: Option<ResourceLimits>,
   pub wait_for_debugger_on_start: bool,
   pub wait_for_page_wait_for_debugger: bool,
+  pub idle_handle: IsolateIdleHandle,
 }
 
 pub type CreateWebWorkerCb = dyn Fn(CreateWebWorkerArgs) -> (WebWorker, SendableWebWorkerHandle)
@@ -116,10 +119,26 @@ pub struct WorkerThread {
   // control and message channels. See `close_channel`.
   ctrl_closed: bool,
   message_closed: bool,
+  /// Parent received Close or TerminalError and still has to drain the
+  /// message channel before it can emit `exit`.
+  exit_pending: bool,
   termination_requested: bool,
+  idle_handle: IsolateIdleHandle,
+  parent_idle_handle: IsolateIdleHandle,
 }
 
 impl WorkerThread {
+  pub fn idle_handle(&self) -> &IsolateIdleHandle {
+    &self.idle_handle
+  }
+
+  pub fn has_queued_parent_work(&self) -> bool {
+    self.worker_handle.has_queued_message()
+      || self.worker_handle.has_queued_message_for_worker()
+      || self.worker_handle.has_queued_control_event()
+      || (self.exit_pending && !self.message_closed)
+  }
+
   fn request_termination(&mut self) {
     self.termination_requested = true;
     self.worker_handle.clone().terminate();
@@ -173,6 +192,7 @@ impl Drop for WorkerThread {
     if let Some(client_id) = &self.web_lock_client_id {
       deno_web::locks::cleanup_locks_for_client_id(client_id);
     }
+    self.parent_idle_handle.remove_child(&self.idle_handle);
   }
 }
 
@@ -193,6 +213,23 @@ type ThreadMessage = (DetachedBuffer, Vec<Transferable>);
 struct ThreadRegistryEntry {
   sender: UnboundedSender<ThreadMessage>,
   listener_count: AtomicU32,
+  queued: Arc<AtomicUsize>,
+}
+
+static QUEUED_THREAD_MESSAGES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn has_queued_cross_thread_messages() -> bool {
+  QUEUED_THREAD_MESSAGES.load(Ordering::SeqCst) > 0
+}
+
+fn note_thread_message_queued(entry: &ThreadRegistryEntry) {
+  entry.queued.fetch_add(1, Ordering::SeqCst);
+  QUEUED_THREAD_MESSAGES.fetch_add(1, Ordering::SeqCst);
+}
+
+fn note_thread_message_received(queued: &AtomicUsize) {
+  queued.fetch_sub(1, Ordering::SeqCst);
+  QUEUED_THREAD_MESSAGES.fetch_sub(1, Ordering::SeqCst);
 }
 
 static THREAD_REGISTRY: LazyLock<
@@ -220,6 +257,15 @@ impl Drop for ThreadMessageReceiver {
     // Worker ids never repeat (they come from a monotonic counter and
     // main is always 0), and the JS side guards against double-register,
     // so the only entry for our thread_id is the one we installed.
+    let queued = THREAD_REGISTRY.lock().ok().and_then(|registry| {
+      registry.get(&self.thread_id).map(|e| e.queued.clone())
+    });
+    if let Some(queued) = queued {
+      let mut rx = self.rx.borrow_mut();
+      while rx.try_recv().is_ok() {
+        note_thread_message_received(&queued);
+      }
+    }
     if let Ok(mut registry) = THREAD_REGISTRY.lock() {
       registry.remove(&self.thread_id);
     }
@@ -344,6 +390,11 @@ fn op_create_worker(
     })
     .unwrap_or(false);
   let worker_id = WorkerId::new();
+  let parent_idle_handle = state
+    .try_borrow::<IsolateIdleHandle>()
+    .cloned()
+    .unwrap_or_else(IsolateIdleHandle::new);
+  let idle_handle = parent_idle_handle.spawn_child();
 
   let module_specifier = deno_core::resolve_url(&specifier)?;
   // Synchronously capture the root blob so a racing `URL.revokeObjectURL`
@@ -384,6 +435,7 @@ fn op_create_worker(
   };
   let cpu_thread_handle = Arc::new(AtomicU64::new(0));
   let cpu_thread_handle_writer = cpu_thread_handle.clone();
+  let idle_handle_for_thread = idle_handle.clone();
 
   // Spawn it
   thread_builder.spawn(move || {
@@ -410,6 +462,7 @@ fn op_create_worker(
           resource_limits: args.resource_limits,
           wait_for_debugger_on_start,
           wait_for_page_wait_for_debugger,
+          idle_handle: idle_handle_for_thread.clone(),
         });
 
       // Send thread safe handle from newly created worker to host thread
@@ -466,7 +519,10 @@ fn op_create_worker(
       .then(|| deno_web::locks::worker_lock_client_id(worker_id.as_u32())),
     ctrl_closed: false,
     message_closed: false,
+    exit_pending: false,
     termination_requested: false,
+    idle_handle,
+    parent_idle_handle,
   };
 
   // At this point all interactions with worker happen using thread
@@ -523,6 +579,7 @@ fn close_channel(
         }
         WorkerChannel::Messages => {
           worker_thread.message_closed = true;
+          worker_thread.exit_pending = false;
           !worker_thread.termination_requested && worker_thread.ctrl_closed
         }
       }
@@ -559,10 +616,17 @@ async fn op_host_recv_ctrl(
     .await;
   match maybe_event {
     Ok(Some(event)) => {
+      // The event has left the queue, but JS has not handled it yet.
+      crate::idle::mark_isolate_busy(&state.borrow());
       // Terminal error or close means that worker should be removed from worker table.
       match &event {
         WorkerControlEvent::TerminalError(..)
         | WorkerControlEvent::Close(_) => {
+          if let Some(worker) =
+            state.borrow_mut().borrow_mut::<WorkersTable>().get_mut(&id)
+          {
+            worker.exit_pending = true;
+          }
           close_channel(state, id, WorkerChannel::Ctrl);
         }
       }
@@ -570,6 +634,12 @@ async fn op_host_recv_ctrl(
     }
     Ok(None) => {
       // If there was no event from worker it means it has already been closed.
+      crate::idle::mark_isolate_busy(&state.borrow());
+      if let Some(worker) =
+        state.borrow_mut().borrow_mut::<WorkersTable>().get_mut(&id)
+      {
+        worker.exit_pending = true;
+      }
       close_channel(state, id, WorkerChannel::Ctrl);
       WorkerControlEvent::Close(0)
     }
@@ -606,6 +676,8 @@ async fn op_host_recv_message(
     Ok(Ok(ret)) => {
       if ret.is_none() {
         close_channel(state, id, WorkerChannel::Messages);
+      } else {
+        crate::idle::mark_isolate_busy(&state.borrow());
       }
       Ok(ret)
     }
@@ -629,7 +701,11 @@ fn op_host_recv_message_sync(
       None => return Ok(None),
     }
   };
-  worker_handle.port.try_recv_sync(state)
+  let message = worker_handle.port.try_recv_sync(state)?;
+  if message.is_some() {
+    crate::idle::mark_isolate_busy(state);
+  }
+  Ok(message)
 }
 
 /// Post message to guest worker as host
@@ -660,9 +736,7 @@ fn op_host_post_message_raw(
   if let Some(worker_thread) = state.borrow::<WorkersTable>().get(&id) {
     let worker_handle = worker_thread.worker_handle.clone();
     let detached = DetachedBuffer::from_v8slice(data.into_parts());
-    if let Some(tx) = &*worker_handle.port.tx.borrow() {
-      tx.send((detached, vec![])).ok();
-    }
+    worker_handle.port.send_raw(detached);
   }
   Ok(())
 }
@@ -686,6 +760,7 @@ fn op_node_worker_thread_register(
   let entry = Arc::new(ThreadRegistryEntry {
     sender: tx,
     listener_count: AtomicU32::new(0),
+    queued: Arc::new(AtomicUsize::new(0)),
   });
   // Replace any pre-existing entry for this id (e.g. if a worker thread
   // is recycled in tests).
@@ -738,8 +813,10 @@ fn op_node_worker_thread_post_message(
   } else {
     deserialize_js_transferables(state, data.transferables)?
   };
+  note_thread_message_queued(&entry);
   if entry.sender.send((data.data, transferables)).is_err() {
     // Receiver was dropped between the registry lookup and the send.
+    note_thread_message_received(&entry.queued);
     return Ok(0);
   }
   Ok(2)
@@ -773,6 +850,15 @@ async fn op_node_worker_thread_recv_message(
     Some(m) => m,
     None => return Ok(None),
   };
+  if let Some(queued) = THREAD_REGISTRY
+    .lock()
+    .unwrap()
+    .get(&resource.thread_id)
+    .map(|entry| entry.queued.clone())
+  {
+    note_thread_message_received(&queued);
+  }
+  crate::idle::mark_isolate_busy(&state.borrow());
   let js_transferables = if transferables.is_empty() {
     vec![]
   } else {

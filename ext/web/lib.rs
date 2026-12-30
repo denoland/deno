@@ -61,6 +61,7 @@ use crate::message_port::op_message_port_post_message;
 use crate::message_port::op_message_port_post_message_raw;
 use crate::message_port::op_message_port_recv_message;
 use crate::message_port::op_message_port_recv_message_sync;
+pub use crate::message_port::queued_message_port_messages;
 pub use crate::message_port::serialize_transferables;
 pub use crate::timers::StartTime;
 use crate::timers::op_defer;
@@ -940,6 +941,16 @@ fn op_encoding_encode_into_fast(
 }
 
 pub struct Location(pub Url);
+
+#[cfg(test)]
+pub(crate) fn ensure_v8_initialized_for_test() {
+  static V8_GLOBAL: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+  V8_GLOBAL.get_or_init(|| {
+    let platform = v8::new_unprotected_default_platform(0, false).make_shared();
+    v8::V8::initialize_platform(platform);
+    v8::V8::initialize();
+  });
+}
 
 #[cfg(test)]
 mod tests {

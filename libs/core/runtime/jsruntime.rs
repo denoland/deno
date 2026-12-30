@@ -705,6 +705,48 @@ pub struct PollEventLoopOptions {
   pub wait_for_inspector: bool,
 }
 
+/// Whether an isolate is idle except for named cross-thread message ops.
+pub struct CrossThreadIdleInfo {
+  /// True when the only remaining work is waiting on `cross_thread_ops`.
+  pub idle_except_cross_thread: bool,
+  /// Set when module evaluation is stalled on a top-level await and the
+  /// isolate has no other work besides those cross-thread ops.
+  pub stalled_tla: Option<CoreError>,
+}
+
+/// Set by the main runtime when every isolate is idle except for
+/// cross-thread message waits. `eventLoopHasMoreWork` must then ignore
+/// those waits, otherwise Node `beforeExit` restarts the event loop and
+/// the process spins.
+pub struct CrossThreadIdleExit {
+  pub requested: std::sync::atomic::AtomicBool,
+  pub ops: &'static [&'static str],
+}
+
+impl CrossThreadIdleExit {
+  pub fn new(ops: &'static [&'static str]) -> Self {
+    Self {
+      requested: std::sync::atomic::AtomicBool::new(false),
+      ops,
+    }
+  }
+}
+
+/// Lets extensions mark the current isolate busy after a cross-thread
+/// message leaves its queue and before JavaScript has handled it.
+#[derive(Clone)]
+pub struct IsolateBusyMarker(std::sync::Arc<dyn Fn() + Send + Sync>);
+
+impl IsolateBusyMarker {
+  pub fn new(mark: impl Fn() + Send + Sync + 'static) -> Self {
+    Self(std::sync::Arc::new(mark))
+  }
+
+  pub fn mark_busy(&self) {
+    (self.0)();
+  }
+}
+
 #[derive(Default)]
 pub struct CreateRealmOptions {
   /// Implementation of `ModuleLoader` which will be
@@ -796,7 +838,57 @@ impl JsRuntime {
   }
 
   pub(crate) fn has_more_work(scope: &mut v8::PinScope) -> bool {
-    EventLoopPendingState::new_from_scope(scope).is_pending()
+    let pending = EventLoopPendingState::new_from_scope(scope).is_pending();
+    if !pending {
+      return false;
+    }
+    let op_state = Self::op_state_from(scope);
+    let state = op_state.borrow();
+    let Some(exit) = state.try_borrow::<CrossThreadIdleExit>() else {
+      return true;
+    };
+    if !exit.requested.load(std::sync::atomic::Ordering::SeqCst) {
+      return true;
+    }
+    !Self::scope_idle_except_cross_thread(scope, exit.ops)
+  }
+
+  fn scope_idle_except_cross_thread(
+    scope: &mut v8::PinScope,
+    cross_thread_ops: &[&str],
+  ) -> bool {
+    let context_state = JsRealm::state_from_scope(scope);
+    let modules = JsRealm::module_map_from(scope);
+    let pending_state =
+      EventLoopPendingState::new(scope, &context_state, &modules);
+    let unrefed = context_state.unrefed_ops.borrow();
+    let stats = context_state.pending_ops.stats(&bit_set::BitSet::default());
+    let mut has_real_refed_op =
+      context_state.task_spawner_factory.has_pending_tasks()
+        || context_state.user_timer.is_refed();
+    if !has_real_refed_op {
+      for op in stats.ops.iter() {
+        if unrefed.contains(&op.0) {
+          continue;
+        }
+        let name = context_state.op_ctxs[op.1 as usize].decl().name;
+        if !cross_thread_ops.contains(&name) {
+          has_real_refed_op = true;
+          break;
+        }
+      }
+    }
+    !(has_real_refed_op
+      || pending_state.has_pending_dyn_imports
+      || pending_state.has_pending_dyn_module_evaluation
+      || pending_state.has_pending_module_evaluation
+      || pending_state.has_pending_background_tasks
+      || pending_state.has_tick_scheduled
+      || pending_state.has_pending_promise_events
+      || pending_state.has_pending_external_ops
+      || pending_state.has_outstanding_immediates
+      || pending_state.has_pending_timers
+      || pending_state.has_uv_alive_handles)
   }
 
   /// Returns the `OpMetadata` associated with the op `name`.
@@ -1465,6 +1557,87 @@ impl JsRuntime {
     RuntimeActivityStatsFactory {
       context_state: self.inner.main_realm.0.context_state.clone(),
       op_state: self.inner.state.op_state.clone(),
+    }
+  }
+
+  /// Returns whether this isolate has no pending work besides the named
+  /// cross-thread ops. Unrefed ops are ignored. When module evaluation is
+  /// still pending and nothing else can make progress, this also reports a
+  /// stalled top-level await if V8 can find one.
+  pub fn cross_thread_idle_info(
+    &mut self,
+    cross_thread_ops: &[&str],
+  ) -> CrossThreadIdleInfo {
+    // SAFETY: We know this isolate is valid and non-null at this time
+    let mut isolate =
+      unsafe { v8::Isolate::from_raw_isolate_ptr(self.v8_isolate_ptr()) };
+    v8::scope!(let isolate_scope, &mut isolate);
+    let context =
+      v8::Local::new(isolate_scope, self.inner.main_realm.context());
+    let mut scope = v8::ContextScope::new(isolate_scope, context);
+
+    let realm = &self.inner.main_realm;
+    let modules = &realm.0.module_map;
+    let context_state = &realm.0.context_state;
+    let pending_state =
+      EventLoopPendingState::new(&mut scope, context_state, modules);
+
+    let unrefed = context_state.unrefed_ops.borrow();
+    let stats = context_state.pending_ops.stats(&bit_set::BitSet::default());
+    let mut has_real_refed_op =
+      context_state.task_spawner_factory.has_pending_tasks()
+        || context_state.user_timer.is_refed();
+    if !has_real_refed_op {
+      for op in stats.ops.iter() {
+        if unrefed.contains(&op.0) {
+          continue;
+        }
+        let name = context_state.op_ctxs[op.1 as usize].decl().name;
+        if !cross_thread_ops.contains(&name) {
+          has_real_refed_op = true;
+          break;
+        }
+      }
+    }
+
+    let has_real_work = has_real_refed_op
+      || pending_state.has_pending_dyn_imports
+      || pending_state.has_pending_dyn_module_evaluation
+      || pending_state.has_pending_background_tasks
+      || pending_state.has_tick_scheduled
+      || pending_state.has_pending_promise_events
+      || pending_state.has_pending_external_ops
+      || pending_state.has_outstanding_immediates
+      || pending_state.has_pending_timers
+      || pending_state.has_uv_alive_handles;
+
+    if has_real_work {
+      return CrossThreadIdleInfo {
+        idle_except_cross_thread: false,
+        stalled_tla: None,
+      };
+    }
+
+    if pending_state.has_pending_module_evaluation {
+      if let Some(js_error) =
+        find_and_report_stalled_level_await_in_any_realm(&mut scope, &realm.0)
+      {
+        return CrossThreadIdleInfo {
+          idle_except_cross_thread: true,
+          stalled_tla: Some(CoreErrorKind::Js(js_error).into_box()),
+        };
+      }
+      // Evaluation is still pending but V8 has not reported a stalled TLA
+      // yet. Keep the isolate busy so the event loop can retry.
+      return CrossThreadIdleInfo {
+        idle_except_cross_thread: false,
+        stalled_tla: None,
+      };
+    }
+
+    CrossThreadIdleInfo {
+      idle_except_cross_thread: true,
+      stalled_tla: None,
     }
   }
 

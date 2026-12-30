@@ -1,0 +1,4 @@
+error: Top-level await promise never resolved
+await new Promise(() => {});
+^
+    at <anonymous> ([WILDCARD]worker_idle_tla/idle.ts:1:1)

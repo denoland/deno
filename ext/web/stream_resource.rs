@@ -657,7 +657,6 @@ impl Drop for ReadableStreamResourceData {
 #[cfg(test)]
 mod tests {
   use std::cell::OnceCell;
-  use std::sync::OnceLock;
   use std::sync::atomic::AtomicUsize;
   use std::time::Duration;
 
@@ -665,19 +664,12 @@ mod tests {
 
   use super::*;
 
-  static V8_GLOBAL: OnceLock<()> = OnceLock::new();
-
   thread_local! {
     static ISOLATE: OnceCell<std::sync::Mutex<v8::OwnedIsolate>> = const { OnceCell::new() };
   }
 
   fn with_isolate<T>(mut f: impl FnMut(&mut v8::Isolate) -> T) -> T {
-    V8_GLOBAL.get_or_init(|| {
-      let platform =
-        v8::new_unprotected_default_platform(0, false).make_shared();
-      v8::V8::initialize_platform(platform);
-      v8::V8::initialize();
-    });
+    crate::ensure_v8_initialized_for_test();
     ISOLATE.with(|cell| {
       let mut isolate = cell
         .get_or_init(|| {

@@ -59,6 +59,7 @@ use crate::FeatureChecker;
 use crate::code_cache::CodeCache;
 use crate::code_cache::CodeCacheType;
 use crate::deno_inspector_server::get_inspector_server;
+use crate::idle::IsolateIdleHandle;
 use crate::ops;
 use crate::shared::runtime;
 
@@ -203,6 +204,7 @@ pub struct MainWorker {
   dispatch_process_beforeexit_event_fn_global: v8::Global<v8::Function>,
   dispatch_process_exit_event_fn_global: v8::Global<v8::Function>,
   memory_trim_handle: Option<tokio::task::JoinHandle<()>>,
+  idle_handle: IsolateIdleHandle,
 }
 
 impl Drop for MainWorker {
@@ -695,6 +697,12 @@ impl MainWorker {
       state.put::<PermissionsContainer>(services.permissions);
       state.put(ops::TestingFeaturesEnabled(enable_testing_features));
       state.put(services.feature_checker);
+      let idle_handle = IsolateIdleHandle::new();
+      state.put(crate::idle::busy_marker(&idle_handle));
+      state.put(idle_handle);
+      state.put(deno_core::CrossThreadIdleExit::new(
+        crate::idle::CROSS_THREAD_IDLE_OPS,
+      ));
     }
 
     // Register the uv_loop_t (created by deno_node extension state callback)
@@ -799,6 +807,11 @@ impl MainWorker {
       )
     };
 
+    let idle_handle = js_runtime
+      .op_state()
+      .borrow()
+      .borrow::<IsolateIdleHandle>()
+      .clone();
     let worker = Self {
       js_runtime,
       should_break_on_first_statement: options.should_break_on_first_statement,
@@ -812,6 +825,7 @@ impl MainWorker {
       dispatch_process_beforeexit_event_fn_global,
       dispatch_process_exit_event_fn_global,
       memory_trim_handle: None,
+      idle_handle,
     };
     (worker, options.bootstrap)
   }
@@ -1025,10 +1039,98 @@ impl MainWorker {
     &mut self,
     wait_for_inspector: bool,
   ) -> Result<(), CoreError> {
-    self
-      .js_runtime
-      .run_event_loop(PollEventLoopOptions { wait_for_inspector })
+    std::future::poll_fn(|cx| self.poll_event_loop(cx, wait_for_inspector))
       .await
+  }
+
+  fn poll_event_loop(
+    &mut self,
+    cx: &mut std::task::Context,
+    wait_for_inspector: bool,
+  ) -> std::task::Poll<Result<(), CoreError>> {
+    self.idle_handle.register_waker(cx);
+    match self
+      .js_runtime
+      .poll_event_loop(cx, PollEventLoopOptions { wait_for_inspector })
+    {
+      std::task::Poll::Ready(result) => {
+        self.idle_handle.publish(true, None);
+        std::task::Poll::Ready(result)
+      }
+      std::task::Poll::Pending => {
+        self.publish_idle_state();
+        // Snapshot both checks. A worker can change idle state between two
+        // separate reads, which previously left the process spinning after
+        // the tree had already gone idle.
+        let tree_idle = self.idle_handle.tree_is_idle();
+        let queued = self.has_queued_worker_work();
+        if tree_idle && !queued {
+          if let Some(error) = self.idle_handle.take_tree_stalled_tla() {
+            return std::task::Poll::Ready(Err(error));
+          }
+          // Every runtime is idle except for cross-thread message waits.
+          // Tell beforeExit that those waits are not more work, then let
+          // the CLI finish the normal unload path.
+          self.set_cross_thread_idle_exit(true);
+          return std::task::Poll::Ready(Ok(()));
+        }
+        self.set_cross_thread_idle_exit(false);
+        std::task::Poll::Pending
+      }
+    }
+  }
+
+  fn publish_idle_state(&mut self) {
+    if self.has_queued_worker_work() {
+      self.idle_handle.publish(false, None);
+      return;
+    }
+    let info = self
+      .js_runtime
+      .cross_thread_idle_info(crate::idle::CROSS_THREAD_IDLE_OPS);
+    let idle = info.idle_except_cross_thread && self.children_are_idle();
+    self.idle_handle.publish(idle, info.stalled_tla);
+  }
+
+  fn children_are_idle(&self) -> bool {
+    let op_state = self.js_runtime.op_state();
+    let state = op_state.borrow();
+    let Some(workers) =
+      state.try_borrow::<crate::ops::worker_host::WorkersTable>()
+    else {
+      return true;
+    };
+    workers.values().all(|worker| {
+      !worker.has_queued_parent_work() && worker.idle_handle().tree_is_idle()
+    })
+  }
+
+  fn set_cross_thread_idle_exit(&self, requested: bool) {
+    let op_state = self.js_runtime.op_state();
+    let state = op_state.borrow();
+    if let Some(exit) = state.try_borrow::<deno_core::CrossThreadIdleExit>() {
+      exit
+        .requested
+        .store(requested, std::sync::atomic::Ordering::SeqCst);
+    }
+  }
+
+  fn has_queued_worker_work(&self) -> bool {
+    if crate::ops::worker_host::has_queued_cross_thread_messages()
+      || deno_web::queued_message_port_messages() > 0
+    {
+      return true;
+    }
+    let op_state = self.js_runtime.op_state();
+    let state = op_state.borrow();
+    let Some(workers) =
+      state.try_borrow::<crate::ops::worker_host::WorkersTable>()
+    else {
+      return false;
+    };
+    workers
+      .values()
+      .any(|worker| worker.has_queued_parent_work())
   }
 
   /// If a debugger session is attached and would otherwise be dropped on
