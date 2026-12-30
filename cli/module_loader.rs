@@ -2356,9 +2356,18 @@ mod tests {
       cleanup_task_handle: Default::default(),
     };
 
-    // note: the oxc based `ParsedSourceCache` no longer stores parsed
-    // sources (they're arena allocated), so its length is always 0
+    let specifier = ModuleSpecifier::parse("file:///a.js").unwrap();
+    let source = "const a = 'hello';";
     let parsed_source_cache = Arc::new(ParsedSourceCache::default());
+    parsed_source_cache
+      .parse_and_analyze_module(
+        &specifier,
+        MediaType::JavaScript,
+        source.into(),
+      )
+      .unwrap();
+
+    assert_eq!(parsed_source_cache.len(), 1);
     assert!(tracker.cleanup_task_handle.lock().is_none());
     tracker.increase();
     tracker.increase();
@@ -2367,8 +2376,10 @@ mod tests {
     assert!(tracker.cleanup_task_handle.lock().is_none());
     tracker.decrease(&parsed_source_cache);
     assert!(tracker.cleanup_task_handle.lock().is_some());
+    assert_eq!(parsed_source_cache.len(), 1);
     tracker.increase();
     assert!(tracker.cleanup_task_handle.lock().is_none());
+    assert_eq!(parsed_source_cache.len(), 1);
     tracker.decrease(&parsed_source_cache);
     // Rather long timeout, but to make sure CI is not flaking on it.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;

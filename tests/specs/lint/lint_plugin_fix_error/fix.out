@@ -7,6 +7,6 @@ Error linting: [WILDLINE]main.ts
     : SyntaxError: Expected a semicolon or an implicit semicolon after a statement, but found none
       |
     1 | const value = garbage test test;
-      |                      ~
-        at file:///[WILDLINE]/main.ts:1:22
+      |                       ~~~~
+        at file:///[WILDLINE]/main.ts:1:23
 Checked 2 files

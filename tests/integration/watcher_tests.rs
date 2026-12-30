@@ -1603,7 +1603,10 @@ async fn test_watch_basic() {
     next_line(&mut stderr_lines).await.unwrap(),
     "1 | syntax error ^^"
   );
-  assert_eq!(next_line(&mut stderr_lines).await.unwrap(), "  |       ~");
+  assert_eq!(
+    next_line(&mut stderr_lines).await.unwrap(),
+    "  |        ~~~~~"
+  );
   assert_contains!(next_line(&mut stderr_lines).await.unwrap(), "at file:");
   assert_contains!(next_line(&mut stderr_lines).await.unwrap(), "Test failed");
 
@@ -2593,7 +2596,10 @@ async fn bench_watch_basic() {
     next_line(&mut stderr_lines).await.unwrap(),
     "1 | syntax error ^^"
   );
-  assert_eq!(next_line(&mut stderr_lines).await.unwrap(), "  |       ~");
+  assert_eq!(
+    next_line(&mut stderr_lines).await.unwrap(),
+    "  |        ~~~~~"
+  );
   assert_contains!(next_line(&mut stderr_lines).await.unwrap(), "at file:");
   assert_contains!(next_line(&mut stderr_lines).await.unwrap(), "Bench failed");
 
