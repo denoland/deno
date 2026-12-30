@@ -213,6 +213,7 @@ pub async fn install_from_entrypoints(
     &entrypoints_flags.entrypoints,
     CollectSpecifiersOptions {
       include_ignored_specified: true,
+      use_gitignore: false,
     },
   )?;
   main_graph_container

@@ -57,6 +57,8 @@ pub struct CheckSpecifiersOptions<'a> {
 pub struct CollectSpecifiersOptions {
   /// Whether to include paths that are specified even if they're ignored.
   pub include_ignored_specified: bool,
+  /// Whether to skip files and directories matched by `.gitignore`.
+  pub use_gitignore: bool,
 }
 
 impl MainModuleGraphContainer {
@@ -130,6 +132,7 @@ impl MainModuleGraphContainer {
           .vendor_dir_path()
           .map(ToOwned::to_owned),
         include_ignored_specified: options.include_ignored_specified,
+        use_gitignore: options.use_gitignore,
       },
       |e| is_script_ext(e.path),
     )

@@ -2066,6 +2066,7 @@ fn collect_specifiers_with_test_mode(
       file_patterns: files.clone(),
       vendor_folder: vendor_folder.map(ToOwned::to_owned),
       include_ignored_specified: false,
+      use_gitignore: false,
     },
     is_supported_test_path_predicate,
   )?;
@@ -2076,6 +2077,7 @@ fn collect_specifiers_with_test_mode(
         file_patterns: files,
         vendor_folder: vendor_folder.map(ToOwned::to_owned),
         include_ignored_specified: false,
+        use_gitignore: false,
       },
       |e| is_supported_test_ext(e.path),
     )
@@ -2576,6 +2578,7 @@ pub async fn run_tests_with_watch(
                   .vendor_dir_path()
                   .map(ToOwned::to_owned),
                 include_ignored_specified: false,
+                use_gitignore: false,
               },
               if workspace_test_options.doc {
                 Box::new(|e: WalkEntry| is_supported_test_ext(e.path))

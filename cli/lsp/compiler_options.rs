@@ -101,6 +101,7 @@ impl LspCompilerOptionsResolver {
             file_patterns: file_patterns.clone(),
             vendor_folder: None,
             include_ignored_specified: true,
+            use_gitignore: false,
           },
           is_lsp_root_file,
         )

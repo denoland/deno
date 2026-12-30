@@ -83,6 +83,8 @@ pub struct CollectSpecifiersOptions {
   pub vendor_folder: Option<PathBuf>,
   /// Whether to include paths that are specified even if they're ignored.
   pub include_ignored_specified: bool,
+  /// Whether to skip files and directories matched by `.gitignore`.
+  pub use_gitignore: bool,
 }
 
 /// Collects module specifiers that satisfy the given predicate as a file path, by recursively walking `include`.
@@ -96,6 +98,7 @@ pub fn collect_specifiers(
     mut file_patterns,
     vendor_folder,
     include_ignored_specified: always_include_specified,
+    use_gitignore,
   } = options;
   let mut prepared = vec![];
 
@@ -132,11 +135,15 @@ pub fn collect_specifiers(
     *include_mut = PathOrPatternSet::new(result);
   }
 
-  let collected_files = FileCollector::new(predicate)
+  let mut file_collector = FileCollector::new(predicate)
     .ignore_git_folder()
     .ignore_node_modules()
-    .set_vendor_folder(vendor_folder)
-    .collect_file_patterns(&CliSys::default(), &file_patterns);
+    .set_vendor_folder(vendor_folder);
+  if use_gitignore {
+    file_collector = file_collector.use_gitignore();
+  }
+  let collected_files =
+    file_collector.collect_file_patterns(&CliSys::default(), &file_patterns);
   let mut collected_files_as_urls = collected_files
     .iter()
     .map(|f| specifier_from_file_path(f).unwrap())
@@ -386,6 +393,7 @@ mod tests {
         },
         vendor_folder: None,
         include_ignored_specified: false,
+        use_gitignore: false,
       },
       predicate,
     )
@@ -435,6 +443,7 @@ mod tests {
         },
         vendor_folder: None,
         include_ignored_specified: false,
+        use_gitignore: false,
       },
       predicate,
     )
@@ -452,6 +461,79 @@ mod tests {
         .map(|s| s.to_string())
         .collect::<Vec<_>>(),
       expected
+    );
+  }
+
+  #[test]
+  fn test_collect_specifiers_gitignore() {
+    let t = TempDir::new();
+    let root_dir_path = t.path().join("project");
+    root_dir_path.create_dir_all();
+    root_dir_path.join("main.ts").write("export {};\n");
+    root_dir_path.join(".gitignore").write("ignore/\n");
+    let ignore_dir_path = root_dir_path.join("ignore");
+    ignore_dir_path.create_dir_all();
+    ignore_dir_path.join("invalid.ts").write("export {};\n");
+
+    let predicate = |e: WalkEntry| {
+      e.path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext == "ts")
+        .unwrap_or(false)
+    };
+
+    let walked = collect_specifiers(
+      CollectSpecifiersOptions {
+        file_patterns: FilePatterns {
+          base: root_dir_path.to_path_buf(),
+          include: Some(PathOrPatternSet::new(vec![PathOrPattern::Path(
+            root_dir_path.to_path_buf(),
+          )])),
+          exclude: Default::default(),
+        },
+        vendor_folder: None,
+        include_ignored_specified: false,
+        use_gitignore: true,
+      },
+      predicate,
+    )
+    .unwrap();
+
+    let root_dir_url = ModuleSpecifier::from_file_path(&root_dir_path)
+      .unwrap()
+      .to_string();
+    assert_eq!(
+      walked
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>(),
+      vec![format!("{root_dir_url}/main.ts")]
+    );
+
+    let explicit = collect_specifiers(
+      CollectSpecifiersOptions {
+        file_patterns: FilePatterns {
+          base: root_dir_path.to_path_buf(),
+          include: Some(PathOrPatternSet::new(vec![PathOrPattern::Path(
+            ignore_dir_path.join("invalid.ts").to_path_buf(),
+          )])),
+          exclude: Default::default(),
+        },
+        vendor_folder: None,
+        include_ignored_specified: false,
+        use_gitignore: true,
+      },
+      predicate,
+    )
+    .unwrap();
+
+    assert_eq!(
+      explicit
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>(),
+      vec![format!("{root_dir_url}/ignore/invalid.ts")]
     );
   }
 }
