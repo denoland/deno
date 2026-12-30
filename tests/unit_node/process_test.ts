@@ -1198,6 +1198,25 @@ Deno.test({
 });
 
 Deno.test({
+  name: "process emits exit when frozen",
+  async fn() {
+    const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "eval",
+        `
+        import process from "node:process";
+        process.on("exit", () => console.log(process._exiting));
+        Object.freeze(process);
+        `,
+      ],
+    }).output();
+    const decoder = new TextDecoder();
+    assertEquals(code, 0, decoder.decode(stderr));
+    assertEquals(decoder.decode(stdout).trim(), "true");
+  },
+});
+
+Deno.test({
   name: "process.reallyExit",
   async fn() {
     const command = new Deno.Command(Deno.execPath(), {

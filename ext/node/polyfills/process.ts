@@ -82,7 +82,7 @@ const {
   version,
   versions,
 } = core.loadExtScript("ext:deno_node/_process/process.ts");
-const { _exiting } = core.loadExtScript("ext:deno_node/_process/exiting.ts");
+let { _exiting } = core.loadExtScript("ext:deno_node/_process/exiting.ts");
 export { _nextTick as nextTick, chdir, cwd, env, version, versions };
 // Lazily load the stream/tty machinery. Static imports here would pin
 // `node:stream`, `node:net` and `node:tty` (TTYWriteStream extends net.Socket)
@@ -1266,7 +1266,18 @@ process.reallyExit = (code: number) => {
   return Deno.exit(code || 0);
 };
 
-process._exiting = _exiting;
+// Like Node, keep the exit flag writable even when process is frozen.
+ObjectDefineProperty(process, "_exiting", {
+  __proto__: null,
+  configurable: true,
+  enumerable: true,
+  get() {
+    return _exiting;
+  },
+  set(value) {
+    _exiting = !!value;
+  },
+});
 
 // Exception capture callback (used by node:domain)
 // deno-lint-ignore no-explicit-any
