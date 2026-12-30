@@ -86,6 +86,7 @@ struct ConfigUpdater {
   cst: CstRootNode,
   root_object: CstObject,
   path: PathBuf,
+  original_contents: String,
   modified: bool,
 }
 
@@ -108,6 +109,7 @@ impl ConfigUpdater {
       cst,
       root_object,
       path: config_file_path,
+      original_contents: config_file_contents,
       modified: false,
     })
   }
@@ -362,6 +364,16 @@ impl ConfigUpdater {
     std::fs::write(&self.path, new_text).with_context(|| {
       format!("failed writing to '{}'", self.path.display())
     })?;
+    Ok(())
+  }
+
+  fn revert(&self) -> Result<(), AnyError> {
+    if !self.modified {
+      return Ok(());
+    }
+
+    std::fs::write(&self.path, &self.original_contents)
+      .with_context(|| format!("failed restoring '{}'", self.path.display()))?;
     Ok(())
   }
 }
@@ -801,15 +813,15 @@ pub async fn add(
   }
 
   if !add_flags.no_save {
-    if let Some(npm) = npm_config {
+    if let Some(npm) = &npm_config {
       npm.commit()?;
     }
-    if let Some(deno) = deno_config {
+    if let Some(deno) = &deno_config {
       deno.commit()?;
     }
   }
 
-  npm_install_after_modification(
+  let result = npm_install_after_modification(
     flags,
     Some(jsr_resolver),
     CacheTopLevelDepsOptions {
@@ -817,7 +829,17 @@ pub async fn add(
       additional_roots,
     },
   )
-  .await?;
+  .await;
+
+  if let Err(err) = result {
+    // don't leave a dependency in the config that failed to install
+    for config in [&npm_config, &deno_config].into_iter().flatten() {
+      if let Err(revert_err) = config.revert() {
+        log::warn!("{revert_err:#}");
+      }
+    }
+    return Err(err);
+  }
 
   Ok(())
 }

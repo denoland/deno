@@ -1,0 +1,41 @@
+{
+  "tempDir": true,
+  "tests": {
+    "deno_json": {
+      "steps": [
+        {
+          "cwd": "deno_json",
+          "args": "add npm:@denotest/tarballs-privateserver404@1.0.0",
+          "output": "add.out",
+          "exitCode": 1
+        },
+        {
+          "cwd": "deno_json",
+          "args": [
+            "eval",
+            "console.log(Deno.readTextFileSync('deno.json').trim())"
+          ],
+          "output": "deno.json.out"
+        }
+      ]
+    },
+    "package_json": {
+      "steps": [
+        {
+          "cwd": "package_json",
+          "args": "add npm:@denotest/tarballs-privateserver404@1.0.0",
+          "output": "add.out",
+          "exitCode": 1
+        },
+        {
+          "cwd": "package_json",
+          "args": [
+            "eval",
+            "console.log(Deno.readTextFileSync('package.json').trim())"
+          ],
+          "output": "package.json.out"
+        }
+      ]
+    }
+  }
+}
