@@ -963,6 +963,14 @@ async fn op_kv_atomic_write(
     if let Some(schedule) = enqueue.backoff_schedule.as_ref() {
       total_payload_size += 4 * schedule.len();
     }
+    for key in &enqueue.keys_if_undelivered {
+      if key.is_empty() {
+        return Err(KvErrorKind::EmptyKey.into_box());
+      }
+      let key_size = check_write_key_size(key, &config)?;
+      total_payload_size += key_size;
+      total_key_size += key_size;
+    }
   }
 
   if total_payload_size > config.max_total_mutation_size_bytes {
