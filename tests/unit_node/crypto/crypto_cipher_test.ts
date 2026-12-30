@@ -1022,6 +1022,43 @@ Deno.test({
   },
 });
 
+for (const algorithm of ["aes-256-gcm", "chacha20-poly1305"]) {
+  Deno.test({
+    name: `${algorithm} setAAD after update throws, and the cipher still works`,
+    fn() {
+      const key = Buffer.alloc(32, 0x42);
+      const iv = Buffer.alloc(12, 0x24);
+      const plaintext = Buffer.from("hello world");
+      const aad = Buffer.from("aad");
+      // deno-lint-ignore no-explicit-any
+      const createCipher = (crypto.createCipheriv as any).bind(crypto);
+      // deno-lint-ignore no-explicit-any
+      const createDecipher = (crypto.createDecipheriv as any).bind(crypto);
+
+      const c = createCipher(algorithm, key, iv);
+      c.setAAD(aad);
+      const head = c.update(plaintext);
+      assertThrows(
+        () => c.setAAD(Buffer.from("late")),
+        Error,
+        "Invalid state for operation setAAD",
+      );
+      const enc = Buffer.concat([head, c.final()]);
+
+      const d = createDecipher(algorithm, key, iv);
+      d.setAAD(aad);
+      d.setAuthTag(c.getAuthTag());
+      const decHead = d.update(enc);
+      assertThrows(
+        () => d.setAAD(Buffer.from("late")),
+        Error,
+        "Invalid state for operation setAAD",
+      );
+      assertEquals(Buffer.concat([decHead, d.final()]), plaintext);
+    },
+  });
+}
+
 Deno.test({
   name: "chacha20 matches the RFC 8439 test vector and round-trips",
   fn() {

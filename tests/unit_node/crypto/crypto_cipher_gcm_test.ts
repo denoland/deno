@@ -310,6 +310,36 @@ Deno.test({
 });
 
 Deno.test({
+  name: "aes gcm joins the AAD of repeated setAAD calls",
+  fn() {
+    const key = Buffer.alloc(32, 0x42);
+    const iv = Buffer.alloc(12, 0x24);
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    cipher.setAAD(Buffer.from("first"));
+    cipher.setAAD(Buffer.from("second"));
+    const ciphertext = Buffer.concat([
+      cipher.update(Buffer.from("hello world")),
+      cipher.final(),
+    ]);
+    // Node.js 24 output
+    assertEquals(ciphertext.toString("hex"), "7df4a82d86e6b151548446");
+    assertEquals(
+      cipher.getAuthTag().toString("hex"),
+      "be3b824bdbd51171c645eea516559827",
+    );
+
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(Buffer.from("firstsecond"));
+    decipher.setAuthTag(cipher.getAuthTag());
+    const plaintext = Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final(),
+    ]);
+    assertEquals(plaintext.toString(), "hello world");
+  },
+});
+
+Deno.test({
   name: "aes gcm getAuthTag before final throws state error",
   fn() {
     const cipher = crypto.createCipheriv(

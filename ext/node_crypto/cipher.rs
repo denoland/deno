@@ -9,11 +9,10 @@ use aes::cipher::BlockDecryptMut;
 use aes::cipher::BlockEncryptMut;
 use aes::cipher::KeyIvInit;
 use aes::cipher::KeySizeUser;
-use aes::cipher::StreamCipher;
 use aes::cipher::block_padding::Pkcs7;
+use aes::cipher::block_padding::RawPadding;
 use deno_core::Resource;
 use deno_error::JsErrorClass;
-use digest::KeyInit;
 use digest::generic_array::GenericArray;
 use subtle::ConstantTimeEq;
 
@@ -298,212 +297,239 @@ pub fn aes_unwrap_key(
   }
 }
 
-type Aes128Gcm = aead_gcm_stream::AesGcm<aes::Aes128>;
-type Aes256Gcm = aead_gcm_stream::AesGcm<aes::Aes256>;
-
 enum CipherInitError {
   ContextAllocation,
   InitFailed,
 }
 
-/// ChaCha20-Poly1305 cipher backed by aws-lc-sys (BoringSSL).
-///
-/// Uses the streaming EVP_CIPHER API for hardware-accelerated performance
-/// on all platforms (NEON on aarch64, AVX2/SSE on x86_64).
-struct ChaCha20Poly1305Cipher {
+/// `EVP_CipherUpdate` takes an `int` length, and refuses block-mode input
+/// within one block of `INT_MAX`.
+const MAX_EVP_UPDATE_LEN: usize = 1 << 30;
+
+struct EvpCipherCtx {
   ctx: *mut aws_lc_sys::EVP_CIPHER_CTX,
-  aad_buf: Vec<u8>,
-  aad_flushed: bool,
+  block_size: usize,
+}
+
+impl EvpCipherCtx {
+  fn new(
+    cipher: unsafe extern "C" fn() -> *const aws_lc_sys::EVP_CIPHER,
+    key: &[u8],
+    iv: &[u8],
+    encrypting: bool,
+  ) -> Result<Self, CipherInitError> {
+    // SAFETY: EVP_CIPHER_CTX_new returns a new context, or NULL.
+    let ctx = unsafe { aws_lc_sys::EVP_CIPHER_CTX_new() };
+    if ctx.is_null() {
+      return Err(CipherInitError::ContextAllocation);
+    }
+    let mut this = Self { ctx, block_size: 0 };
+    let iv_len =
+      i32::try_from(iv.len()).map_err(|_| CipherInitError::InitFailed)?;
+    let enc = i32::from(encrypting);
+    // SAFETY: ctx is valid and `cipher` returns a static cipher. The checks
+    // below make EVP's key and IV lengths equal the slice lengths.
+    unsafe {
+      let cipher = cipher();
+      if key.len() != aws_lc_sys::EVP_CIPHER_key_length(cipher) as usize {
+        return Err(CipherInitError::InitFailed);
+      }
+      if aws_lc_sys::EVP_CipherInit_ex(
+        ctx,
+        cipher,
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        std::ptr::null(),
+        enc,
+      ) != 1
+      {
+        return Err(CipherInitError::InitFailed);
+      }
+      if iv.len() != aws_lc_sys::EVP_CIPHER_iv_length(cipher) as usize
+        && aws_lc_sys::EVP_CIPHER_CTX_ctrl(
+          ctx,
+          aws_lc_sys::EVP_CTRL_AEAD_SET_IVLEN,
+          iv_len,
+          std::ptr::null_mut(),
+        ) != 1
+      {
+        return Err(CipherInitError::InitFailed);
+      }
+      let iv = if iv.is_empty() {
+        std::ptr::null()
+      } else {
+        iv.as_ptr()
+      };
+      if aws_lc_sys::EVP_CipherInit_ex(
+        ctx,
+        std::ptr::null(),
+        std::ptr::null_mut(),
+        key.as_ptr(),
+        iv,
+        enc,
+      ) != 1
+      {
+        return Err(CipherInitError::InitFailed);
+      }
+      // `r#final` adds and checks PKCS#7 padding itself.
+      aws_lc_sys::EVP_CIPHER_CTX_set_padding(ctx, 0);
+      this.block_size = aws_lc_sys::EVP_CIPHER_CTX_block_size(ctx) as usize;
+    }
+    Ok(this)
+  }
+
+  fn update(&mut self, input: &[u8], output: &mut [u8]) {
+    assert!(output.len() >= input.len());
+    assert!(input.len().is_multiple_of(self.block_size));
+    for (input, output) in input
+      .chunks(MAX_EVP_UPDATE_LEN)
+      .zip(output.chunks_mut(MAX_EVP_UPDATE_LEN))
+    {
+      let mut out_len = 0;
+      // SAFETY: with whole blocks and padding off, EVP writes input.len()
+      // bytes, which output has room for.
+      let ret = unsafe {
+        aws_lc_sys::EVP_CipherUpdate(
+          self.ctx,
+          output.as_mut_ptr(),
+          &mut out_len,
+          input.as_ptr(),
+          input.len() as i32,
+        )
+      };
+      assert_eq!(ret, 1, "EVP_CipherUpdate failed");
+    }
+  }
+
+  fn update_aad(&mut self, aad: &[u8]) -> bool {
+    aad.chunks(MAX_EVP_UPDATE_LEN).all(|aad| {
+      let mut out_len = 0;
+      // SAFETY: a NULL output makes the input AAD; EVP writes nothing.
+      let ret = unsafe {
+        aws_lc_sys::EVP_CipherUpdate(
+          self.ctx,
+          std::ptr::null_mut(),
+          &mut out_len,
+          aad.as_ptr(),
+          aad.len() as i32,
+        )
+      };
+      ret == 1
+    })
+  }
+
+  fn finish(&mut self) -> bool {
+    let mut out_len = 0;
+    // SAFETY: AEAD ciphers write no output at the end.
+    unsafe {
+      aws_lc_sys::EVP_CipherFinal_ex(
+        self.ctx,
+        std::ptr::null_mut(),
+        &mut out_len,
+      ) == 1
+    }
+  }
+
+  fn get_tag(&mut self, tag: &mut [u8]) -> bool {
+    let Ok(tag_len) = i32::try_from(tag.len()) else {
+      return false;
+    };
+    // SAFETY: EVP writes at most `tag_len` bytes into tag.
+    unsafe {
+      aws_lc_sys::EVP_CIPHER_CTX_ctrl(
+        self.ctx,
+        aws_lc_sys::EVP_CTRL_AEAD_GET_TAG,
+        tag_len,
+        tag.as_mut_ptr().cast(),
+      ) == 1
+    }
+  }
+
+  fn set_tag(&mut self, tag: &[u8]) -> bool {
+    let Ok(tag_len) = i32::try_from(tag.len()) else {
+      return false;
+    };
+    // SAFETY: EVP reads at most `tag_len` bytes from tag.
+    unsafe {
+      aws_lc_sys::EVP_CIPHER_CTX_ctrl(
+        self.ctx,
+        aws_lc_sys::EVP_CTRL_AEAD_SET_TAG,
+        tag_len,
+        tag.as_ptr().cast_mut().cast(),
+      ) == 1
+    }
+  }
+}
+
+impl Drop for EvpCipherCtx {
+  fn drop(&mut self) {
+    // SAFETY: this struct owns ctx and frees it only here.
+    unsafe {
+      aws_lc_sys::EVP_CIPHER_CTX_free(self.ctx);
+    }
+  }
+}
+
+struct AeadCipher {
+  ctx: EvpCipherCtx,
+  /// aws-lc's GCM refuses AAD after data, and that poisons the context.
+  started: bool,
   auth_tag_length: usize,
 }
 
-// SAFETY: ChaCha20Poly1305Cipher is only accessed from a single thread
-// (via RefCell in CipherContext/DecipherContext). The EVP_CIPHER_CTX
-// pointer is exclusively owned by this struct.
-unsafe impl Send for ChaCha20Poly1305Cipher {}
-
-impl ChaCha20Poly1305Cipher {
+impl AeadCipher {
   fn new(
+    cipher: unsafe extern "C" fn() -> *const aws_lc_sys::EVP_CIPHER,
     key: &[u8],
     iv: &[u8],
     auth_tag_length: usize,
     encrypting: bool,
   ) -> Result<Self, CipherInitError> {
-    // SAFETY: We allocate a new EVP_CIPHER_CTX and initialize it with
-    // validated key/iv. The ctx is exclusively owned by this struct and
-    // freed in Drop.
-    unsafe {
-      let ctx = aws_lc_sys::EVP_CIPHER_CTX_new();
-      if ctx.is_null() {
-        return Err(CipherInitError::ContextAllocation);
-      }
-
-      let cipher = aws_lc_sys::EVP_chacha20_poly1305();
-      let enc = if encrypting { 1 } else { 0 };
-      let ret = aws_lc_sys::EVP_CipherInit_ex(
-        ctx,
-        cipher,
-        std::ptr::null_mut(),
-        key.as_ptr(),
-        iv.as_ptr(),
-        enc,
-      );
-      if ret != 1 {
-        aws_lc_sys::EVP_CIPHER_CTX_free(ctx);
-        return Err(CipherInitError::InitFailed);
-      }
-
-      Ok(ChaCha20Poly1305Cipher {
-        ctx,
-        aad_buf: Vec::new(),
-        aad_flushed: false,
-        auth_tag_length,
-      })
-    }
+    Ok(AeadCipher {
+      ctx: EvpCipherCtx::new(cipher, key, iv, encrypting)?,
+      started: false,
+      auth_tag_length,
+    })
   }
 
-  fn set_aad(&mut self, aad: &[u8]) {
-    self.aad_buf.extend_from_slice(aad);
+  fn set_aad(&mut self, aad: &[u8]) -> bool {
+    !self.started && self.ctx.update_aad(aad)
   }
 
-  /// Flush buffered AAD to EVP context. Called lazily before the first
-  /// encrypt/decrypt so that multiple setAAD() calls are concatenated.
-  fn flush_aad(&mut self) {
-    if !self.aad_flushed {
-      self.aad_flushed = true;
-      if !self.aad_buf.is_empty() {
-        // SAFETY: ctx is valid, aad_buf is a valid slice. Passing NULL
-        // output tells EVP this is AAD, not plaintext/ciphertext.
-        // Length is validated to fit in i32 before casting.
-        unsafe {
-          let aad_len: i32 = self
-            .aad_buf
-            .len()
-            .try_into()
-            .expect("AAD length exceeds i32::MAX");
-          let mut outl: i32 = 0;
-          let ret = aws_lc_sys::EVP_CipherUpdate(
-            self.ctx,
-            std::ptr::null_mut(),
-            &mut outl,
-            self.aad_buf.as_ptr(),
-            aad_len,
-          );
-          assert_eq!(ret, 1, "EVP_CipherUpdate for AAD failed");
-        }
-      }
-    }
-  }
-
-  fn encrypt(&mut self, input: &[u8], output: &mut [u8]) {
-    assert!(output.len() >= input.len());
-    self.flush_aad();
-    // SAFETY: ctx is valid and initialized for encryption. output is
-    // caller-provided with at least input.len() bytes. EVP_CipherUpdate
-    // writes at most input.len() bytes for a stream cipher.
-    // Length is validated to fit in i32 before casting.
-    unsafe {
-      let input_len: i32 = input
-        .len()
-        .try_into()
-        .expect("input length exceeds i32::MAX");
-      let mut outl: i32 = 0;
-      let ret = aws_lc_sys::EVP_CipherUpdate(
-        self.ctx,
-        output.as_mut_ptr(),
-        &mut outl,
-        input.as_ptr(),
-        input_len,
-      );
-      assert_eq!(ret, 1, "EVP_CipherUpdate for encryption failed");
-    }
-  }
-
-  fn decrypt(&mut self, input: &[u8], output: &mut [u8]) {
-    assert!(output.len() >= input.len());
-    self.flush_aad();
-    // SAFETY: ctx is valid and initialized for decryption. output is
-    // caller-provided with at least input.len() bytes.
-    // Length is validated to fit in i32 before casting.
-    unsafe {
-      let input_len: i32 = input
-        .len()
-        .try_into()
-        .expect("input length exceeds i32::MAX");
-      let mut outl: i32 = 0;
-      let ret = aws_lc_sys::EVP_CipherUpdate(
-        self.ctx,
-        output.as_mut_ptr(),
-        &mut outl,
-        input.as_ptr(),
-        input_len,
-      );
-      assert_eq!(ret, 1, "EVP_CipherUpdate for decryption failed");
-    }
+  fn update(&mut self, input: &[u8], output: &mut [u8]) {
+    self.started = true;
+    self.ctx.update(input, output);
   }
 
   fn compute_tag(mut self) -> Vec<u8> {
-    self.flush_aad();
-    // SAFETY: ctx is valid. CipherFinal_ex finalizes the AEAD operation,
-    // then CTRL_AEAD_GET_TAG retrieves the computed authentication tag.
-    // The tag buffer is freshly allocated with the correct length
-    // (validated to 1..=16 at construction).
-    unsafe {
-      let mut outl: i32 = 0;
-      let ret = aws_lc_sys::EVP_CipherFinal_ex(
-        self.ctx,
-        std::ptr::null_mut(),
-        &mut outl,
-      );
-      assert_eq!(ret, 1, "EVP_CipherFinal_ex failed");
-
-      let mut tag = vec![0u8; self.auth_tag_length];
-      let ret = aws_lc_sys::EVP_CIPHER_CTX_ctrl(
-        self.ctx,
-        aws_lc_sys::EVP_CTRL_AEAD_GET_TAG,
-        self.auth_tag_length as i32,
-        tag.as_mut_ptr() as *mut std::ffi::c_void,
-      );
-      assert_eq!(ret, 1, "EVP_CTRL_AEAD_GET_TAG failed");
-
-      tag
-    }
+    assert!(self.ctx.finish(), "EVP_CipherFinal_ex failed");
+    let mut tag = vec![0u8; self.auth_tag_length];
+    assert!(self.ctx.get_tag(&mut tag), "EVP_CTRL_AEAD_GET_TAG failed");
+    tag
   }
 
   fn verify_tag(mut self, auth_tag: &[u8]) -> bool {
-    self.flush_aad();
-    // SAFETY: ctx is valid and initialized for decryption. We set the
-    // expected tag via CTRL_AEAD_SET_TAG, then CipherFinal_ex performs
-    // constant-time tag comparison internally, returning 0 on mismatch.
-    unsafe {
-      let ret = aws_lc_sys::EVP_CIPHER_CTX_ctrl(
-        self.ctx,
-        aws_lc_sys::EVP_CTRL_AEAD_SET_TAG,
-        auth_tag.len() as i32,
-        auth_tag.as_ptr() as *mut std::ffi::c_void,
-      );
-      if ret != 1 {
-        return false;
-      }
-
-      let mut outl: i32 = 0;
-      let ret = aws_lc_sys::EVP_CipherFinal_ex(
-        self.ctx,
-        std::ptr::null_mut(),
-        &mut outl,
-      );
-      ret == 1
-    }
+    auth_tag.len() == self.auth_tag_length
+      && self.ctx.set_tag(auth_tag)
+      && self.ctx.finish()
   }
 }
 
-impl Drop for ChaCha20Poly1305Cipher {
-  fn drop(&mut self) {
-    // SAFETY: ctx was allocated by EVP_CIPHER_CTX_new and is exclusively
-    // owned by this struct. This is the only place it is freed.
-    unsafe {
-      aws_lc_sys::EVP_CIPHER_CTX_free(self.ctx);
+fn cipher_init_error(err: CipherInitError) -> CipherError {
+  match err {
+    CipherInitError::ContextAllocation => {
+      panic!("Failed to allocate EVP_CIPHER_CTX")
     }
+    CipherInitError::InitFailed => CipherError::InvalidKeyLength,
+  }
+}
+
+fn decipher_init_error(err: CipherInitError) -> DecipherError {
+  match err {
+    CipherInitError::ContextAllocation => {
+      panic!("Failed to allocate EVP_CIPHER_CTX")
+    }
+    CipherInitError::InitFailed => DecipherError::InvalidKeyLength,
   }
 }
 
@@ -625,36 +651,24 @@ impl ChaCha20Cipher {
 }
 
 enum Cipher {
-  Aes128Cbc(Box<cbc::Encryptor<aes::Aes128>>),
-  Aes128Ecb(Box<ecb::Encryptor<aes::Aes128>>),
-  Aes192Ecb(Box<ecb::Encryptor<aes::Aes192>>),
-  Aes256Ecb(Box<ecb::Encryptor<aes::Aes256>>),
-  Aes128Gcm(Box<Aes128Gcm>, Option<usize>),
-  Aes256Gcm(Box<Aes256Gcm>, Option<usize>),
-  Aes256Cbc(Box<cbc::Encryptor<aes::Aes256>>),
-  Aes128Ctr(Box<ctr::Ctr128BE<aes::Aes128>>),
-  Aes192Ctr(Box<ctr::Ctr128BE<aes::Aes192>>),
-  Aes256Ctr(Box<ctr::Ctr128BE<aes::Aes256>>),
+  AesCbc(EvpCipherCtx),
+  AesEcb(EvpCipherCtx),
+  AesCtr(EvpCipherCtx),
+  AesGcm(Box<AeadCipher>),
   DesEde3Cbc(Box<cbc::Encryptor<des::TdesEde3>>),
   ChaCha20(Box<ChaCha20Cipher>),
-  ChaCha20Poly1305(Box<ChaCha20Poly1305Cipher>),
+  ChaCha20Poly1305(Box<AeadCipher>),
   // TODO(kt3k): add more algorithms Aes192Cbc, etc.
 }
 
 enum Decipher {
-  Aes128Cbc(Box<cbc::Decryptor<aes::Aes128>>),
-  Aes128Ecb(Box<ecb::Decryptor<aes::Aes128>>),
-  Aes192Ecb(Box<ecb::Decryptor<aes::Aes192>>),
-  Aes256Ecb(Box<ecb::Decryptor<aes::Aes256>>),
-  Aes128Gcm(Box<Aes128Gcm>, Option<usize>),
-  Aes256Gcm(Box<Aes256Gcm>, Option<usize>),
-  Aes256Cbc(Box<cbc::Decryptor<aes::Aes256>>),
-  Aes128Ctr(Box<ctr::Ctr128BE<aes::Aes128>>),
-  Aes192Ctr(Box<ctr::Ctr128BE<aes::Aes192>>),
-  Aes256Ctr(Box<ctr::Ctr128BE<aes::Aes256>>),
+  AesCbc(EvpCipherCtx),
+  AesEcb(EvpCipherCtx),
+  AesCtr(EvpCipherCtx),
+  AesGcm(Box<AeadCipher>, Option<usize>),
   DesEde3Cbc(Box<cbc::Decryptor<des::TdesEde3>>),
   ChaCha20(Box<ChaCha20Cipher>),
-  ChaCha20Poly1305(Box<ChaCha20Poly1305Cipher>, Option<usize>),
+  ChaCha20Poly1305(Box<AeadCipher>, Option<usize>),
   // TODO(kt3k): add more algorithms Aes192Cbc, Aes128GCM, etc.
 }
 
@@ -696,8 +710,8 @@ impl CipherContext {
     })
   }
 
-  pub fn set_aad(&self, aad: &[u8]) {
-    self.cipher.borrow_mut().set_aad(aad);
+  pub fn set_aad(&self, aad: &[u8]) -> bool {
+    self.cipher.borrow_mut().set_aad(aad)
   }
 
   pub fn encrypt(&self, input: &[u8], output: &mut [u8]) {
@@ -761,8 +775,8 @@ impl DecipherContext {
     Ok(())
   }
 
-  pub fn set_aad(&self, aad: &[u8]) {
-    self.decipher.borrow_mut().set_aad(aad);
+  pub fn set_aad(&self, aad: &[u8]) -> bool {
+    self.decipher.borrow_mut().set_aad(aad)
   }
 
   pub fn decrypt(&self, input: &[u8], output: &mut [u8]) {
@@ -822,6 +836,33 @@ fn is_valid_chacha20_poly1305_tag_length(tag_len: usize) -> bool {
   (1..=16).contains(&tag_len)
 }
 
+fn evp_cipher(
+  cipher: unsafe extern "C" fn() -> *const aws_lc_sys::EVP_CIPHER,
+  key: &[u8],
+  iv: &[u8],
+) -> Result<EvpCipherCtx, CipherError> {
+  EvpCipherCtx::new(cipher, key, iv, true).map_err(cipher_init_error)
+}
+
+fn encrypt_pkcs7(
+  ctx: &mut EvpCipherCtx,
+  input: &[u8],
+  output: &mut [u8],
+) -> Result<(), CipherError> {
+  let whole = input.len() - input.len() % 16;
+  let output = output
+    .get_mut(..whole + 16)
+    .ok_or(CipherError::CannotPadInputData)?;
+  let (whole_output, last_output) = output.split_at_mut(whole);
+  ctx.update(&input[..whole], whole_output);
+  let rest = &input[whole..];
+  let mut block = [0u8; 16];
+  block[..rest.len()].copy_from_slice(rest);
+  Pkcs7::raw_pad(&mut block, rest.len());
+  ctx.update(&block, last_output);
+  Ok(())
+}
+
 impl Cipher {
   fn new(
     algorithm_name: &str,
@@ -838,7 +879,7 @@ impl Cipher {
         if iv.len() != 16 {
           return Err(CipherError::InvalidInitializationVector);
         }
-        Aes128Cbc(Box::new(cbc::Encryptor::new(key.into(), iv.into())))
+        AesCbc(evp_cipher(aws_lc_sys::EVP_aes_128_cbc, key, iv)?)
       }
       "aes-128-ecb" => {
         if key.len() != 16 {
@@ -847,7 +888,7 @@ impl Cipher {
         if !iv.is_empty() {
           return Err(CipherError::InvalidInitializationVector);
         }
-        Aes128Ecb(Box::new(ecb::Encryptor::new(key.into())))
+        AesEcb(evp_cipher(aws_lc_sys::EVP_aes_128_ecb, key, iv)?)
       }
       "aes-192-ecb" => {
         if key.len() != 24 {
@@ -856,7 +897,7 @@ impl Cipher {
         if !iv.is_empty() {
           return Err(CipherError::InvalidInitializationVector);
         }
-        Aes192Ecb(Box::new(ecb::Encryptor::new(key.into())))
+        AesEcb(evp_cipher(aws_lc_sys::EVP_aes_192_ecb, key, iv)?)
       }
       "aes-256-ecb" => {
         if key.len() != 32 {
@@ -865,7 +906,7 @@ impl Cipher {
         if !iv.is_empty() {
           return Err(CipherError::InvalidInitializationVector);
         }
-        Aes256Ecb(Box::new(ecb::Encryptor::new(key.into())))
+        AesEcb(evp_cipher(aws_lc_sys::EVP_aes_256_ecb, key, iv)?)
       }
       "aes-128-gcm" => {
         if key.len() != aes::Aes128::key_size() {
@@ -881,10 +922,16 @@ impl Cipher {
           return Err(CipherError::InvalidAuthTag(tag_len));
         }
 
-        let cipher =
-          aead_gcm_stream::AesGcm::<aes::Aes128>::new(key.into(), iv);
-
-        Aes128Gcm(Box::new(cipher), auth_tag_length)
+        AesGcm(Box::new(
+          AeadCipher::new(
+            aws_lc_sys::EVP_aes_128_gcm,
+            key,
+            iv,
+            auth_tag_length.unwrap_or(16),
+            true,
+          )
+          .map_err(cipher_init_error)?,
+        ))
       }
       "aes-256-gcm" => {
         if key.len() != aes::Aes256::key_size() {
@@ -900,10 +947,16 @@ impl Cipher {
           return Err(CipherError::InvalidAuthTag(tag_len));
         }
 
-        let cipher =
-          aead_gcm_stream::AesGcm::<aes::Aes256>::new(key.into(), iv);
-
-        Aes256Gcm(Box::new(cipher), auth_tag_length)
+        AesGcm(Box::new(
+          AeadCipher::new(
+            aws_lc_sys::EVP_aes_256_gcm,
+            key,
+            iv,
+            auth_tag_length.unwrap_or(16),
+            true,
+          )
+          .map_err(cipher_init_error)?,
+        ))
       }
       "aes256" | "aes-256-cbc" => {
         if key.len() != 32 {
@@ -913,7 +966,7 @@ impl Cipher {
           return Err(CipherError::InvalidInitializationVector);
         }
 
-        Aes256Cbc(Box::new(cbc::Encryptor::new(key.into(), iv.into())))
+        AesCbc(evp_cipher(aws_lc_sys::EVP_aes_256_cbc, key, iv)?)
       }
       "aes-256-ctr" => {
         if key.len() != 32 {
@@ -922,7 +975,7 @@ impl Cipher {
         if iv.len() != 16 {
           return Err(CipherError::InvalidInitializationVector);
         }
-        Aes256Ctr(Box::new(ctr::Ctr128BE::new(key.into(), iv.into())))
+        AesCtr(evp_cipher(aws_lc_sys::EVP_aes_256_ctr, key, iv)?)
       }
       "aes-192-ctr" => {
         if key.len() != 24 {
@@ -931,7 +984,7 @@ impl Cipher {
         if iv.len() != 16 {
           return Err(CipherError::InvalidInitializationVector);
         }
-        Aes192Ctr(Box::new(ctr::Ctr128BE::new(key.into(), iv.into())))
+        AesCtr(evp_cipher(aws_lc_sys::EVP_aes_192_ctr, key, iv)?)
       }
       "aes-128-ctr" => {
         if key.len() != 16 {
@@ -940,7 +993,7 @@ impl Cipher {
         if iv.len() != 16 {
           return Err(CipherError::InvalidInitializationVector);
         }
-        Aes128Ctr(Box::new(ctr::Ctr128BE::new(key.into(), iv.into())))
+        AesCtr(evp_cipher(aws_lc_sys::EVP_aes_128_ctr, key, iv)?)
       }
       "des-ede3-cbc" => {
         if key.len() != 24 {
@@ -972,33 +1025,25 @@ impl Cipher {
           return Err(CipherError::InvalidAuthTag(tag_len));
         }
         ChaCha20Poly1305(Box::new(
-          ChaCha20Poly1305Cipher::new(key, iv, tag_len, true).map_err(|e| {
-            match e {
-              CipherInitError::ContextAllocation => {
-                panic!("Failed to allocate EVP_CIPHER_CTX")
-              }
-              CipherInitError::InitFailed => CipherError::InvalidKeyLength,
-            }
-          })?,
+          AeadCipher::new(
+            aws_lc_sys::EVP_chacha20_poly1305,
+            key,
+            iv,
+            tag_len,
+            true,
+          )
+          .map_err(cipher_init_error)?,
         ))
       }
       _ => return Err(CipherError::UnknownCipher(algorithm_name.to_string())),
     })
   }
 
-  fn set_aad(&mut self, aad: &[u8]) {
+  fn set_aad(&mut self, aad: &[u8]) -> bool {
     use Cipher::*;
     match self {
-      Aes128Gcm(cipher, _) => {
-        cipher.set_aad(aad);
-      }
-      Aes256Gcm(cipher, _) => {
-        cipher.set_aad(aad);
-      }
-      ChaCha20Poly1305(cipher) => {
-        cipher.set_aad(aad);
-      }
-      _ => {}
+      AesGcm(cipher) | ChaCha20Poly1305(cipher) => cipher.set_aad(aad),
+      _ => true,
     }
   }
 
@@ -1006,52 +1051,11 @@ impl Cipher {
   fn encrypt(&mut self, input: &[u8], output: &mut [u8]) {
     use Cipher::*;
     match self {
-      Aes128Cbc(encryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          encryptor.encrypt_block_b2b_mut(input.into(), output.into());
-        }
+      AesCbc(ctx) | AesEcb(ctx) | AesCtr(ctx) => {
+        ctx.update(input, output);
       }
-      Aes128Ecb(encryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          encryptor.encrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes192Ecb(encryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          encryptor.encrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes256Ecb(encryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          encryptor.encrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes128Gcm(cipher, _) => {
-        output[..input.len()].copy_from_slice(input);
-        cipher.encrypt(output);
-      }
-      Aes256Gcm(cipher, _) => {
-        output[..input.len()].copy_from_slice(input);
-        cipher.encrypt(output);
-      }
-      Aes256Cbc(encryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          encryptor.encrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes256Ctr(encryptor) => {
-        encryptor.apply_keystream_b2b(input, output).unwrap();
-      }
-      Aes192Ctr(encryptor) => {
-        encryptor.apply_keystream_b2b(input, output).unwrap();
-      }
-      Aes128Ctr(encryptor) => {
-        encryptor.apply_keystream_b2b(input, output).unwrap();
+      AesGcm(cipher) => {
+        cipher.update(input, output);
       }
       DesEde3Cbc(encryptor) => {
         assert!(input.len().is_multiple_of(8));
@@ -1063,7 +1067,7 @@ impl Cipher {
         cipher.apply_keystream(input, output);
       }
       ChaCha20Poly1305(cipher) => {
-        cipher.encrypt(input, output);
+        cipher.update(input, output);
       }
     }
   }
@@ -1077,89 +1081,17 @@ impl Cipher {
   ) -> Result<Tag, CipherError> {
     use Cipher::*;
     match (self, auto_pad) {
-      (Aes128Cbc(encryptor), true) => {
-        let _ = (*encryptor)
-          .encrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| CipherError::CannotPadInputData)?;
+      (AesCbc(mut ctx) | AesEcb(mut ctx), true) => {
+        encrypt_pkcs7(&mut ctx, input, output)?;
         Ok(None)
       }
-      (Aes128Cbc(mut encryptor), false) => {
-        encryptor.encrypt_block_b2b_mut(
-          GenericArray::from_slice(input),
-          GenericArray::from_mut_slice(output),
-        );
+      (AesCbc(mut ctx) | AesEcb(mut ctx), false) => {
+        ctx.update(input, output);
         Ok(None)
       }
-      (Aes128Ecb(encryptor), true) => {
-        let _ = (*encryptor)
-          .encrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| CipherError::CannotPadInputData)?;
-        Ok(None)
-      }
-      (Aes128Ecb(mut encryptor), false) => {
-        encryptor.encrypt_block_b2b_mut(
-          GenericArray::from_slice(input),
-          GenericArray::from_mut_slice(output),
-        );
-        Ok(None)
-      }
-      (Aes192Ecb(encryptor), true) => {
-        let _ = (*encryptor)
-          .encrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| CipherError::CannotPadInputData)?;
-        Ok(None)
-      }
-      (Aes192Ecb(mut encryptor), false) => {
-        encryptor.encrypt_block_b2b_mut(
-          GenericArray::from_slice(input),
-          GenericArray::from_mut_slice(output),
-        );
-        Ok(None)
-      }
-      (Aes256Ecb(encryptor), true) => {
-        let _ = (*encryptor)
-          .encrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| CipherError::CannotPadInputData)?;
-        Ok(None)
-      }
-      (Aes256Ecb(mut encryptor), false) => {
-        encryptor.encrypt_block_b2b_mut(
-          GenericArray::from_slice(input),
-          GenericArray::from_mut_slice(output),
-        );
-        Ok(None)
-      }
-      (Aes128Gcm(cipher, auth_tag_length), _) => {
-        let mut tag = cipher.finish().to_vec();
-        if let Some(tag_len) = auth_tag_length {
-          tag.truncate(tag_len);
-        }
-        Ok(Some(tag))
-      }
-      (Aes256Gcm(cipher, auth_tag_length), _) => {
-        let mut tag = cipher.finish().to_vec();
-        if let Some(tag_len) = auth_tag_length {
-          tag.truncate(tag_len);
-        }
-        Ok(Some(tag))
-      }
-      (Aes256Cbc(encryptor), true) => {
-        let _ = (*encryptor)
-          .encrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| CipherError::CannotPadInputData)?;
-        Ok(None)
-      }
-      (Aes256Cbc(mut encryptor), false) => {
-        encryptor.encrypt_block_b2b_mut(
-          GenericArray::from_slice(input),
-          GenericArray::from_mut_slice(output),
-        );
-        Ok(None)
-      }
-      (Aes256Ctr(_) | Aes128Ctr(_) | Aes192Ctr(_) | ChaCha20(_), _) => Ok(None),
-      (ChaCha20Poly1305(cipher), _) => {
-        let tag = cipher.compute_tag();
-        Ok(Some(tag))
+      (AesCtr(_) | ChaCha20(_), _) => Ok(None),
+      (AesGcm(cipher) | ChaCha20Poly1305(cipher), _) => {
+        Ok(Some(cipher.compute_tag()))
       }
       (DesEde3Cbc(encryptor), true) => {
         let _ = (*encryptor)
@@ -1180,24 +1112,7 @@ impl Cipher {
   fn take_tag(self) -> Tag {
     use Cipher::*;
     match self {
-      Aes128Gcm(cipher, auth_tag_length) => {
-        let mut tag = cipher.finish().to_vec();
-        if let Some(tag_len) = auth_tag_length {
-          tag.truncate(tag_len);
-        }
-        Some(tag)
-      }
-      Aes256Gcm(cipher, auth_tag_length) => {
-        let mut tag = cipher.finish().to_vec();
-        if let Some(tag_len) = auth_tag_length {
-          tag.truncate(tag_len);
-        }
-        Some(tag)
-      }
-      ChaCha20Poly1305(cipher) => {
-        let tag = cipher.compute_tag();
-        Some(tag)
-      }
+      AesGcm(cipher) | ChaCha20Poly1305(cipher) => Some(cipher.compute_tag()),
       _ => None,
     }
   }
@@ -1278,6 +1193,14 @@ fn is_valid_gcm_tag_length(tag_len: usize) -> bool {
   tag_len == 4 || tag_len == 8 || (12..=16).contains(&tag_len)
 }
 
+fn evp_decipher(
+  cipher: unsafe extern "C" fn() -> *const aws_lc_sys::EVP_CIPHER,
+  key: &[u8],
+  iv: &[u8],
+) -> Result<EvpCipherCtx, DecipherError> {
+  EvpCipherCtx::new(cipher, key, iv, false).map_err(decipher_init_error)
+}
+
 impl Decipher {
   fn new(
     algorithm_name: &str,
@@ -1294,7 +1217,7 @@ impl Decipher {
         if iv.len() != 16 {
           return Err(DecipherError::InvalidInitializationVector);
         }
-        Aes128Cbc(Box::new(cbc::Decryptor::new(key.into(), iv.into())))
+        AesCbc(evp_decipher(aws_lc_sys::EVP_aes_128_cbc, key, iv)?)
       }
       "aes-128-ecb" => {
         if key.len() != 16 {
@@ -1303,7 +1226,7 @@ impl Decipher {
         if !iv.is_empty() {
           return Err(DecipherError::InvalidInitializationVector);
         }
-        Aes128Ecb(Box::new(ecb::Decryptor::new(key.into())))
+        AesEcb(evp_decipher(aws_lc_sys::EVP_aes_128_ecb, key, iv)?)
       }
       "aes-192-ecb" => {
         if key.len() != 24 {
@@ -1312,7 +1235,7 @@ impl Decipher {
         if !iv.is_empty() {
           return Err(DecipherError::InvalidInitializationVector);
         }
-        Aes192Ecb(Box::new(ecb::Decryptor::new(key.into())))
+        AesEcb(evp_decipher(aws_lc_sys::EVP_aes_192_ecb, key, iv)?)
       }
       "aes-256-ecb" => {
         if key.len() != 32 {
@@ -1321,7 +1244,7 @@ impl Decipher {
         if !iv.is_empty() {
           return Err(DecipherError::InvalidInitializationVector);
         }
-        Aes256Ecb(Box::new(ecb::Decryptor::new(key.into())))
+        AesEcb(evp_decipher(aws_lc_sys::EVP_aes_256_ecb, key, iv)?)
       }
       "aes-128-gcm" => {
         if key.len() != aes::Aes128::key_size() {
@@ -1337,10 +1260,19 @@ impl Decipher {
           return Err(DecipherError::InvalidAuthTag(tag_len));
         }
 
-        let decipher =
-          aead_gcm_stream::AesGcm::<aes::Aes128>::new(key.into(), iv);
-
-        Aes128Gcm(Box::new(decipher), auth_tag_length)
+        AesGcm(
+          Box::new(
+            AeadCipher::new(
+              aws_lc_sys::EVP_aes_128_gcm,
+              key,
+              iv,
+              auth_tag_length.unwrap_or(16),
+              false,
+            )
+            .map_err(decipher_init_error)?,
+          ),
+          auth_tag_length,
+        )
       }
       "aes-256-gcm" => {
         if key.len() != aes::Aes256::key_size() {
@@ -1356,10 +1288,19 @@ impl Decipher {
           return Err(DecipherError::InvalidAuthTag(tag_len));
         }
 
-        let decipher =
-          aead_gcm_stream::AesGcm::<aes::Aes256>::new(key.into(), iv);
-
-        Aes256Gcm(Box::new(decipher), auth_tag_length)
+        AesGcm(
+          Box::new(
+            AeadCipher::new(
+              aws_lc_sys::EVP_aes_256_gcm,
+              key,
+              iv,
+              auth_tag_length.unwrap_or(16),
+              false,
+            )
+            .map_err(decipher_init_error)?,
+          ),
+          auth_tag_length,
+        )
       }
       "aes256" | "aes-256-cbc" => {
         if key.len() != 32 {
@@ -1369,7 +1310,7 @@ impl Decipher {
           return Err(DecipherError::InvalidInitializationVector);
         }
 
-        Aes256Cbc(Box::new(cbc::Decryptor::new(key.into(), iv.into())))
+        AesCbc(evp_decipher(aws_lc_sys::EVP_aes_256_cbc, key, iv)?)
       }
       "aes-256-ctr" => {
         if key.len() != 32 {
@@ -1378,7 +1319,7 @@ impl Decipher {
         if iv.len() != 16 {
           return Err(DecipherError::InvalidInitializationVector);
         }
-        Aes256Ctr(Box::new(ctr::Ctr128BE::new(key.into(), iv.into())))
+        AesCtr(evp_decipher(aws_lc_sys::EVP_aes_256_ctr, key, iv)?)
       }
       "aes-192-ctr" => {
         if key.len() != 24 {
@@ -1387,7 +1328,7 @@ impl Decipher {
         if iv.len() != 16 {
           return Err(DecipherError::InvalidInitializationVector);
         }
-        Aes192Ctr(Box::new(ctr::Ctr128BE::new(key.into(), iv.into())))
+        AesCtr(evp_decipher(aws_lc_sys::EVP_aes_192_ctr, key, iv)?)
       }
       "aes-128-ctr" => {
         if key.len() != 16 {
@@ -1396,7 +1337,7 @@ impl Decipher {
         if iv.len() != 16 {
           return Err(DecipherError::InvalidInitializationVector);
         }
-        Aes128Ctr(Box::new(ctr::Ctr128BE::new(key.into(), iv.into())))
+        AesCtr(evp_decipher(aws_lc_sys::EVP_aes_128_ctr, key, iv)?)
       }
       "des-ede3-cbc" => {
         if key.len() != 24 {
@@ -1429,14 +1370,14 @@ impl Decipher {
         }
         ChaCha20Poly1305(
           Box::new(
-            ChaCha20Poly1305Cipher::new(key, iv, tag_len, false).map_err(
-              |e| match e {
-                CipherInitError::ContextAllocation => {
-                  panic!("Failed to allocate EVP_CIPHER_CTX")
-                }
-                CipherInitError::InitFailed => DecipherError::InvalidKeyLength,
-              },
-            )?,
+            AeadCipher::new(
+              aws_lc_sys::EVP_chacha20_poly1305,
+              key,
+              iv,
+              tag_len,
+              false,
+            )
+            .map_err(decipher_init_error)?,
           ),
           auth_tag_length,
         )
@@ -1449,15 +1390,10 @@ impl Decipher {
 
   fn validate_auth_tag(&self, length: usize) -> Result<(), DecipherError> {
     match self {
-      Decipher::Aes128Gcm(_, Some(tag_len))
-      | Decipher::Aes256Gcm(_, Some(tag_len))
-        if *tag_len != length =>
-      {
+      Decipher::AesGcm(_, Some(tag_len)) if *tag_len != length => {
         return Err(DecipherError::InvalidAuthTag(length));
       }
-      Decipher::Aes128Gcm(_, None) | Decipher::Aes256Gcm(_, None)
-        if !is_valid_gcm_tag_length(length) =>
-      {
+      Decipher::AesGcm(_, None) if !is_valid_gcm_tag_length(length) => {
         return Err(DecipherError::InvalidAuthTag(length));
       }
       Decipher::ChaCha20Poly1305(_, Some(tag_len)) if *tag_len != length => {
@@ -1472,19 +1408,13 @@ impl Decipher {
     Ok(())
   }
 
-  fn set_aad(&mut self, aad: &[u8]) {
+  fn set_aad(&mut self, aad: &[u8]) -> bool {
     use Decipher::*;
     match self {
-      Aes128Gcm(decipher, _) => {
-        decipher.set_aad(aad);
+      AesGcm(decipher, _) | ChaCha20Poly1305(decipher, _) => {
+        decipher.set_aad(aad)
       }
-      Aes256Gcm(decipher, _) => {
-        decipher.set_aad(aad);
-      }
-      ChaCha20Poly1305(decipher, _) => {
-        decipher.set_aad(aad);
-      }
-      _ => {}
+      _ => true,
     }
   }
 
@@ -1492,52 +1422,11 @@ impl Decipher {
   fn decrypt(&mut self, input: &[u8], output: &mut [u8]) {
     use Decipher::*;
     match self {
-      Aes128Cbc(decryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          decryptor.decrypt_block_b2b_mut(input.into(), output.into());
-        }
+      AesCbc(ctx) | AesEcb(ctx) | AesCtr(ctx) => {
+        ctx.update(input, output);
       }
-      Aes128Ecb(decryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          decryptor.decrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes192Ecb(decryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          decryptor.decrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes256Ecb(decryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          decryptor.decrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes128Gcm(decipher, _) => {
-        output[..input.len()].copy_from_slice(input);
-        decipher.decrypt(output);
-      }
-      Aes256Gcm(decipher, _) => {
-        output[..input.len()].copy_from_slice(input);
-        decipher.decrypt(output);
-      }
-      Aes256Cbc(decryptor) => {
-        assert!(input.len().is_multiple_of(16));
-        for (input, output) in input.chunks(16).zip(output.chunks_mut(16)) {
-          decryptor.decrypt_block_b2b_mut(input.into(), output.into());
-        }
-      }
-      Aes256Ctr(decryptor) => {
-        decryptor.apply_keystream_b2b(input, output).unwrap();
-      }
-      Aes192Ctr(decryptor) => {
-        decryptor.apply_keystream_b2b(input, output).unwrap();
-      }
-      Aes128Ctr(decryptor) => {
-        decryptor.apply_keystream_b2b(input, output).unwrap();
+      AesGcm(decipher, _) => {
+        decipher.update(input, output);
       }
       DesEde3Cbc(decryptor) => {
         assert!(input.len().is_multiple_of(8));
@@ -1549,7 +1438,7 @@ impl Decipher {
         decipher.apply_keystream(input, output);
       }
       ChaCha20Poly1305(decipher, _) => {
-        decipher.decrypt(input, output);
+        decipher.update(input, output);
       }
     }
   }
@@ -1565,153 +1454,38 @@ impl Decipher {
     use Decipher::*;
 
     if input.is_empty()
-      && !matches!(
-        self,
-        Aes128Ecb(..)
-          | Aes192Ecb(..)
-          | Aes256Ecb(..)
-          | Aes128Gcm(..)
-          | Aes256Gcm(..)
-          | ChaCha20Poly1305(..)
-      )
+      && !matches!(self, AesEcb(..) | AesGcm(..) | ChaCha20Poly1305(..))
     {
       return Ok(());
     }
 
     match (self, auto_pad) {
-      (Aes128Cbc(decryptor), true) => {
+      (AesCbc(mut ctx) | AesEcb(mut ctx), true) => {
         assert_block_len!(input.len(), 16);
-        let _ = (*decryptor)
-          .decrypt_padded_b2b_mut::<Pkcs7>(input, output)
+        let output = output
+          .get_mut(..16)
+          .ok_or(DecipherError::CannotUnpadInputData)?;
+        ctx.update(input, output);
+        Pkcs7::raw_unpad(output)
           .map_err(|_| DecipherError::CannotUnpadInputData)?;
         Ok(())
       }
-      (Aes128Cbc(mut decryptor), false) => {
+      (AesCbc(mut ctx) | AesEcb(mut ctx), false) => {
         if !input.is_empty() {
           assert_block_len!(input.len(), 16);
-          decryptor.decrypt_block_b2b_mut(
-            GenericArray::from_slice(input),
-            GenericArray::from_mut_slice(output),
-          );
+          ctx.update(input, output);
         }
         Ok(())
       }
-      (Aes128Ecb(decryptor), true) => {
-        assert_block_len!(input.len(), 16);
-        let _ = (*decryptor)
-          .decrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| DecipherError::CannotUnpadInputData)?;
-        Ok(())
-      }
-      (Aes128Ecb(mut decryptor), false) => {
-        if !input.is_empty() {
-          assert_block_len!(input.len(), 16);
-          decryptor.decrypt_block_b2b_mut(
-            GenericArray::from_slice(input),
-            GenericArray::from_mut_slice(output),
-          );
-        }
-        Ok(())
-      }
-      (Aes192Ecb(decryptor), true) => {
-        assert_block_len!(input.len(), 16);
-        let _ = (*decryptor)
-          .decrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| DecipherError::CannotUnpadInputData)?;
-        Ok(())
-      }
-      (Aes192Ecb(mut decryptor), false) => {
-        if !input.is_empty() {
-          assert_block_len!(input.len(), 16);
-          decryptor.decrypt_block_b2b_mut(
-            GenericArray::from_slice(input),
-            GenericArray::from_mut_slice(output),
-          );
-        }
-        Ok(())
-      }
-      (Aes256Ecb(decryptor), true) => {
-        assert_block_len!(input.len(), 16);
-        let _ = (*decryptor)
-          .decrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| DecipherError::CannotUnpadInputData)?;
-        Ok(())
-      }
-      (Aes256Ecb(mut decryptor), false) => {
-        if !input.is_empty() {
-          assert_block_len!(input.len(), 16);
-          decryptor.decrypt_block_b2b_mut(
-            GenericArray::from_slice(input),
-            GenericArray::from_mut_slice(output),
-          );
-        }
-        Ok(())
-      }
-      (Aes128Gcm(decipher, auth_tag_length), _) => {
-        let tag = decipher.finish();
-        let tag_slice = tag.as_slice();
-        let truncated_tag = if let Some(len) = auth_tag_length {
-          &tag_slice[..len]
-        } else {
-          tag_slice
-        };
-        if truncated_tag.ct_eq(auth_tag).into() {
-          Ok(())
-        } else {
-          Err(DecipherError::DataAuthenticationFailed)
-        }
-      }
-      (Aes256Gcm(decipher, auth_tag_length), _) => {
-        let tag = decipher.finish();
-        let tag_slice = tag.as_slice();
-        let truncated_tag = if let Some(len) = auth_tag_length {
-          &tag_slice[..len]
-        } else {
-          tag_slice
-        };
-        if truncated_tag.ct_eq(auth_tag).into() {
-          Ok(())
-        } else {
-          Err(DecipherError::DataAuthenticationFailed)
-        }
-      }
-      (ChaCha20Poly1305(decipher, _), _) => {
-        if auth_tag.is_empty() {
-          return Err(DecipherError::DataAuthenticationFailed);
-        }
+      (AesGcm(decipher, _) | ChaCha20Poly1305(decipher, _), _) => {
         if decipher.verify_tag(auth_tag) {
           Ok(())
         } else {
           Err(DecipherError::DataAuthenticationFailed)
         }
       }
-      (Aes256Cbc(decryptor), true) => {
-        assert_block_len!(input.len(), 16);
-        let _ = (*decryptor)
-          .decrypt_padded_b2b_mut::<Pkcs7>(input, output)
-          .map_err(|_| DecipherError::CannotUnpadInputData)?;
-        Ok(())
-      }
-      (Aes256Cbc(mut decryptor), false) => {
-        if !input.is_empty() {
-          assert_block_len!(input.len(), 16);
-          decryptor.decrypt_block_b2b_mut(
-            GenericArray::from_slice(input),
-            GenericArray::from_mut_slice(output),
-          );
-        }
-        Ok(())
-      }
-      (Aes256Ctr(mut decryptor), _) => {
-        decryptor.apply_keystream_b2b(input, output).unwrap();
-        Ok(())
-      }
-      (Aes192Ctr(mut decryptor), _) => {
-        decryptor.apply_keystream_b2b(input, output).unwrap();
-        Ok(())
-      }
-      (Aes128Ctr(mut decryptor), _) => {
-        decryptor.apply_keystream_b2b(input, output).unwrap();
+      (AesCtr(mut ctx), _) => {
+        ctx.update(input, output);
         Ok(())
       }
       (ChaCha20(mut decipher), _) => {
