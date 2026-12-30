@@ -1688,8 +1688,22 @@ pub(crate) unsafe fn poll_pipe_handle(
       && (*pipe_ptr).internal_shutdown.is_some()
     {
       let pending = (*pipe_ptr).internal_shutdown.take().unwrap();
-      // Named pipe shutdown: just drop the write side.
-      // The reader will see EOF.
+      // Windows named pipes do not support a half-close. Close the pipe
+      // handle after queued writes drain so the peer observes EOF. Leaving
+      // the Tokio wrapper alive here makes `socket.end()` report success
+      // without ever delivering the peer's `end` event.
+      #[cfg(windows)]
+      {
+        if let Some(handle) = (*pipe_ptr).internal_pending_read.take() {
+          handle.abort();
+        }
+        (*pipe_ptr).internal_win_connect_fut = None;
+        (*pipe_ptr).internal_win_server = None;
+        (*pipe_ptr).internal_win_client = None;
+        if let Some(handle) = (*pipe_ptr).internal_handle.take() {
+          windows_sys::Win32::Foundation::CloseHandle(handle as _);
+        }
+      }
       if let Some(cb) = pending.cb {
         cb(pending.req, 0);
       }
