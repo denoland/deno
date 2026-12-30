@@ -649,6 +649,10 @@ const buildJobs = buildItems.map((rawBuildItem) => {
   // release tags, so restrict the extra passes to those; PRs (and anyone
   // iterating on the ordering tooling) can opt back in with the `ci-full` label.
   const runStartupOrder = isMainOrTag.or(hasCiFullLabel);
+  // Same reasoning for the desktop (libdenort) and QuickJS runtimes: no test job
+  // uses them, but every release test job waits for this build. PRs still
+  // compile this code through lint, test-libs and the QuickJS check below.
+  const buildExtraRuntimes = isMainOrTag.or(hasCiFullLabel);
   const isLinux = buildItem.os.equals("linux");
   const isWindows = buildItem.os.equals("windows");
   const isMacos = buildItem.os.equals("macos");
@@ -778,6 +782,14 @@ const buildJobs = buildItems.map((rawBuildItem) => {
               "if readelf -lW ./denort | grep -q GNU_EH_FRAME; then echo 'PT_GNU_EH_FRAME remains in denort'; exit 1; fi",
               `zip -r denort-${buildItem.arch}-unknown-linux-gnu.zip denort`,
               `shasum -a 256 denort-${buildItem.arch}-unknown-linux-gnu.zip > denort-${buildItem.arch}-unknown-linux-gnu.zip.sha256sum`,
+              "./deno types > lib.deno.d.ts",
+            ],
+          },
+          {
+            name: "Pre-release desktop and QuickJS runtimes (linux)",
+            if: isLinux.and(isOfficialRepo).and(buildExtraRuntimes),
+            run: [
+              "cd target/release",
               "strip --remove-section=.eh_frame --remove-section=.eh_frame_hdr ./libdenort.so",
               "if readelf -SW ./libdenort.so | grep -Eq '\\.eh_frame(_hdr)?'; then echo 'unwind sections remain in libdenort.so'; exit 1; fi",
               "if readelf -lW ./libdenort.so | grep -q GNU_EH_FRAME; then echo 'PT_GNU_EH_FRAME remains in libdenort.so'; exit 1; fi",
@@ -804,7 +816,6 @@ const buildJobs = buildItems.map((rawBuildItem) => {
               `shasum -a 256 libdenort-quickjs-${buildItem.arch}-unknown-linux-gnu.zip > libdenort-quickjs-${buildItem.arch}-unknown-linux-gnu.zip.sha256sum`,
               "restore_v8_runtimes",
               "trap - EXIT",
-              "./deno types > lib.deno.d.ts",
             ],
           },
           step.dependsOn(setupPrebuiltMacStep, installDenoStep)({
@@ -1083,10 +1094,20 @@ const buildJobs = buildItems.map((rawBuildItem) => {
                 // output fs space before and after building
                 "df -h",
                 cargoBuildReleaseCommand,
-                // Build the desktop runtime shared library (libdenort cdylib) for
-                // laufey-based desktop apps. It is a separate invocation, but
-                // still needs the frame-pointer standard library before its
-                // unwind sections can be removed during packaging.
+                "df -h",
+              ],
+            },
+            {
+              // Build the desktop runtime shared library (libdenort cdylib) for
+              // laufey-based desktop apps. It is a separate invocation, but
+              // still needs the frame-pointer standard library before its
+              // unwind sections can be removed during packaging.
+              name: "Build release desktop runtime",
+              if: buildExtraRuntimes,
+              env: {
+                DENO_SNAPSHOT_MINIFY_SOURCES: "1",
+              },
+              run: [
                 `cargo build${buildStdArgs} --release --locked -p denort_desktop`,
                 "df -h",
               ],
@@ -1216,19 +1237,19 @@ const buildJobs = buildItems.map((rawBuildItem) => {
             {
               // The rest of CI only exercises the default v8 backend. Make sure the
               // experimental QuickJS backend (the deno_v8 facade over the v8x crate)
-              // keeps compiling for the deno + denort binaries so `deno compile`
+              // keeps compiling for deno, denort and denort_desktop so `deno compile`
               // and the desktop runtime don't silently regress (notably the
               // mutually-exclusive v8/quickjs feature guard). A `check` is enough to
               // catch feature/build-script breakage and does not clobber the v8
               // binary this job produces.
-              name: "Check QuickJS backend (deno + denort)",
+              name: "Check QuickJS backend (deno + denort + denort_desktop)",
               if: isDebug.and(
                 isLinux.and(buildItem.arch.equals("x86_64")).or(
                   isMacos.and(buildItem.arch.equals("aarch64")),
                 ),
               ),
               run:
-                `cargo check --locked -p deno -p denort --no-default-features --features quickjs`,
+                `cargo check --locked -p deno -p denort -p denort_desktop --no-default-features --features quickjs`,
               env: { CARGO_PROFILE_DEV_DEBUG: 0 },
             },
             cargoBuildReleaseStep,
