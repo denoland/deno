@@ -216,7 +216,6 @@ function stdioStringToArray(
 
 const kClosesNeeded = Symbol("_closesNeeded");
 const kClosesReceived = Symbol("_closesReceived");
-const kCanDisconnect = Symbol("_canDisconnect");
 const kSigkillIssued = Symbol("_sigkillIssued");
 const kChildStdioUsedAsInput = Symbol("childStdioUsedAsInput");
 const childStdioStreamsByFd = new SafeMap();
@@ -311,7 +310,6 @@ class ChildProcess extends EventEmitter {
   #spawned = PromiseWithResolvers();
   [kClosesNeeded] = 1;
   [kClosesReceived] = 0;
-  [kCanDisconnect] = false;
   [kSigkillIssued] = false;
 
   constructor() {
@@ -656,8 +654,10 @@ class ChildProcess extends EventEmitter {
       }
 
       const pipeRid = this.#process.ipcPipeRid;
-      if (typeof pipeRid == "number") {
-        setupChannel(this, pipeRid, serialization);
+      const channel = typeof pipeRid === "number"
+        ? setupChannel(this, pipeRid, serialization)
+        : undefined;
+      if (channel) {
         this[kClosesNeeded]++;
         this.on("disconnect", () => {
           maybeClose(this);
@@ -686,15 +686,9 @@ class ChildProcess extends EventEmitter {
           this.emit("exit", this.exitCode, this.signalCode);
           await this.#_waitForChildStreamsToClose();
           this.#closePipes();
-          // The child is gone, so the IPC channel can never carry another
-          // message. Tear it down here rather than in `kill()`: a signal does
-          // not necessarily terminate the child, but an exit always ends the
-          // channel. Without this the read loop never observes the EOF (its
-          // pending read is unref'd, so the event loop can drain first) and
-          // 'close' would never be emitted for a killed forked child.
-          if (this[kCanDisconnect]) {
-            this.disconnect?.();
-          }
+          // The child may have exited with messages still buffered in the pipe.
+          // Keep the event loop alive until the unref'd IPC reader reaches EOF.
+          channel?.ref();
           maybeClose(this);
           nextTick(flushStdio, this);
         });
@@ -2802,8 +2796,6 @@ function setupChannel(
         if (isInternal(msg)) {
           const cmd = internalCmdName(msg);
           if (cmd === "CLOSE") {
-            // Channel closed.
-            target.disconnect();
             return;
           } else if (cmd === "HANDLE" && typeof rawFd === "number") {
             if (serialization === "json") {
@@ -2846,13 +2838,14 @@ function setupChannel(
       // RST, surfacing here as ECONNRESET. Node treats an IPC channel teardown
       // as a disconnect, never as a process `error`, so we follow suit and tear
       // down cleanly instead of emitting an uncaught error.
-      if (isInterruptedError(err) || isChannelClosedError(err)) {
-        // Channel torn down from under us; release any handles awaiting an
-        // ACK that will now never arrive so they don't keep us alive.
-        cleanupPendingHandles();
-        return;
+      if (!isInterruptedError(err) && !isChannelClosedError(err)) {
+        nextTick(() => target.emit("error", err));
       }
-      nextTick(() => target.emit("error", err));
+    } finally {
+      // An explicit disconnect may have already closed the channel mid-read.
+      if (target.connected) {
+        target.disconnect();
+      }
     }
   }
 
@@ -2986,7 +2979,6 @@ function setupChannel(
     }
 
     target.connected = false;
-    target[kCanDisconnect] = false;
     cleanupPendingHandles();
     control[kControlDisconnect]();
     nextTick(() => {
@@ -2995,7 +2987,6 @@ function setupChannel(
       target.emit("disconnect");
     });
   };
-  target[kCanDisconnect] = true;
 
   // Start reading messages from the channel.
   readLoop();
