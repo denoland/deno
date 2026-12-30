@@ -513,7 +513,32 @@ impl deno_doc::html::HrefResolver for DocResolver {
   }
 }
 
-struct DocComposer;
+struct DocComposer {
+  cwd: ModuleSpecifier,
+}
+
+impl DocComposer {
+  fn usage_specifier<'a>(&self, file: &'a ShortPath) -> Cow<'a, str> {
+    let specifier = &file.specifier;
+    if specifier.scheme() != "file" {
+      return Cow::Borrowed(&file.path);
+    }
+
+    if let Some(relative) = self.cwd.make_relative(specifier) {
+      let relative = if relative.starts_with("../") {
+        relative
+      } else {
+        format!("./{relative}")
+      };
+      // File URLs on different Windows drives cannot be made relative.
+      if self.cwd.join(&relative).as_ref().ok() == Some(specifier) {
+        return Cow::Owned(relative);
+      }
+    }
+
+    Cow::Borrowed(specifier.as_str())
+  }
+}
 
 impl UsageComposer for DocComposer {
   fn is_single_mode(&self) -> bool {
@@ -533,7 +558,7 @@ impl UsageComposer for DocComposer {
             name: "".to_string(),
             icon: None,
           },
-          usage_to_md(current_file.path.as_str(), None),
+          usage_to_md(&self.usage_specifier(current_file), None),
         )])
       })
       .unwrap_or_default()
@@ -549,6 +574,9 @@ fn generate_docs_directory(
   main_entrypoint: Option<ModuleSpecifier>,
 ) -> Result<(), AnyError> {
   let output_dir_resolved = cwd.join(&html_options.output);
+  let usage_composer = Arc::new(DocComposer {
+    cwd: deno_path_util::url_from_directory_path(cwd)?,
+  });
 
   let category_docs =
     if let Some(category_docs_path) = &html_options.category_docs_path {
@@ -584,7 +612,7 @@ fn generate_docs_directory(
       deno_ns: Default::default(),
       strip_trailing_html: html_options.strip_trailing_html,
     }),
-    usage_composer: Some(Arc::new(DocComposer)),
+    usage_composer: Some(usage_composer.clone()),
     category_docs,
     disable_search: false,
     symbol_redirect_map,
@@ -615,7 +643,7 @@ fn generate_docs_directory(
           deno_ns: Default::default(),
           strip_trailing_html: false,
         }),
-        usage_composer: Some(Arc::new(DocComposer)),
+        usage_composer: Some(usage_composer),
         rewrite_map: Default::default(),
         category_docs: Default::default(),
         disable_search: Default::default(),
