@@ -2244,6 +2244,17 @@ impl<
     conditions: &[Cow<'static, str>],
     resolution_kind: NodeResolutionKind,
   ) -> Result<MaybeTypesResolvedUrl, LegacyResolveError> {
+    let package_path = package_json.path.parent().unwrap();
+
+    // Find the package root: if the package.json is inside a
+    // node_modules directory, the root is the package folder directly
+    // under node_modules (e.g. node_modules/pkg/ or
+    // node_modules/@scope/pkg/). This allows nested package.json files
+    // (subpath exports) to have "main" fields that reference sibling
+    // directories within the same package.
+    let package_root = find_package_root_from_node_modules(package_path)
+      .unwrap_or_else(|| package_path.to_path_buf());
+
     let maybe_main = if resolution_kind.is_types() {
       match package_json.types.as_ref() {
         Some(types) => {
@@ -2259,10 +2270,20 @@ impl<
           // fallback to checking the main entrypoint for
           // a corresponding declaration file
           if let Some(main) = self.legacy_fallback_resolve(package_json) {
-            let main = package_json.path.parent().unwrap().join(main).clean();
+            let main = package_path.join(main).clean();
+            if !main.starts_with(&package_root) {
+              return Err(
+                ModuleNotFoundError {
+                  specifier: UrlOrPath::Path(main),
+                  maybe_referrer: maybe_referrer.map(|r| r.display()),
+                  suggested_ext: None,
+                }
+                .into(),
+              );
+            }
             let decl_path_result = self.path_to_declaration_path(
               LocalPath {
-                path: main,
+                path: main.clone(),
                 known_exists: false,
               },
               maybe_referrer,
@@ -2271,7 +2292,21 @@ impl<
             );
             // don't surface errors, fallback to checking the index now
             if let Ok(url_or_path) = decl_path_result {
-              return Ok(url_or_path);
+              let escapes_package = match &url_or_path.0 {
+                LocalUrlOrPath::Path(p) => !p.path.starts_with(&package_root),
+                LocalUrlOrPath::Url(_) => false,
+              };
+              if !escapes_package {
+                return Ok(url_or_path);
+              }
+              if let Ok(index_url) = self.legacy_index_resolve(
+                &main,
+                maybe_referrer,
+                resolution_mode,
+                resolution_kind,
+              ) {
+                return Ok(index_url);
+              }
             }
           }
           None
@@ -2284,17 +2319,6 @@ impl<
     };
 
     if let Some(main) = maybe_main.as_deref() {
-      let package_path = package_json.path.parent().unwrap();
-
-      // Find the package root: if the package.json is inside a
-      // node_modules directory, the root is the package folder directly
-      // under node_modules (e.g. node_modules/pkg/ or
-      // node_modules/@scope/pkg/). This allows nested package.json files
-      // (subpath exports) to have "main" fields that reference sibling
-      // directories within the same package.
-      let package_root = find_package_root_from_node_modules(package_path)
-        .unwrap_or_else(|| package_path.to_path_buf());
-
       let guess = package_path.join(main).clean();
 
       // Ensure the resolved main path doesn't escape the package
@@ -3651,6 +3675,137 @@ fi"#;
       resolve_execution_path_from_npx_shim(Cow::Borrowed(&path), windows_shim)
         .unwrap(),
       path.parent().unwrap().join("../example/bin/example")
+    );
+  }
+
+  #[test]
+  fn test_legacy_main_resolve_types_prevents_path_traversal() {
+    let sys = InMemorySys::default();
+    sys.fs_create_dir_all("/app/node_modules/pkg/sub").unwrap();
+    sys.fs_create_dir_all("/app/node_modules/pkg/dist").unwrap();
+    sys
+      .fs_write("/outside.d.ts", "export const secret: number;\n")
+      .unwrap();
+    sys
+      .fs_write(
+        "/app/node_modules/pkg.d.ts",
+        "export const escaped: number;\n",
+      )
+      .unwrap();
+    sys
+      .fs_write(
+        "/app/node_modules/pkg/index.d.ts",
+        "export const inside: number;\n",
+      )
+      .unwrap();
+    sys
+      .fs_write(
+        "/app/node_modules/pkg/dist/sub.d.ts",
+        "export const sub: number;\n",
+      )
+      .unwrap();
+
+    let resolver = NodeResolver::new(
+      TestInNpmPackageChecker,
+      TestBuiltInNodeModuleChecker,
+      TestNpmPackageFolderResolver,
+      deno_maybe_sync::new_rc(PackageJsonResolver::new(sys.clone(), None)),
+      NodeResolutionSys::new(sys, None),
+      NodeResolverOptions::default(),
+    );
+
+    // 1. Escaping package_root via "main" during types resolution must fail.
+    let traversal_pkg = PackageJson::load_from_value(
+      PathBuf::from("/app/node_modules/pkg/package.json"),
+      json!({
+        "name": "pkg",
+        "main": "../../../outside.js"
+      }),
+    )
+    .unwrap();
+    let res = resolver.legacy_main_resolve(
+      &traversal_pkg,
+      None,
+      ResolutionMode::Import,
+      resolver.condition_resolver.resolve(ResolutionMode::Import),
+      NodeResolutionKind::Types,
+    );
+    let Err(err) = res else {
+      panic!("expected traversal error");
+    };
+    assert!(matches!(
+      err.as_kind(),
+      crate::errors::LegacyResolveErrorKind::ModuleNotFound(_)
+    ));
+
+    // 2. Nested subpath package.json referencing a sibling dir inside the same
+    //    package_root must still resolve its declaration file.
+    let nested_pkg = PackageJson::load_from_value(
+      PathBuf::from("/app/node_modules/pkg/sub/package.json"),
+      json!({
+        "main": "../dist/sub.js"
+      }),
+    )
+    .unwrap();
+    let resolved = resolver
+      .legacy_main_resolve(
+        &nested_pkg,
+        None,
+        ResolutionMode::Import,
+        resolver.condition_resolver.resolve(ResolutionMode::Import),
+        NodeResolutionKind::Types,
+      )
+      .unwrap();
+    assert_eq!(
+      resolved.0.into_url_or_path().into_path().unwrap(),
+      PathBuf::from("/app/node_modules/pkg/dist/sub.d.ts")
+    );
+
+    // 3. "main": "." must not resolve a sibling <pkg>.d.ts outside package_root;
+    //    it should fall back to package_root/index.d.ts instead.
+    let dot_main_pkg = PackageJson::load_from_value(
+      PathBuf::from("/app/node_modules/pkg/package.json"),
+      json!({
+        "name": "pkg",
+        "main": "."
+      }),
+    )
+    .unwrap();
+    let resolved = resolver
+      .legacy_main_resolve(
+        &dot_main_pkg,
+        None,
+        ResolutionMode::Import,
+        resolver.condition_resolver.resolve(ResolutionMode::Import),
+        NodeResolutionKind::Types,
+      )
+      .unwrap();
+    assert_eq!(
+      resolved.0.into_url_or_path().into_path().unwrap(),
+      PathBuf::from("/app/node_modules/pkg/index.d.ts")
+    );
+
+    // 4. Nested package.json with "main": ".." pointing to package_root must
+    //    not escape to <pkg>.d.ts and should still resolve package_root/index.d.ts.
+    let parent_main_pkg = PackageJson::load_from_value(
+      PathBuf::from("/app/node_modules/pkg/sub/package.json"),
+      json!({
+        "main": ".."
+      }),
+    )
+    .unwrap();
+    let resolved = resolver
+      .legacy_main_resolve(
+        &parent_main_pkg,
+        None,
+        ResolutionMode::Import,
+        resolver.condition_resolver.resolve(ResolutionMode::Import),
+        NodeResolutionKind::Types,
+      )
+      .unwrap();
+    assert_eq!(
+      resolved.0.into_url_or_path().into_path().unwrap(),
+      PathBuf::from("/app/node_modules/pkg/index.d.ts")
     );
   }
 }
