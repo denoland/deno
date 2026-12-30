@@ -1869,6 +1869,7 @@ fn cache_parse(result: &ParseResult, flags: &mut Flags) {
 fn check_parse(result: &ParseResult, flags: &mut Flags) {
   flags.type_check_mode = TypeCheckMode::Local;
   compile_args_without_check_parse(result, flags);
+  cached_only_arg_parse(result, flags);
   v8_flags_arg_parse(result, flags);
 
   let files = result

@@ -3703,6 +3703,12 @@ fn cached_only() {
 }
 
 #[test]
+fn check_cached_only() {
+  let r = flags_from_vec(svec!["deno", "check", "--cached-only", "script.ts"]);
+  assert!(r.unwrap().cached_only);
+}
+
+#[test]
 fn allow_net_allowlist_with_ports() {
   let r = flags_from_vec(svec![
     "deno",
