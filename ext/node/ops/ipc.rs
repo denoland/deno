@@ -539,6 +539,16 @@ mod impl_ {
       ser[1] = ((length >> 16) & 0xFF) as u8;
       ser[2] = ((length >> 8) & 0xFF) as u8;
       ser[3] = (length & 0xFF) as u8;
+      // V8 14.9 bumped the ValueSerializer wire format version from 15 to
+      // 16 to support ArrayBuffers larger than 4GB. Node.js cannot
+      // deserialize format 16, which breaks advanced IPC with Node.js.
+      // Frames that fit the 32-bit length prefix are below 4GB, where
+      // versions 15 and 16 encode identical bytes after the header, so
+      // relabel the version to keep the frame readable by Node.js. See
+      // https://github.com/denoland/deno/issues/37361.
+      if length <= u32::MAX as usize && ser.get(4..6) == Some(&[0xFF, 0x10]) {
+        ser[5] = 0x0F;
+      }
       Ok(ser)
     }
   }
