@@ -47,6 +47,7 @@ const {
   Symbol,
   SymbolFor,
   SymbolIterator,
+  TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
   TypeError,
 } = primordials;
@@ -795,8 +796,7 @@ class WebSocket extends EventTarget {
           }
 
           this[_serverHandleIdleTimeout]();
-          // deno-lint-ignore deno-internal/prefer-primordials
-          const buffer = d.buffer;
+          const buffer = TypedArrayPrototypeGetBuffer(d);
           emitWebSocketFrame(this, "frameReceived", 2, buffer);
           let data;
           if (this.binaryType === "blob") {
