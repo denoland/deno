@@ -2042,7 +2042,13 @@ fn format_raw<'s, 'i>(
       let ta = v8::Local::<v8::TypedArray>::try_from(value).unwrap();
       keys = get_non_index_property_names(scope, value_obj, only_enumerable);
       let size = ta.length();
-      let fallback = "";
+      let fallback = if constructor.is_some() {
+        ""
+      } else if value.is_float16_array() {
+        "Float16Array"
+      } else {
+        value.type_repr()
+      };
       let prefix = get_prefix(
         constructor.as_deref(),
         &tag,
@@ -3594,7 +3600,15 @@ fn format_property<'s, 'i>(
     }
     _ => {
       // { value: value[key], enumerable: true }
-      let v = js_get(scope, value_obj, key)?;
+      let v = if (value.is_array_buffer() || value.is_shared_array_buffer())
+        && key.strict_equals(v8_str(scope, "byteLength").into())
+        && value_obj.get_prototype(scope).is_some_and(|p| p.is_null())
+      {
+        let len = any_array_buffer_byte_length(scope, value);
+        v8::Number::new(scope, len as f64).into()
+      } else {
+        js_get(scope, value_obj, key)?
+      };
       if !v.is_undefined() {
         desc_value = Some(v);
       }

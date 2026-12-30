@@ -2666,6 +2666,35 @@ Deno.test(function inspectEmptyUint8Array() {
   );
 });
 
+Deno.test(function inspectNullPrototypeTypedArrays() {
+  for (
+    const array of [
+      new Uint8Array([1]),
+      new Float16Array([1]),
+      new BigInt64Array([1n]),
+    ]
+  ) {
+    const name = array.constructor.name;
+    const element = typeof array[0] === "bigint" ? "1n" : "1";
+    Object.setPrototypeOf(array, null);
+    assertEquals(
+      Deno.inspect(array),
+      `[${name}(1): null prototype] [ ${element} ]`,
+    );
+  }
+});
+
+Deno.test(function inspectNullPrototypeArrayBuffers() {
+  for (const buffer of [new ArrayBuffer(2), new SharedArrayBuffer(2)]) {
+    const name = buffer.constructor.name;
+    Object.setPrototypeOf(buffer, null);
+    assertEquals(
+      Deno.inspect(buffer, { breakLength: Infinity }),
+      `[${name}: null prototype] { [Uint8Contents]: <00 00>, byteLength: 2 }`,
+    );
+  }
+});
+
 Deno.test(function inspectLargeArrayBuffer() {
   const arrayBuffer = new ArrayBuffer(2 ** 32 + 1);
   assertEquals(
