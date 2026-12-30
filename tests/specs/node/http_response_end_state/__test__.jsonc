@@ -1,0 +1,4 @@
+{
+  "args": "run --allow-net=127.0.0.1 main.mjs",
+  "output": "response end state matches Node\n"
+}
