@@ -1,0 +1,7 @@
+{
+  "name": "overrides-lockfile-incremental",
+  "version": "1.0.0",
+  "dependencies": {
+    "@denotest/different-nested-dep": "1.0.0"
+  }
+}

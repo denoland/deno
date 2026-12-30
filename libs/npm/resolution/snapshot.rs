@@ -319,6 +319,12 @@ impl std::fmt::Debug for SerializedNpmResolutionSnapshot {
 pub struct AddPkgReqsOptions<'a> {
   pub package_reqs: &'a [PackageReq],
   pub version_resolver: &'a NpmVersionResolver,
+  /// Re-check packages already in the snapshot against the current overrides.
+  ///
+  /// Set when `package.json` `overrides` were added, edited, or removed after
+  /// the lockfile was written. Without this, an existing snapshot keeps the
+  /// previously locked versions even when they violate the new overrides.
+  pub revalidate_locked_deps: bool,
   /// If a deduplication pass should be done on the final graph.
   ///
   /// This should never be done after code execution occurs (ex. this
@@ -470,6 +476,7 @@ impl NpmResolutionSnapshot {
       reporter,
       GraphDependencyResolverOptions {
         should_dedup: options.should_dedup,
+        revalidate_locked_deps: options.revalidate_locked_deps,
       },
     );
 

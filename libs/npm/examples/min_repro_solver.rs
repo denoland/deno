@@ -308,6 +308,7 @@ async fn run_resolver_and_get_snapshot(
         package_reqs: &reqs,
         version_resolver: &version_resolver,
         should_dedup: true,
+        revalidate_locked_deps: false,
       },
       None,
     )

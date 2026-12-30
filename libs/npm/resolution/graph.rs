@@ -1101,6 +1101,9 @@ impl DepEntryCache {
 
 pub struct GraphDependencyResolverOptions {
   pub should_dedup: bool,
+  /// Re-check dependencies already present in a lockfile snapshot against the
+  /// current npm overrides. Set when `package.json` `overrides` changed.
+  pub revalidate_locked_deps: bool,
 }
 
 pub struct GraphDependencyResolver<'a, TNpmRegistryApi: NpmRegistryApi> {
@@ -1112,6 +1115,7 @@ pub struct GraphDependencyResolver<'a, TNpmRegistryApi: NpmRegistryApi> {
   dep_entry_cache: DepEntryCache,
   reporter: Option<&'a dyn Reporter>,
   should_dedup: bool,
+  revalidate_locked_deps: bool,
   /// The initial overrides from the root package.json.
   /// Used when creating root-level GraphPaths.
   initial_overrides: Rc<NpmOverrides>,
@@ -1158,6 +1162,7 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
       dep_entry_cache: Default::default(),
       reporter,
       should_dedup: options.should_dedup,
+      revalidate_locked_deps: options.revalidate_locked_deps,
       initial_overrides: Rc::new((*version_resolver.overrides).clone()),
       visited_requeue: FxHashSet::default(),
       node_id_mappings: FxHashMap::default(),
@@ -1280,44 +1285,17 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
   ) -> Result<NodeId, NpmResolutionError> {
     debug_assert_eq!(entry.kind, NpmDependencyEntryKind::Dep);
     let parent_id = parent_path.node_id();
-    // check if an override applies to this dependency:
-    // first try unconditional overrides (no selector), then resolve the
-    // version naturally and check selector-based overrides against it.
     // parent_path is a parameter (not a field of self) so borrowing from
     // its active_overrides doesn't conflict with &mut self.
-    let effective_req = match parent_path
-      .active_overrides
-      .get_override_for(&entry.name, None)
-    {
-      Some(req) => req,
-      None => {
-        // resolve just the version to check for selector-based overrides
-        // without creating a graph node yet
-        let natural_version = version_resolver
-          .resolve_best_package_version_info(
-            &entry.version_req,
-            self
-              .graph
-              .package_name_versions
-              .entry(version_resolver.info().name.clone())
-              .or_default()
-              .iter(),
-          )
-          .ok()
-          .map(|info| info.version.clone());
-        match natural_version.as_ref().and_then(|v| {
-          parent_path
-            .active_overrides
-            .get_override_for(&entry.name, Some(v))
-        }) {
-          Some(req) => req,
-          None => &entry.version_req,
-        }
-      }
-    };
+    let effective_req = self.effective_dependency_version_req(
+      &entry.name,
+      &entry.version_req,
+      version_resolver,
+      &parent_path.active_overrides,
+    );
     let (child_nv, mut child_id) = self.resolve_node_from_info(
       &entry.name,
-      effective_req,
+      &effective_req,
       version_resolver,
       Some(parent_id),
     )?;
@@ -1450,7 +1428,112 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
     Ok((pkg_nv, node_id))
   }
 
+  /// Version requirement a dependency should resolve to, including overrides.
+  ///
+  /// Unconditional overrides win. Otherwise the best version for the original
+  /// requirement is checked against selector-based overrides.
+  fn effective_dependency_version_req(
+    &mut self,
+    dep_name: &PackageName,
+    original_req: &VersionReq,
+    version_resolver: &NpmPackageVersionResolver,
+    active_overrides: &NpmOverrides,
+  ) -> VersionReq {
+    if let Some(req) = active_overrides.get_override_for(dep_name, None) {
+      return req.clone();
+    }
+    let natural_version = version_resolver
+      .resolve_best_package_version_info(
+        original_req,
+        self
+          .graph
+          .package_name_versions
+          .entry(version_resolver.info().name.clone())
+          .or_default()
+          .iter(),
+      )
+      .ok()
+      .map(|info| info.version.clone());
+    natural_version
+      .as_ref()
+      .and_then(|version| {
+        active_overrides.get_override_for(dep_name, Some(version))
+      })
+      .cloned()
+      .unwrap_or_else(|| original_req.clone())
+  }
+
+  /// Whether a dependency edge restored from the lockfile still matches the
+  /// current override (package name and version requirement).
+  fn locked_dep_satisfies(
+    &mut self,
+    parent_path: &GraphPath,
+    dep: &NpmDependencyEntry,
+    child_id: NodeId,
+    version_resolver: &NpmPackageVersionResolver,
+  ) -> bool {
+    let Some(child_nv) = self
+      .graph
+      .resolved_node_ids
+      .get(child_id)
+      .map(|id| id.nv.clone())
+    else {
+      return false;
+    };
+    // An npm: alias override fetches a different package than the one stored
+    // on the locked edge. A version-only override keeps the same name.
+    if child_nv.name != version_resolver.info().name {
+      return false;
+    }
+    let effective_req = self.effective_dependency_version_req(
+      &dep.name,
+      &dep.version_req,
+      version_resolver,
+      &parent_path.active_overrides,
+    );
+    version_resolver
+      .version_req_satisfies(&effective_req, &child_nv.version)
+      .unwrap_or(false)
+  }
+
+  /// When overrides changed, walk roots that were restored from the lockfile
+  /// so their locked dependency edges can be checked again.
+  fn enqueue_roots_for_override_revalidation(&mut self) {
+    if !self.revalidate_locked_deps {
+      return;
+    }
+    // Snapshot nodes are created with `no_peers == false`, but reset every
+    // node so a previous pass in this process cannot skip a subtree whose
+    // override constraints changed.
+    for node in self.graph.nodes.values_mut() {
+      node.no_peers = false;
+    }
+    let mut queued: FxHashSet<NodeId> = self
+      .pending_unresolved_nodes
+      .iter()
+      .map(|path| path.node_id())
+      .collect();
+    let roots: Vec<(Rc<PackageNv>, NodeId)> = self
+      .graph
+      .root_packages
+      .iter()
+      .map(|(nv, node_id)| (nv.clone(), *node_id))
+      .collect();
+    for (nv, node_id) in roots {
+      if !queued.insert(node_id) {
+        continue;
+      }
+      self.pending_unresolved_nodes.push_back(GraphPath::for_root(
+        node_id,
+        nv,
+        self.initial_overrides.clone(),
+      ));
+    }
+  }
+
   pub async fn resolve_pending(&mut self) -> Result<(), NpmResolutionError> {
+    self.enqueue_roots_for_override_revalidation();
+
     // Phase 1: resolve all regular (non-peer) dependencies via BFS.
     // Peer deps are skipped here; Phase 2 handles them.
     self.drain_pending_parallel().await?;
@@ -2766,44 +2849,67 @@ impl<'a, TNpmRegistryApi: NpmRegistryApi>
     match dep.kind {
       NpmDependencyEntryKind::Dep => {
         let parent_id = parent_path.node_id();
-        let node = self.graph.nodes.get(&parent_id).unwrap();
-        let child_id = match node.children.get(&dep.bare_specifier) {
-          Some(child_id) => {
-            // this dependency was previously analyzed by another path
-            // so we don't attempt to resolve the version again
-            let child_id = *child_id;
-            let child_nv = self
-              .graph
-              .resolved_node_ids
-              .get(child_id)
-              .unwrap()
-              .nv
-              .clone();
-            let maybe_ancestor = parent_path.find_ancestor(&child_nv);
-            let child_path = parent_path.with_id(
+        let existing_child = self
+          .graph
+          .nodes
+          .get(&parent_id)
+          .and_then(|node| node.children.get(&dep.bare_specifier).copied());
+        // Reuse a locked or already-analyzed edge unless overrides changed and
+        // that edge no longer satisfies them. An npm: alias that changes the
+        // package name fails the check and is resolved again.
+        let reuse_existing = match existing_child {
+          Some(_) if !self.revalidate_locked_deps => true,
+          Some(child_id)
+            if self.locked_dep_satisfies(
+              parent_path,
+              dep,
               child_id,
-              dep.bare_specifier.clone(),
-              child_nv,
-            );
-            if let Some(ancestor) = maybe_ancestor {
-              // when the nv appears as an ancestor, use that node
-              // and mark this as circular
-              self.add_linked_circular_descendant(&ancestor, child_path);
-            } else if !self.graph.nodes.get(&child_id).unwrap().no_peers && {
-              // Only requeue if we haven't already queued this canonical
-              // (parent, child) tuple. Using canonical IDs means
-              // node copies share dedup entries with originals.
-              let cp = self.canonical_node_id(parent_id);
-              let cc = self.canonical_node_id(child_id);
-              self.visited_requeue.insert((cp, cc))
-            } {
-              self.pending_unresolved_nodes.push_back(child_path);
-            }
-            child_id
+              &version_resolver,
+            ) =>
+          {
+            true
           }
-          None => {
-            self.analyze_dependency(dep, &version_resolver, parent_path)?
+          _ => false,
+        };
+        let child_id = if let (true, Some(child_id)) =
+          (reuse_existing, existing_child)
+        {
+          // this dependency was previously analyzed by another path
+          // so we don't attempt to resolve the version again
+          let child_nv = self
+            .graph
+            .resolved_node_ids
+            .get(child_id)
+            .unwrap()
+            .nv
+            .clone();
+          let maybe_ancestor = parent_path.find_ancestor(&child_nv);
+          let child_path =
+            parent_path.with_id(child_id, dep.bare_specifier.clone(), child_nv);
+          if let Some(ancestor) = maybe_ancestor {
+            // when the nv appears as an ancestor, use that node
+            // and mark this as circular
+            self.add_linked_circular_descendant(&ancestor, child_path);
+          } else if !self.graph.nodes.get(&child_id).unwrap().no_peers && {
+            // Only requeue if we haven't already queued this canonical
+            // (parent, child) tuple. Using canonical IDs means
+            // node copies share dedup entries with originals.
+            let cp = self.canonical_node_id(parent_id);
+            let cc = self.canonical_node_id(child_id);
+            self.visited_requeue.insert((cp, cc))
+          } {
+            self.pending_unresolved_nodes.push_back(child_path);
           }
+          child_id
+        } else {
+          if existing_child.is_some() {
+            self
+              .graph
+              .borrow_node_mut(parent_id)
+              .children
+              .remove(&dep.bare_specifier);
+          }
+          self.analyze_dependency(dep, &version_resolver, parent_path)?
         };
 
         #[cfg(feature = "tracing")]
@@ -8000,6 +8106,7 @@ mod test {
       None,
       GraphDependencyResolverOptions {
         should_dedup: !options.skip_dedup,
+        revalidate_locked_deps: false,
       },
     );
 
@@ -8260,7 +8367,10 @@ mod test {
       &api,
       &npm_version_resolver,
       None,
-      GraphDependencyResolverOptions { should_dedup: true },
+      GraphDependencyResolverOptions {
+        should_dedup: true,
+        revalidate_locked_deps: false,
+      },
     );
 
     for req in reqs {
@@ -8333,6 +8443,201 @@ mod test {
       .find(|p| p.pkg_id.starts_with("foo@"))
       .unwrap();
     assert_eq!(foo_pkg.pkg_id, "foo@1.0.0");
+  }
+
+  fn pkg_id_starting_with<'a>(
+    packages: &'a [TestNpmResolutionPackage],
+    prefix: &str,
+  ) -> &'a str {
+    packages
+      .iter()
+      .find(|pkg| pkg.pkg_id.starts_with(prefix))
+      .unwrap_or_else(|| panic!("missing package {prefix}"))
+      .pkg_id
+      .as_str()
+  }
+
+  /// Resolve `req` against an existing snapshot, optionally re-checking locked
+  /// edges against `overrides`.
+  async fn resolve_existing_snapshot(
+    api: &TestNpmRegistryApi,
+    snapshot: NpmResolutionSnapshot,
+    req: &str,
+    overrides: serde_json::Value,
+    revalidate_locked_deps: bool,
+  ) -> Vec<TestNpmResolutionPackage> {
+    let reqs = vec![PackageReq::from_str(req).unwrap()];
+    let version_resolver = NpmVersionResolver {
+      overrides: Arc::new(make_overrides(overrides)),
+      ..Default::default()
+    };
+    let snapshot = snapshot
+      .add_pkg_reqs(
+        api,
+        crate::resolution::AddPkgReqsOptions {
+          package_reqs: &reqs,
+          version_resolver: &version_resolver,
+          should_dedup: true,
+          revalidate_locked_deps,
+        },
+        None,
+      )
+      .await
+      .dep_graph_result
+      .unwrap();
+    snapshot_to_packages(snapshot).0
+  }
+
+  #[tokio::test]
+  async fn override_added_revalidates_locked_snapshot() {
+    // debug-style repro: a locked transitive dep stays pinned when an
+    // override is added unless resolution re-checks the existing snapshot.
+    // https://github.com/denoland/deno/issues/37339
+    let api = TestNpmRegistryApi::default();
+    api.ensure_package_version("package-a", "1.0.0");
+    api.ensure_package_version("foo", "1.0.0");
+    api.ensure_package_version("foo", "2.0.0");
+    api.ensure_package_version("bar", "1.0.0");
+    api.add_dependency(("package-a", "1.0.0"), ("foo", "2.0.0"));
+    api.add_dependency(("package-a", "1.0.0"), ("bar", "1.0.0"));
+
+    let snapshot = run_resolver_with_options_and_get_snapshot(
+      &api,
+      RunResolverOptions {
+        reqs: vec!["package-a@1.0.0"],
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+    let (packages, _) = snapshot_to_packages(snapshot.clone());
+    assert_eq!(pkg_id_starting_with(&packages, "foo@"), "foo@2.0.0");
+
+    let packages = resolve_existing_snapshot(
+      &api,
+      snapshot,
+      "package-a@1.0.0",
+      serde_json::json!({ "foo": "1.0.0" }),
+      true,
+    )
+    .await;
+    assert_eq!(pkg_id_starting_with(&packages, "foo@"), "foo@1.0.0");
+    // A package the override does not name keeps its locked version.
+    assert_eq!(pkg_id_starting_with(&packages, "bar@"), "bar@1.0.0");
+    let parent = packages
+      .iter()
+      .find(|pkg| pkg.pkg_id.starts_with("package-a@"))
+      .unwrap();
+    assert_eq!(parent.dependencies.get("foo").unwrap(), "foo@1.0.0");
+    assert_eq!(parent.dependencies.get("bar").unwrap(), "bar@1.0.0");
+  }
+
+  #[tokio::test]
+  async fn override_edited_and_removed_revalidates_locked_snapshot() {
+    let api = TestNpmRegistryApi::default();
+    api.ensure_package_version("package-a", "1.0.0");
+    api.ensure_package_version("foo", "1.0.0");
+    api.ensure_package_version("foo", "2.0.0");
+    api.ensure_package_version("foo", "3.0.0");
+    api.add_dependency(("package-a", "1.0.0"), ("foo", "2.0.0"));
+
+    let locked_at_two = run_resolver_with_options_and_get_snapshot(
+      &api,
+      RunResolverOptions {
+        reqs: vec!["package-a@1.0.0"],
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+    let (packages, _) = snapshot_to_packages(locked_at_two.clone());
+    assert_eq!(pkg_id_starting_with(&packages, "foo@"), "foo@2.0.0");
+
+    let edited = resolve_existing_snapshot(
+      &api,
+      locked_at_two,
+      "package-a@1.0.0",
+      serde_json::json!({ "foo": "3.0.0" }),
+      true,
+    )
+    .await;
+    assert_eq!(pkg_id_starting_with(&edited, "foo@"), "foo@3.0.0");
+
+    // Removing the override must restore the dependency's own requirement.
+    // foo@3.0.0 does not satisfy the declared exact `2.0.0` requirement.
+    let locked_outside_range = run_resolver_with_options_and_get_snapshot(
+      &api,
+      RunResolverOptions {
+        reqs: vec!["package-a@1.0.0"],
+        overrides: make_overrides(serde_json::json!({ "foo": "3.0.0" })),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+    let removed = resolve_existing_snapshot(
+      &api,
+      locked_outside_range,
+      "package-a@1.0.0",
+      serde_json::json!({}),
+      true,
+    )
+    .await;
+    assert_eq!(pkg_id_starting_with(&removed, "foo@"), "foo@2.0.0");
+  }
+
+  #[tokio::test]
+  async fn override_nested_and_alias_revalidate_locked_snapshot() {
+    let api = TestNpmRegistryApi::default();
+    api.ensure_package_version("package-a", "1.0.0");
+    api.ensure_package_version("package-b", "1.0.0");
+    api.ensure_package_version("foo", "1.0.0");
+    api.ensure_package_version("foo", "2.0.0");
+    api.ensure_package_version("replacement", "1.0.0");
+    api.add_dependency(("package-a", "1.0.0"), ("package-b", "1.0.0"));
+    api.add_dependency(("package-b", "1.0.0"), ("foo", "2.0.0"));
+
+    let snapshot = run_resolver_with_options_and_get_snapshot(
+      &api,
+      RunResolverOptions {
+        reqs: vec!["package-a@1.0.0"],
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+
+    let nested = resolve_existing_snapshot(
+      &api,
+      snapshot.clone(),
+      "package-a@1.0.0",
+      serde_json::json!({ "package-b": { "foo": "1.0.0" } }),
+      true,
+    )
+    .await;
+    assert_eq!(pkg_id_starting_with(&nested, "foo@"), "foo@1.0.0");
+
+    let aliased = resolve_existing_snapshot(
+      &api,
+      snapshot,
+      "package-a@1.0.0",
+      serde_json::json!({ "foo": "npm:replacement@1.0.0" }),
+      true,
+    )
+    .await;
+    assert!(
+      aliased.iter().all(|pkg| !pkg.pkg_id.starts_with("foo@")),
+      "aliased foo should be replaced, got {aliased:?}"
+    );
+    assert_eq!(
+      pkg_id_starting_with(&aliased, "replacement@"),
+      "replacement@1.0.0"
+    );
+    let parent = aliased
+      .iter()
+      .find(|pkg| pkg.pkg_id.starts_with("package-b@"))
+      .unwrap();
+    assert_eq!(parent.dependencies.get("foo").unwrap(), "replacement@1.0.0");
   }
 
   #[tokio::test]
