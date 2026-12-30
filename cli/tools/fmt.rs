@@ -51,7 +51,7 @@ use crate::sys::CliSys;
 use crate::tools::fmt_editorconfig::EditorConfigCache;
 use crate::util;
 use crate::util::file_watcher;
-use crate::util::fs::canonicalize_path;
+use crate::util::file_watcher::WatchSelection;
 use crate::util::path::get_extension;
 
 /// Format JavaScript/TypeScript files.
@@ -109,38 +109,15 @@ pub async fn format(
           let mut paths_with_options_batches =
             resolve_paths_with_options_batches(cli_options, &fmt_flags)?;
 
-          for paths_with_options in &mut paths_with_options_batches {
-            let _ = watcher_communicator.watch_paths(
-              file_watcher::watch_paths_for_file_patterns(
-                &paths_with_options.options.files,
-              ),
-            );
-            let files = std::mem::take(&mut paths_with_options.paths);
-            paths_with_options.paths = if let Some(paths) = &changed_paths {
-              if fmt_flags.check {
-                // check all files on any changed (https://github.com/denoland/deno/issues/12446)
-                if files.iter().any(|path| {
-                  canonicalize_path(path)
-                    .map(|path| paths.contains(&path))
-                    .unwrap_or(false)
-                }) {
-                  files
-                } else {
-                  [].to_vec()
-                }
-              } else {
-                files
-                  .into_iter()
-                  .filter(|path| {
-                    canonicalize_path(path)
-                      .map(|path| paths.contains(&path))
-                      .unwrap_or(false)
-                  })
-                  .collect::<Vec<_>>()
-              }
-            } else {
-              files
-            };
+          let selection = if fmt_flags.check {
+            WatchSelection::WholeBatch
+          } else {
+            WatchSelection::ChangedOnly
+          };
+          for batch in &mut paths_with_options_batches {
+            let _ =
+              watcher_communicator.watch_file_patterns([&batch.options.files]);
+            selection.retain(&mut batch.paths, changed_paths.as_deref());
           }
 
           format_files(

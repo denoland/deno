@@ -560,13 +560,11 @@ pub async fn run_benchmarks_with_watch(
         let module_graph_creator = factory.module_graph_creator().await?;
         let members_with_bench_options =
           cli_options.resolve_bench_options_for_members(&bench_flags)?;
-        let watch_paths = members_with_bench_options
-          .iter()
-          .flat_map(|(_, bench_options)| {
-            file_watcher::watch_paths_for_file_patterns(&bench_options.files)
-          })
-          .collect::<Vec<_>>();
-        let _ = watcher_communicator.watch_paths(watch_paths);
+        let _ = watcher_communicator.watch_file_patterns(
+          members_with_bench_options
+            .iter()
+            .map(|(_, options)| &options.files),
+        );
         let collected_bench_modules = members_with_bench_options
           .iter()
           .map(|(_, bench_options)| {

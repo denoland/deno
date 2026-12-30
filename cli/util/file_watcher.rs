@@ -201,6 +201,18 @@ impl WatcherCommunicator {
     self.paths_to_watch_tx.send(paths)
   }
 
+  pub fn watch_file_patterns<'a>(
+    &self,
+    patterns: impl IntoIterator<Item = &'a FilePatterns>,
+  ) -> Result<(), SendError<Vec<PathBuf>>> {
+    self.watch_paths(
+      patterns
+        .into_iter()
+        .flat_map(watch_paths_for_file_patterns)
+        .collect(),
+    )
+  }
+
   pub fn force_restart(&self) -> Result<(), SendError<()>> {
     // Change back to automatic mode, so that HMR can set up watching
     // from scratch.
@@ -554,6 +566,32 @@ fn new_watcher(
   )?)
 }
 
+pub enum WatchSelection {
+  ChangedOnly,
+  // Lint and fmt --check must report outstanding issues in unchanged files
+  // when any file in their batch changes (see #12446).
+  WholeBatch,
+}
+
+impl WatchSelection {
+  pub fn retain(&self, files: &mut Vec<PathBuf>, changed: Option<&[PathBuf]>) {
+    let Some(changed) = changed else {
+      return;
+    };
+    let is_changed = |path: &PathBuf| {
+      canonicalize_path(path).is_ok_and(|path| changed.contains(&path))
+    };
+    match self {
+      Self::ChangedOnly => files.retain(is_changed),
+      Self::WholeBatch => {
+        if !files.iter().any(is_changed) {
+          files.clear();
+        }
+      }
+    }
+  }
+}
+
 /// Computes the set of paths a watcher should observe for a given set of file
 /// patterns.
 ///
@@ -610,5 +648,30 @@ fn consume_paths_to_watch(
         _ => unreachable!(),
       },
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn watch_selection_respects_batch_boundaries() {
+    let file = std::env::current_exe().unwrap();
+    let changed = [canonicalize_path(&file).unwrap()];
+    let missing = file.join("missing.ts");
+    let batch = vec![missing.clone(), file.clone()];
+
+    let mut files = batch.clone();
+    WatchSelection::ChangedOnly.retain(&mut files, None);
+    assert_eq!(files, batch);
+    WatchSelection::WholeBatch.retain(&mut files, Some(&changed));
+    assert_eq!(files, batch);
+    WatchSelection::ChangedOnly.retain(&mut files, Some(&changed));
+    assert_eq!(files, vec![file]);
+
+    let mut unrelated = vec![missing];
+    WatchSelection::WholeBatch.retain(&mut unrelated, Some(&changed));
+    assert!(unrelated.is_empty());
   }
 }

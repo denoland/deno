@@ -52,8 +52,8 @@ use crate::sys::CliSys;
 use crate::tools::fmt::run_parallelized;
 use crate::util::display;
 use crate::util::file_watcher;
+use crate::util::file_watcher::WatchSelection;
 use crate::util::file_watcher::WatcherCommunicator;
-use crate::util::fs::canonicalize_path;
 use crate::util::path::is_script_ext;
 use crate::util::sync::AtomicFlag;
 
@@ -146,28 +146,10 @@ async fn lint_with_watch_inner(
   let _ = watcher_communicator.watch_paths(cli_options.watch_paths());
   let mut paths_with_options_batches =
     resolve_paths_with_options_batches(cli_options, &lint_flags)?;
-  for paths_with_options in &mut paths_with_options_batches {
-    _ = watcher_communicator.watch_paths(
-      file_watcher::watch_paths_for_file_patterns(
-        &paths_with_options.options.files,
-      ),
-    );
-
-    let files = std::mem::take(&mut paths_with_options.paths);
-    paths_with_options.paths = if let Some(paths) = &changed_paths {
-      // lint all files on any changed (https://github.com/denoland/deno/issues/12446)
-      if files.iter().any(|path| {
-        canonicalize_path(path)
-          .map(|p| paths.contains(&p))
-          .unwrap_or(false)
-      }) {
-        files
-      } else {
-        [].to_vec()
-      }
-    } else {
-      files
-    };
+  for batch in &mut paths_with_options_batches {
+    let _ = watcher_communicator.watch_file_patterns([&batch.options.files]);
+    WatchSelection::WholeBatch
+      .retain(&mut batch.paths, changed_paths.as_deref());
   }
 
   let mut linter = WorkspaceLinter::new(
