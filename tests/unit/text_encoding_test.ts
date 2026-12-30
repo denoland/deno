@@ -97,6 +97,16 @@ Deno.test(function textDecoderASCII() {
   assertEquals(decoder.decode(fixture), "‰•Ÿ¿");
 });
 
+Deno.test(function textDecoderResetsAfterStreamingError() {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  assertEquals(decoder.decode(Uint8Array.of(0x41), { stream: true }), "A");
+  assertThrows(
+    () => decoder.decode(Uint8Array.of(0xff), { stream: true }),
+    TypeError,
+  );
+  assertEquals(decoder.decode(Uint8Array.of(0xef, 0xbb, 0xbf, 0x42)), "B");
+});
+
 Deno.test(function textDecoderErrorEncoding() {
   let didThrow = false;
   try {
