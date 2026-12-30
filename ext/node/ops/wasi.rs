@@ -552,11 +552,12 @@ impl WasiContext {
   ) -> Result<WasiContext, WasiError> {
     let permissions = state.borrow_mut::<PermissionsContainer>().clone();
 
-    // Check read and write permissions for each preopened directory
+    // Only read permission is needed up front. Operations that mutate the
+    // filesystem check write permission on the resolved path when they run.
     for (_virtual_path, real_path) in &preopens {
       permissions.check_open(
         Cow::Borrowed(Path::new(real_path)),
-        OpenAccessKind::ReadWrite,
+        OpenAccessKind::Read,
         Some("node:wasi"),
       )?;
     }
