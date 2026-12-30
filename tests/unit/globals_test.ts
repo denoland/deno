@@ -1,7 +1,13 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 import { join } from "@std/path";
-import { assert, assertEquals, assertRejects } from "./test_util.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertThrows,
+} from "./test_util.ts";
 
 Deno.test(function globalThisExists() {
   assert(globalThis != null);
@@ -24,6 +30,36 @@ Deno.test(function globalThisWindowEqualsUndefined() {
 
 Deno.test(function globalThisEqualsSelf() {
   assert(globalThis === self);
+});
+
+Deno.test(function selfGetterValidatesReceiver() {
+  const getSelf = Object.getOwnPropertyDescriptor(globalThis, "self")?.get;
+  assert(typeof getSelf === "function");
+  assertEquals(getSelf.name, "get self");
+
+  assertStrictEquals(getSelf.call(globalThis), globalThis);
+  assertStrictEquals(getSelf.call(null), globalThis);
+  assertStrictEquals(getSelf.call(undefined), globalThis);
+  assertStrictEquals(getSelf(), globalThis);
+
+  for (
+    const receiver of [
+      {},
+      0,
+      "",
+      false,
+      Symbol(),
+      Object.create(globalThis),
+      Object.create(Object.getPrototypeOf(globalThis)),
+      new Proxy(globalThis, {}),
+    ]
+  ) {
+    assertThrows(
+      () => getSelf.call(receiver),
+      TypeError,
+      "Illegal invocation",
+    );
+  }
 });
 
 Deno.test(function globalThisConstructorLength() {

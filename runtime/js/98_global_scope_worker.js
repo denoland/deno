@@ -8,11 +8,15 @@ import {
 } from "ext:core/ops";
 const {
   ObjectDefineProperties,
+  ObjectGetOwnPropertyDescriptor,
   ObjectPrototypeIsPrototypeOf,
   StringPrototypeSlice,
   StringPrototypeToUpperCase,
   SymbolFor,
+  TypeError,
 } = primordials;
+
+const globalThis_ = globalThis;
 
 const location = core.loadExtScript("ext:deno_web/12_location.js");
 const console = core.loadExtScript("ext:deno_web/01_console.js");
@@ -186,6 +190,15 @@ ObjectDefineProperties(WorkerNavigator.prototype, {
 });
 const WorkerNavigatorPrototype = WorkerNavigator.prototype;
 
+const selfGetter = ObjectGetOwnPropertyDescriptor({
+  get self() {
+    if (this !== null && this !== undefined && this !== globalThis_) {
+      throw new TypeError("Illegal invocation");
+    }
+    return globalThis_;
+  },
+}, "self").get;
+
 const workerRuntimeGlobalProperties = {
   WorkerLocation: location.workerLocationConstructorDescriptor,
   location: location.workerLocationDescriptor,
@@ -195,7 +208,7 @@ const workerRuntimeGlobalProperties = {
   WorkerNavigator: core.propNonEnumerable(WorkerNavigator),
   navigator: core.propGetterOnly(() => workerNavigator),
   NavigatorUAData: core.propNonEnumerable(NavigatorUAData),
-  self: core.propGetterOnly(() => globalThis),
+  self: core.propGetterOnly(selfGetter),
 };
 
 export { workerRuntimeGlobalProperties };
