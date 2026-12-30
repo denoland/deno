@@ -10,6 +10,7 @@ const {
 } = core;
 const {
   ArrayBufferIsView,
+  ArrayIsArray,
   ArrayPrototypeMap,
   DataViewPrototypeGetBuffer,
   DataViewPrototypeGetByteLength,
@@ -642,7 +643,7 @@ webidl.converters["BodyInit_DOMString"] = (V, prefix, context, opts) => {
     if (ArrayBufferIsView(V)) {
       return webidl.converters["ArrayBufferView"](V, prefix, context, opts);
     }
-    if (webidl.isAsyncSequence(V) && !isStringObject(V)) {
+    if (webidl.isAsyncSequence(V) && !isStringObject(V) && !ArrayIsArray(V)) {
       return webidl.converters["async_sequence<Uint8Array>"](
         V,
         prefix,

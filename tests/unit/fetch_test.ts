@@ -2471,6 +2471,12 @@ Deno.test("fetch iterable", async () => {
   assertEquals(actual, expected);
 });
 
+Deno.test("fetch body from a plain array is stringified", async () => {
+  // @ts-expect-error number[] is not a valid BodyInit; the runtime stringifies it (Node parity)
+  const body = await new Response([1, 2, 3]).text();
+  assertEquals(body, "1,2,3");
+});
+
 Deno.test("fetch string object", async () => {
   const res = new Response(Object("hello"));
   assertEquals(await res.text(), "hello");
