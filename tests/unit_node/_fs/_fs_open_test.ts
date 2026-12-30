@@ -615,6 +615,24 @@ Deno.test({
 });
 
 Deno.test({
+  name:
+    "open with numeric flag `O_RDONLY | O_CREAT | O_EXCL` throws when file exists",
+  fn() {
+    const file = Deno.makeTempFileSync();
+
+    assertThrows(
+      () => {
+        openSync(file, O_RDONLY | O_CREAT | O_EXCL);
+      },
+      Error,
+      `EEXIST: file already exists, open '${file}'`,
+    );
+
+    Deno.removeSync(file);
+  },
+});
+
+Deno.test({
   name: "open with numeric flag `O_RDONLY | O_CREAT` requires read access",
   permissions: { read: false, write: true },
   async fn() {
