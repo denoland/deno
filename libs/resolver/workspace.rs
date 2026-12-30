@@ -1599,6 +1599,14 @@ impl<TSys: FsMetadata + FsRead> WorkspaceResolver<TSys> {
     {
       for pkg in &self.jsr_pkgs {
         if pkg.name == package_req_ref.req().name {
+          if package_req_ref.req().version_req.tag().is_some() {
+            // A tag (e.g. `@latest`) cannot be checked against the local
+            // version: `VersionReq::matches` panics on tags, and the local
+            // version is not necessarily the tagged published version.
+            // Leave the specifier untouched so it resolves from the
+            // registry instead of substituting the workspace package.
+            continue;
+          }
           if let Some(version) = &pkg.version {
             if package_req_ref.req().version_req.matches(version) {
               return self.resolve_workspace_jsr_pkg(pkg, package_req_ref);
@@ -3647,6 +3655,30 @@ mod test {
             }
           ))
         );
+      }
+      _ => unreachable!(),
+    }
+    // A tag cannot be checked against the local version and must not
+    // panic; it resolves from the registry instead of substituting the
+    // workspace member.
+    match resolver
+      .resolve(
+        "jsr:@scope/member@latest",
+        &root.join("main.ts").unwrap(),
+        ResolutionKind::Execution,
+      )
+      .unwrap()
+    {
+      MappedResolution::Normal {
+        specifier,
+        maybe_diagnostic,
+        ..
+      } => {
+        assert_eq!(
+          specifier,
+          Url::parse("jsr:@scope/member@latest").unwrap()
+        );
+        assert_eq!(maybe_diagnostic, None);
       }
       _ => unreachable!(),
     }
