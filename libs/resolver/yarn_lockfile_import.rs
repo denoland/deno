@@ -45,11 +45,14 @@ pub fn yarn_lock_to_deno_lock_v5(
       continue;
     };
     for pattern in &block.patterns {
-      let Some((name, _req)) = split_spec(pattern) else {
+      let Some((name, req)) = split_spec(pattern) else {
         continue;
       };
-      pattern_to_resolved
-        .insert(pattern.clone(), (name.to_string(), version.to_string()));
+      let resolved_name = resolved_package_name(name, req);
+      pattern_to_resolved.insert(
+        pattern.clone(),
+        (resolved_name.to_string(), version.to_string()),
+      );
     }
   }
 
@@ -66,9 +69,10 @@ pub fn yarn_lock_to_deno_lock_v5(
     let Some(first_pattern) = block.patterns.first() else {
       continue;
     };
-    let Some((name, _)) = split_spec(first_pattern) else {
+    let Some((name, req)) = split_spec(first_pattern) else {
       continue;
     };
+    let pkg_name = resolved_package_name(name, req);
 
     let mut deps: Vec<String> = block
       .dependencies
@@ -109,7 +113,7 @@ pub fn yarn_lock_to_deno_lock_v5(
         Value::Array(opt_deps.into_iter().map(Value::String).collect()),
       );
     }
-    npm.insert(format!("{}@{}", name, version), Value::Object(entry));
+    npm.insert(format!("{}@{}", pkg_name, version), Value::Object(entry));
   }
 
   // Build specifiers from every pattern in the lockfile. Unused entries are
@@ -165,6 +169,16 @@ fn format_dep_entry(alias: &str, name: &str, version: &str) -> String {
   } else {
     format!("{}@npm:{}@{}", alias, name, version)
   }
+}
+
+fn resolved_package_name<'a>(name: &'a str, req: &'a str) -> &'a str {
+  if let Some(target) = req.strip_prefix("npm:") {
+    let target_name = split_spec(target).map(|(n, _)| n).unwrap_or(target);
+    if !target_name.is_empty() {
+      return target_name;
+    }
+  }
+  name
 }
 
 fn split_spec(spec: &str) -> Option<(&str, &str)> {
@@ -504,5 +518,43 @@ remote@https://example.com/remote.tgz:
     assert_eq!(specifiers["npm:ok@^1.0.0"], "1.0.0");
     // None of the unsupported reqs leak into specifiers.
     assert!(specifiers.keys().all(|k| k == "npm:ok@^1.0.0"));
+  }
+
+  #[test]
+  fn aliased_npm_dependency() {
+    let input = r#"# yarn lockfile v1
+
+"aliased@npm:underlying@^2.0.0":
+  version "2.0.0"
+  resolved "https://registry.yarnpkg.com/underlying/-/underlying-2.0.0.tgz"
+  integrity sha512-UNDERLYING
+
+"@my/alias@npm:@other/pkg@^3.0.0":
+  version "3.1.0"
+  resolved "https://registry.yarnpkg.com/@other/pkg/-/pkg-3.1.0.tgz"
+  integrity sha512-SCOPED
+
+app@^1.0.0:
+  version "1.0.0"
+  resolved "https://registry.yarnpkg.com/app/-/app-1.0.0.tgz"
+  integrity sha512-APP
+  dependencies:
+    aliased "npm:underlying@^2.0.0"
+    "@my/alias" "npm:@other/pkg@^3.0.0"
+"#;
+    let out = yarn_lock_to_deno_lock_v5(input).unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let npm = v["npm"].as_object().unwrap();
+    assert!(npm.contains_key("underlying@2.0.0"));
+    assert!(!npm.contains_key("aliased@2.0.0"));
+    assert!(npm.contains_key("@other/pkg@3.1.0"));
+    assert!(!npm.contains_key("@my/alias@3.1.0"));
+    let app_deps = v["npm"]["app@1.0.0"]["dependencies"].as_array().unwrap();
+    assert!(app_deps.iter().any(|d| d == "aliased@npm:underlying@2.0.0"));
+    assert!(
+      app_deps
+        .iter()
+        .any(|d| d == "@my/alias@npm:@other/pkg@3.1.0")
+    );
   }
 }
