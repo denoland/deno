@@ -1,0 +1,4 @@
+{
+  "args": "run --node-modules-dir=manual --cached-only main.ts",
+  "output": "@denotest/add 1.0.0\n"
+}
