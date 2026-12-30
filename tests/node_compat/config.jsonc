@@ -2576,6 +2576,7 @@
     "parallel/test-net-bind-twice.js": {},
     "parallel/test-net-buffersize.js": {},
     "parallel/test-net-blocklist.js": {},
+    "parallel/test-net-bytes-read.js": {},
     "parallel/test-net-bytes-stats.js": {},
     "parallel/test-net-bytes-written-large.js": {},
     "parallel/test-net-can-reset-timeout.js": {},
