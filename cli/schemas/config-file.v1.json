@@ -6,6 +6,25 @@
   "type": "object",
   "required": [],
   "$defs": {
+    "desktopIconSet": {
+      "type": "array",
+      "description": "PNG files, one per icon size.",
+      "items": {
+        "type": "object",
+        "required": ["path", "size"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path to the PNG file."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Width and height of the image in pixels."
+          }
+        }
+      }
+    },
     "permissionConfigValue": {
       "oneOf": [{
         "type": "boolean",
@@ -170,16 +189,25 @@
               "additionalProperties": false,
               "properties": {
                 "macos": {
-                  "type": "string",
-                  "description": "Icon path for macOS (.icns or .png)."
+                  "description": "Icon path for macOS (.icns or .png), or a set of PNGs to build a multi-resolution icon from.",
+                  "oneOf": [
+                    { "type": "string" },
+                    { "$ref": "#/$defs/desktopIconSet" }
+                  ]
                 },
                 "windows": {
-                  "type": "string",
-                  "description": "Icon path for Windows (.ico)."
+                  "description": "Icon path for Windows (.ico), or a set of PNGs to build a multi-resolution icon from.",
+                  "oneOf": [
+                    { "type": "string" },
+                    { "$ref": "#/$defs/desktopIconSet" }
+                  ]
                 },
                 "linux": {
-                  "type": "string",
-                  "description": "Icon path for Linux (.png)."
+                  "description": "Icon path for Linux (.png), or a set of PNGs of which the largest is used.",
+                  "oneOf": [
+                    { "type": "string" },
+                    { "$ref": "#/$defs/desktopIconSet" }
+                  ]
                 }
               }
             },
@@ -195,7 +223,7 @@
         "backend": {
           "type": "string",
           "description": "Backend to use for the desktop app.",
-          "enum": ["webview", "cef"]
+          "enum": ["webview", "cef", "raw"]
         },
         "output": {
           "type": "object",
@@ -224,6 +252,28 @@
             "baseUrl": {
               "type": "string",
               "description": "Base URL for auto-update release artifacts."
+            }
+          }
+        },
+        "errorReporting": {
+          "type": "object",
+          "description": "Crash and error reporting configuration.",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "URL that error reports are sent to."
+            }
+          }
+        },
+        "macos": {
+          "type": "object",
+          "description": "macOS-specific build options.",
+          "additionalProperties": false,
+          "properties": {
+            "codesignIdentity": {
+              "type": "string",
+              "description": "Code signing identity for the app bundle (e.g. \"Developer ID Application: Acme, Inc. (TEAMID)\"), or \"-\" for an ad-hoc signature."
             }
           }
         }
