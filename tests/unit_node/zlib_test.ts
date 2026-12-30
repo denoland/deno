@@ -1,6 +1,6 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-import { assert, assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { fromFileUrl, relative } from "@std/path";
 import { randomBytes } from "node:crypto";
 import {
@@ -26,6 +26,8 @@ import {
   gzipSync,
   unzipSync,
   zstdCompressSync,
+  zstdDecompress,
+  zstdDecompressSync,
 } from "node:zlib";
 import { Buffer } from "node:buffer";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -606,4 +608,116 @@ Deno.test("Brotli encoder rejects oversized direct init parameters", () => {
   const params = new Uint32Array(257);
   params.fill(0xffffffff);
   assertEquals(handle.init(params, () => {}), false);
+});
+
+// A zstd stream is a sequence of frames. Like Node.js, concatenated frames and
+// skippable frames must be decoded as one stream, however the input is split.
+// https://github.com/denoland/deno/issues/37146
+const zstdHello = zstdCompressSync(Buffer.from("hello "));
+const zstdWorld = zstdCompressSync(Buffer.from("world"));
+// Skippable frame: magic 0x184D2A50, payload size 3, payload "xyz".
+const zstdSkippable = Buffer.from([
+  0x50,
+  0x2a,
+  0x4d,
+  0x18,
+  3,
+  0,
+  0,
+  0,
+  0x78,
+  0x79,
+  0x7a,
+]);
+const zstdRejectGarbage = { rejectGarbageAfterEnd: true } as Parameters<
+  typeof createZstdDecompress
+>[0];
+
+function zstdDecompressChunks(
+  chunks: Uint8Array[],
+  options?: Parameters<typeof createZstdDecompress>[0],
+): Promise<Buffer> {
+  return buffer(Readable.from(chunks).pipe(createZstdDecompress(options)));
+}
+
+Deno.test("zstdDecompressSync decodes every frame", () => {
+  const decompress = (...frames: Uint8Array[]) =>
+    zstdDecompressSync(Buffer.concat(frames)).toString();
+  assertEquals(decompress(zstdHello, zstdWorld), "hello world");
+  assertEquals(decompress(zstdSkippable, zstdHello), "hello ");
+  assertEquals(decompress(zstdHello, zstdSkippable), "hello ");
+  assertEquals(
+    decompress(zstdHello, zstdSkippable, zstdWorld),
+    "hello world",
+  );
+  // A complete sequence of frames is not trailing garbage.
+  assertEquals(
+    zstdDecompressSync(
+      Buffer.concat([zstdHello, zstdWorld]),
+      zstdRejectGarbage,
+    ).toString(),
+    "hello world",
+  );
+});
+
+Deno.test("zstdDecompress decodes every frame", async () => {
+  const input = Buffer.concat([zstdHello, zstdSkippable, zstdWorld]);
+  const output = await new Promise<Buffer>((resolve, reject) =>
+    zstdDecompress(input, (err, res) => err ? reject(err) : resolve(res))
+  );
+  assertEquals(output.toString(), "hello world");
+});
+
+Deno.test("createZstdDecompress decodes every frame at any split", async () => {
+  const input = Buffer.concat([zstdHello, zstdSkippable, zstdWorld]);
+  for (let split = 0; split <= input.length; split++) {
+    const output = await zstdDecompressChunks([
+      input.subarray(0, split),
+      input.subarray(split),
+    ]);
+    assertEquals(output.toString(), "hello world", `split at byte ${split}`);
+  }
+});
+
+Deno.test("zstd decompresses frames across output buffers", async () => {
+  // The first frame ends inside an output buffer, or exactly at its end.
+  for (const size of [1000, 1024]) {
+    const first = new Uint8Array(size).map((_, i) => i);
+    const second = new Uint8Array(size).map((_, i) => i + 1);
+    const input = Buffer.concat([
+      zstdCompressSync(first),
+      zstdCompressSync(second),
+    ]);
+    const expected = Buffer.concat([first, second]);
+    assertEquals(zstdDecompressSync(input, { chunkSize: 64 }), expected);
+    assertEquals(
+      await zstdDecompressChunks([input], { chunkSize: 64 }),
+      expected,
+    );
+  }
+});
+
+Deno.test("zstd ignores or rejects garbage after the last frame", async () => {
+  const junk = Buffer.from("trailing junk");
+  // Too short to be a frame, even though it starts like one.
+  const partialMagic = zstdWorld.subarray(0, 3);
+  for (const trailing of [junk, partialMagic]) {
+    const input = Buffer.concat([zstdHello, trailing]);
+    assertEquals(zstdDecompressSync(input).toString(), "hello ");
+    assertThrows(
+      () => zstdDecompressSync(input, zstdRejectGarbage),
+      TypeError,
+      "Trailing garbage",
+    );
+  }
+  // Input after the garbage is ignored too, even if it is a frame.
+  assertEquals(
+    (await zstdDecompressChunks([zstdHello, junk, zstdWorld])).toString(),
+    "hello ",
+  );
+  await assertRejects(
+    () => zstdDecompressChunks([zstdHello, junk], zstdRejectGarbage),
+    TypeError,
+    "Trailing garbage",
+  );
 });
