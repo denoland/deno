@@ -3067,6 +3067,7 @@ dependencies = [
  "faster-hex",
  "hkdf",
  "hmac",
+ "indexmap",
  "k256",
  "md-5",
  "md4",

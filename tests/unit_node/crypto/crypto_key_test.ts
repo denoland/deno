@@ -1365,6 +1365,17 @@ Deno.test("X509Certificate toLegacyObject", function () {
   assert(legacy.issuer !== undefined);
 });
 
+Deno.test("X509Certificate toLegacyObject keeps the infoAccess order", function () {
+  const x509 = new X509Certificate(certPem);
+  // The order used to change from call to call
+  for (let i = 0; i < 50; i++) {
+    assertEquals(Object.entries(x509.toLegacyObject().infoAccess), [
+      ["OCSP - URI", ["http://ocsp.nodejs.org/"]],
+      ["CA Issuers - URI", ["http://ca.nodejs.org/ca.cert"]],
+    ]);
+  }
+});
+
 // https://github.com/denoland/deno/issues/27972
 Deno.test("curve25519 generate valid private jwk", function () {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
