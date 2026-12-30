@@ -107,7 +107,9 @@ fn jsr_specifier_to_npm_parts(value: &str) -> Option<(String, bool)> {
   let req_ref = JsrPackageReqReference::from_str(core).ok()?;
   let req = req_ref.req();
   let (scope, name) = req.name.strip_prefix('@')?.split_once('/')?;
-  let mut out = format!("npm:@jsr/{}__{}", scope, name);
+  // Prefix targets must be hierarchical URLs so relative subpaths can join.
+  let scheme = if trailing_slash { "npm:/" } else { "npm:" };
+  let mut out = format!("{scheme}@jsr/{scope}__{name}");
   let version_text = req.version_req.version_text();
   if !version_text.is_empty() && version_text != "*" {
     out.push('@');
@@ -145,7 +147,10 @@ pub fn rewrite_jsr_imports_to_npm(value: &mut serde_json::Value) {
         // trailing-slash prefix entry; a value with a subpath already targets a
         // specific file.
         if !key.ends_with('/') && !has_subpath {
-          prefix_additions.push((format!("{key}/"), format!("{rewritten}/")));
+          let mut prefix = rewritten.clone();
+          prefix.insert("npm:".len(), '/');
+          prefix.push('/');
+          prefix_additions.push((format!("{key}/"), prefix));
         }
         *s = rewritten;
       }
@@ -195,7 +200,7 @@ mod test {
     // trailing-slash prefix mapping (from import map expansion)
     assert_eq!(
       jsr_specifier_to_npm("jsr:@david/dax@^0.48/").as_deref(),
-      Some("npm:@jsr/david__dax@^0.48/")
+      Some("npm:/@jsr/david__dax@^0.48/")
     );
     // not a jsr specifier
     assert_eq!(jsr_specifier_to_npm("npm:chalk@5"), None);
@@ -207,6 +212,7 @@ mod test {
     let mut value = serde_json::json!({
       "imports": {
         "@david/dax": "jsr:@david/dax@^0.48",
+        "@david/dax/": "jsr:/@david/dax@^0.48/",
         "chalk": "npm:chalk@5"
       },
       "scopes": {
@@ -218,10 +224,33 @@ mod test {
       value["imports"]["@david/dax"],
       serde_json::json!("npm:@jsr/david__dax@^0.48")
     );
-    // adds a trailing-slash prefix entry for subpath imports
+    // Rewrites an already-expanded prefix and adds missing scoped prefixes.
     assert_eq!(
       value["imports"]["@david/dax/"],
-      serde_json::json!("npm:@jsr/david__dax@^0.48/")
+      serde_json::json!("npm:/@jsr/david__dax@^0.48/")
+    );
+    let base = url::Url::parse("file:///deno.json").unwrap();
+    let parsed =
+      import_map::parse_from_value(base.clone(), value.clone()).unwrap();
+    assert_eq!(
+      parsed.import_map.resolve("@david/dax/x.ts", &base).unwrap(),
+      url::Url::parse("npm:/@jsr/david__dax@^0.48/")
+        .unwrap()
+        .join("x.ts")
+        .unwrap()
+    );
+    assert_eq!(
+      parsed
+        .import_map
+        .resolve(
+          "@std/bytes/concat",
+          &url::Url::parse("file:///sub/main.ts").unwrap(),
+        )
+        .unwrap(),
+      url::Url::parse("npm:/@jsr/std__bytes@^1/")
+        .unwrap()
+        .join("concat")
+        .unwrap()
     );
     // leaves npm specifiers alone
     assert_eq!(value["imports"]["chalk"], serde_json::json!("npm:chalk@5"));
