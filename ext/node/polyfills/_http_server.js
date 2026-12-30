@@ -770,7 +770,6 @@ function socketOnEnd(server, socket, parser, state) {
   }
 
   if (!server.httpAllowHalfOpen) {
-    abortIncoming(state.incoming);
     if (socket.writable) socket.end();
   } else if (state.outgoing.length) {
     state.outgoing[state.outgoing.length - 1]._last = true;
