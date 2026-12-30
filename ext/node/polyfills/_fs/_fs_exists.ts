@@ -32,6 +32,7 @@ export function exists(path: string | Buffer | URL, callback: ExistsCallback) {
   PromisePrototypeThen(
     op_node_fs_exists(path),
     callback,
+    () => callback(false),
   );
 }
 
