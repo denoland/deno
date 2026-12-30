@@ -1,0 +1,15 @@
+{
+  "tests": {
+    // `punycode` is first loaded by a package in node_modules: no warning,
+    // also not for the later `require("punycode")` in the main module.
+    "package_first": {
+      "args": "run -A package_first.cjs",
+      "output": "package_first.out"
+    },
+    // `punycode` is first loaded by the main module: the warning is printed.
+    "own_first": {
+      "args": "run -A own_first.cjs",
+      "output": "own_first.out"
+    }
+  }
+}
