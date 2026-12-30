@@ -261,7 +261,18 @@ pub fn std_file_url() -> String {
 
 pub fn target_dir() -> PathRef {
   let current_exe = std::env::current_exe().unwrap();
-  let target_dir = current_exe.parent().unwrap().parent().unwrap();
+  // Test binaries live in `<profile>/deps/` with the old cargo build-dir
+  // layout and in `<profile>/build/<pkg>/<hash>/out/` with the new one
+  // (default since cargo 1.100), so look for the profile directory.
+  let exe_dir = current_exe.parent().unwrap();
+  let target_dir = if exe_dir.file_name().is_some_and(|n| n == "out")
+    && let Some(build_dir) = exe_dir.ancestors().nth(3)
+    && build_dir.file_name().is_some_and(|n| n == "build")
+  {
+    build_dir.parent().unwrap()
+  } else {
+    exe_dir.parent().unwrap()
+  };
   PathRef::new(target_dir)
 }
 

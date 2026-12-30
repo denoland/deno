@@ -1252,12 +1252,7 @@ impl WasiContext {
       Some(FdEntry::File { file, .. }) => file,
       _ => return ERRNO_BADF,
     };
-    let meta = match file_ref.metadata() {
-      Ok(m) => m,
-      Err(e) => return io_err_to_errno(&e),
-    };
-    let (atime, mtime) = match resolve_filestat_times_from_meta(
-      &meta,
+    let times = match resolve_filestat_times(
       atim as u64,
       mtim as u64,
       fst_flags as u16,
@@ -1265,7 +1260,7 @@ impl WasiContext {
       Ok(v) => v,
       Err(e) => return e,
     };
-    match filetime::set_file_handle_times(file_ref, Some(atime), Some(mtime)) {
+    match file_ref.set_times(times) {
       Ok(()) => ERRNO_SUCCESS,
       Err(e) => io_err_to_errno(&e),
     }
@@ -1819,21 +1814,7 @@ impl WasiContext {
       Ok(p) => p,
       Err(e) => return e,
     };
-    // Mirror path_filestat_get: honor LOOKUPFLAGS_SYMLINK_FOLLOW for both the
-    // metadata lookup we use to fill in absent atim/mtim and for the
-    // utimensat-equivalent call. Otherwise a caller passing flags=0 would
-    // silently traverse symlinks and modify the target's times.
-    let meta = if follow_symlinks {
-      std::fs::metadata(&resolved)
-    } else {
-      std::fs::symlink_metadata(&resolved)
-    };
-    let meta = match meta {
-      Ok(m) => m,
-      Err(e) => return io_err_to_errno(&e),
-    };
-    let (atime, mtime) = match resolve_filestat_times_from_meta(
-      &meta,
+    let times = match resolve_filestat_times(
       atim as u64,
       mtim as u64,
       fst_flags as u16,
@@ -1841,10 +1822,13 @@ impl WasiContext {
       Ok(v) => v,
       Err(e) => return e,
     };
+    // Mirror path_filestat_get: honor LOOKUPFLAGS_SYMLINK_FOLLOW. Otherwise a
+    // caller passing flags=0 would silently traverse symlinks and modify the
+    // target's times.
     let result = if follow_symlinks {
-      filetime::set_file_times(&resolved, atime, mtime)
+      std::fs::set_times(&resolved, times)
     } else {
-      filetime::set_symlink_file_times(&resolved, atime, mtime)
+      std::fs::set_times_nofollow(&resolved, times)
     };
     match result {
       Ok(()) => ERRNO_SUCCESS,
@@ -2261,16 +2245,15 @@ impl WasiContext {
   }
 }
 
-/// Resolve the atime/mtime tuple for `*_filestat_set_times`, applying
-/// the WASI `_NOW` and absent-bit semantics. When neither the bit for the
-/// explicit time nor the `_NOW` bit is set for a given component, the
-/// existing time on the file is preserved.
-fn resolve_filestat_times_from_meta(
-  meta: &std::fs::Metadata,
+/// Resolve the times to set for `*_filestat_set_times`, applying the WASI
+/// `_NOW` and absent-bit semantics. When neither the bit for the explicit
+/// time nor the `_NOW` bit is set for a given component, that time is left
+/// unset, so the existing time on the file is preserved.
+fn resolve_filestat_times(
   atim_ns: u64,
   mtim_ns: u64,
   fst_flags: u16,
-) -> Result<(filetime::FileTime, filetime::FileTime), i32> {
+) -> Result<std::fs::FileTimes, i32> {
   // Both *_NOW and the explicit bit set is invalid in WASI.
   if (fst_flags & FSTFLAGS_ATIM != 0 && fst_flags & FSTFLAGS_ATIM_NOW != 0)
     || (fst_flags & FSTFLAGS_MTIM != 0 && fst_flags & FSTFLAGS_MTIM_NOW != 0)
@@ -2279,30 +2262,25 @@ fn resolve_filestat_times_from_meta(
   }
 
   let now = std::time::SystemTime::now();
+  let from_ns = |ns: u64| {
+    std::time::UNIX_EPOCH
+      .checked_add(std::time::Duration::from_nanos(ns))
+      .ok_or(ERRNO_INVAL)
+  };
 
-  let atime = if fst_flags & FSTFLAGS_ATIM_NOW != 0 {
-    filetime::FileTime::from_system_time(now)
+  let mut times = std::fs::FileTimes::new();
+  if fst_flags & FSTFLAGS_ATIM_NOW != 0 {
+    times = times.set_accessed(now);
   } else if fst_flags & FSTFLAGS_ATIM != 0 {
-    filetime::FileTime::from_unix_time(
-      (atim_ns / 1_000_000_000) as i64,
-      (atim_ns % 1_000_000_000) as u32,
-    )
-  } else {
-    filetime::FileTime::from_last_access_time(meta)
-  };
-
-  let mtime = if fst_flags & FSTFLAGS_MTIM_NOW != 0 {
-    filetime::FileTime::from_system_time(now)
+    times = times.set_accessed(from_ns(atim_ns)?);
+  }
+  if fst_flags & FSTFLAGS_MTIM_NOW != 0 {
+    times = times.set_modified(now);
   } else if fst_flags & FSTFLAGS_MTIM != 0 {
-    filetime::FileTime::from_unix_time(
-      (mtim_ns / 1_000_000_000) as i64,
-      (mtim_ns % 1_000_000_000) as u32,
-    )
-  } else {
-    filetime::FileTime::from_last_modification_time(meta)
-  };
+    times = times.set_modified(from_ns(mtim_ns)?);
+  }
 
-  Ok((atime, mtime))
+  Ok(times)
 }
 
 /// Build an FdEntry for one of the WASI stdio slots from a user-supplied

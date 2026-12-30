@@ -130,7 +130,7 @@ const { binCrates, libCrates } = resolveWorkspaceCrates(
 );
 
 // Note that you may need to add more version to the `apt-get remove` line below if you change this
-const llvmVersion = 22;
+const llvmVersion = 23;
 const installPkgsCommand =
   `sudo apt-get install -y --no-install-recommends clang-${llvmVersion} lld-${llvmVersion} clang-tools-${llvmVersion} clang-format-${llvmVersion} clang-tidy-${llvmVersion}`;
 const sysRootConfig = {
@@ -146,7 +146,7 @@ export DEBIAN_FRONTEND=noninteractive
 sudo apt-get -qq remove --purge -y man-db > /dev/null 2> /dev/null
 # Remove older clang before we install
 sudo apt-get -qq remove \
-  'clang-12*' 'clang-13*' 'clang-14*' 'clang-15*' 'clang-16*' 'clang-17*' 'clang-18*' 'clang-19*' 'clang-20*' 'clang-21*' 'llvm-12*' 'llvm-13*' 'llvm-14*' 'llvm-15*' 'llvm-16*' 'llvm-17*' 'llvm-18*' 'llvm-19*' 'llvm-20*' 'llvm-21*' 'lld-12*' 'lld-13*' 'lld-14*' 'lld-15*' 'lld-16*' 'lld-17*' 'lld-18*' 'lld-19*' 'lld-20*' 'lld-21*' > /dev/null 2> /dev/null
+  'clang-12*' 'clang-13*' 'clang-14*' 'clang-15*' 'clang-16*' 'clang-17*' 'clang-18*' 'clang-19*' 'clang-20*' 'clang-21*' 'clang-22*' 'llvm-12*' 'llvm-13*' 'llvm-14*' 'llvm-15*' 'llvm-16*' 'llvm-17*' 'llvm-18*' 'llvm-19*' 'llvm-20*' 'llvm-21*' 'llvm-22*' 'lld-12*' 'lld-13*' 'lld-14*' 'lld-15*' 'lld-16*' 'lld-17*' 'lld-18*' 'lld-19*' 'lld-20*' 'lld-21*' 'lld-22*' > /dev/null 2> /dev/null
 
 # Install clang-XXX, lld-XXX, and debootstrap.
 echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-${llvmVersion} main" |
@@ -2046,7 +2046,7 @@ const denoCoreTestJob = job("deno-core-test", {
 // Ported from denoland/deno_core .github/workflows/ci-test-miri/action.yml
 // Runs miri tests for deno_core using a nightly Rust toolchain.
 
-const miriNightlyToolchain = "nightly-2025-11-12";
+const miriNightlyToolchain = "nightly-2026-12-15";
 const denoCoreMiriJob = job("deno-core-miri", {
   name: "deno_core miri linux-x86_64",
   needs: [preBuildJob],
