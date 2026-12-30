@@ -598,3 +598,43 @@ Deno.test(function urlTakeURLObjectAsParameter() {
     "https://foo:bar@baz.qat:8000/qux/quux?foo=bar&baz=12#qat",
   );
 });
+
+Deno.test(function urlSettersWithNoArguments() {
+  // WebIDL attribute setters no longer throw when called with zero arguments
+  // (https://github.com/whatwg/webidl/pull/1498). Calling them with no
+  // arguments passes the stringified "undefined" as the value.
+  // https://github.com/denoland/deno/issues/30167
+  const setters = [
+    "hash",
+    "host",
+    "hostname",
+    "password",
+    "pathname",
+    "port",
+    "protocol",
+    "search",
+    "username",
+  ];
+  for (const name of setters) {
+    const url = new URL("https://example.com/path");
+    const setter = Object.getOwnPropertyDescriptor(URL.prototype, name)!.set!;
+    Reflect.apply(setter, url, []);
+  }
+
+  // The href setter throws for values that cannot be parsed as URLs, so it
+  // still throws with no arguments, matching other implementations.
+  const hrefSetter = Object.getOwnPropertyDescriptor(URL.prototype, "href")!
+    .set!;
+  assertThrows(
+    () => Reflect.apply(hrefSetter, new URL("https://example.com/path"), []),
+    TypeError,
+    "Invalid URL: 'undefined'",
+  );
+
+  // The pathname setter parses the stringified "undefined" as a path.
+  const url = new URL("https://example.com/path");
+  const setter = Object.getOwnPropertyDescriptor(URL.prototype, "pathname")!
+    .set!;
+  Reflect.apply(setter, url, []);
+  assertEquals(url.pathname, "/undefined");
+});
