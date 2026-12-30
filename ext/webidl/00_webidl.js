@@ -973,9 +973,18 @@ function createSequenceConverter(converter) {
         context,
       );
     }
+    const next = iter?.next;
+    if (typeof next !== "function") {
+      throw makeException(
+        TypeError,
+        "can not be converted to sequence.",
+        prefix,
+        context,
+      );
+    }
     const array = [];
     while (true) {
-      const res = iter?.next?.();
+      const res = FunctionPrototypeCall(next, iter);
       if (res === undefined) {
         throw makeException(
           TypeError,
