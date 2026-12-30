@@ -1063,6 +1063,38 @@ Deno.test("process.on, process.off, process.removeListener doesn't throw on unim
   });
 });
 
+Deno.test("process 'rejectionHandled' receives only the promise", async () => {
+  // Node.js documents a single `promise` argument for 'rejectionHandled',
+  // unlike 'unhandledRejection' which receives `(reason, promise)`.
+  const pending = new Map<Promise<unknown>, unknown>();
+  let handledArgs: unknown[] | undefined;
+  let resolveHandled: () => void = () => {};
+  const handled = new Promise<void>((resolve) => {
+    resolveHandled = resolve;
+  });
+  const onUnhandled = (reason: unknown, promise: Promise<unknown>) => {
+    pending.set(promise, reason);
+    promise.catch(() => {});
+  };
+  const onHandled = (...args: unknown[]) => {
+    handledArgs = args;
+    pending.delete(args[0] as Promise<unknown>);
+    resolveHandled();
+  };
+  process.on("unhandledRejection", onUnhandled);
+  process.on("rejectionHandled", onHandled);
+  try {
+    const rejected = Promise.reject(42);
+    await handled;
+    assertEquals(handledArgs?.length, 1);
+    assertStrictEquals(handledArgs?.[0], rejected);
+    assertEquals(pending.size, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    process.off("rejectionHandled", onHandled);
+  }
+});
+
 Deno.test("process.memoryUsage()", () => {
   const mem = process.memoryUsage();
   assert(typeof mem.rss === "number");
