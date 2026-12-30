@@ -380,19 +380,16 @@ fn format_markdown(
             let mut codeblock_config =
               get_resolved_typescript_config(fmt_options);
             codeblock_config.line_width = line_width;
-            dprint_plugin_typescript::format_text(
-              dprint_plugin_typescript::FormatTextOptions {
-                path: &fake_filename,
-                extension: None,
-                text,
-                config: &codeblock_config,
-                external_formatter: Some(
-                  &create_external_formatter_for_typescript(unstable_options),
-                ),
-                memory: &typescript_format_memory(),
-              },
-            )
-            .map_err(AnyError::from)
+            format_typescript(dprint_plugin_typescript::FormatTextOptions {
+              path: &fake_filename,
+              extension: None,
+              text,
+              config: &codeblock_config,
+              external_formatter: Some(
+                &create_external_formatter_for_typescript(unstable_options),
+              ),
+              memory: &typescript_format_memory(),
+            })
           }
         }
       } else {
@@ -558,19 +555,16 @@ fn format_markup_embedded(
       let mut typescript_config =
         get_typescript_config_builder(fmt_options).build();
       typescript_config.line_width = print_width;
-      dprint_plugin_typescript::format_text(
-        dprint_plugin_typescript::FormatTextOptions {
-          path: &path,
-          extension: Some(ext),
-          text,
-          config: &typescript_config,
-          external_formatter: Some(&create_external_formatter_for_typescript(
-            unstable_options,
-          )),
-          memory: &typescript_format_memory(),
-        },
-      )
-      .map_err(AnyError::from)
+      format_typescript(dprint_plugin_typescript::FormatTextOptions {
+        path: &path,
+        extension: Some(ext),
+        text,
+        config: &typescript_config,
+        external_formatter: Some(&create_external_formatter_for_typescript(
+          unstable_options,
+        )),
+        memory: &typescript_format_memory(),
+      })
     }
     _ => Ok(None),
   }
@@ -838,18 +832,16 @@ pub fn format_file(
     }
     _ => {
       let config = get_resolved_typescript_config(fmt_options);
-      dprint_plugin_typescript::format_text(
-        dprint_plugin_typescript::FormatTextOptions {
-          path: file_path,
-          extension: Some(&ext),
-          text: &file.text,
-          config: &config,
-          external_formatter: Some(&create_external_formatter_for_typescript(
-            unstable_options,
-          )),
-          memory: &typescript_format_memory(),
-        },
-      )?
+      format_typescript(dprint_plugin_typescript::FormatTextOptions {
+        path: file_path,
+        extension: Some(&ext),
+        text: &file.text,
+        config: &config,
+        external_formatter: Some(&create_external_formatter_for_typescript(
+          unstable_options,
+        )),
+        memory: &typescript_format_memory(),
+      })?
     }
   };
 
@@ -861,6 +853,52 @@ pub fn format_file(
     }
     None => None,
   })
+}
+
+/// Formats JS/TS with dprint-plugin-typescript.
+fn format_typescript(
+  options: dprint_plugin_typescript::FormatTextOptions,
+) -> Result<Option<String>, AnyError> {
+  let path = options.path;
+  let extension = options.extension;
+  let text = options.text;
+  dprint_plugin_typescript::format_text(options).map_err(|err| match err {
+    dprint_plugin_typescript::FormatError::SyntaxErrors(_) => {
+      deno_ast_syntax_error(path, extension, text).unwrap_or_else(|| err.into())
+    }
+    err => err.into(),
+  })
+}
+
+/// dprint-plugin-typescript renders syntax errors in its own format, so
+/// report the error as deno_ast renders it, like the rest of the CLI does.
+/// Returns `None` when deno_ast parses the text without an error.
+fn deno_ast_syntax_error(
+  path: &Path,
+  extension: Option<&str>,
+  text: &str,
+) -> Option<AnyError> {
+  let specifier = deno_path_util::url_from_file_path(path).ok()?;
+  let media_type = match extension {
+    Some(extension) => {
+      deno_ast::MediaType::from_path(&path.with_extension(extension))
+    }
+    None => deno_ast::MediaType::from_path(path),
+  };
+  let allocator = deno_ast::oxc::allocator::Allocator::default();
+  deno_ast::parse_program(
+    &allocator,
+    deno_ast::ParseParams {
+      specifier,
+      text: text.into(),
+      media_type,
+      capture_tokens: false,
+      scope_analysis: false,
+      maybe_source_type: None,
+    },
+  )
+  .err()
+  .map(AnyError::from)
 }
 
 /// The memory used for formatting JS/TS, which is reused between formats.
@@ -885,18 +923,16 @@ pub fn format_parsed_source(
     .media_type()
     .as_ts_extension()
     .trim_start_matches('.');
-  Ok(dprint_plugin_typescript::format_text(
-    dprint_plugin_typescript::FormatTextOptions {
-      path: &file_path,
-      extension: Some(ext),
-      text: parsed_source.text(),
-      config: &get_resolved_typescript_config(fmt_options),
-      external_formatter: Some(&create_external_formatter_for_typescript(
-        unstable_options,
-      )),
-      memory: &typescript_format_memory(),
-    },
-  )?)
+  format_typescript(dprint_plugin_typescript::FormatTextOptions {
+    path: &file_path,
+    extension: Some(ext),
+    text: parsed_source.text(),
+    config: &get_resolved_typescript_config(fmt_options),
+    external_formatter: Some(&create_external_formatter_for_typescript(
+      unstable_options,
+    )),
+    memory: &typescript_format_memory(),
+  })
 }
 
 #[async_trait]

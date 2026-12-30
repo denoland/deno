@@ -1,5 +1,5 @@
-error: Uncaught (in promise) ReferenceError: require is not defined
-import mod = require("./add.ts");
-       ^
-    at [WILDCARD]main.ts:1:8
-[WILDCARD]
+error: SyntaxError: Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from "mod"', 'import {a} from "mod"', 'import d from "mod"', or another module format instead.
+  |
+1 | import mod = require("./add.ts");
+  | ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    at [WILDCARD]/main.ts:1:1

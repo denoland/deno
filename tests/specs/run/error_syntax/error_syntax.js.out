@@ -2,4 +2,4 @@ error: SyntaxError: Expected `,` or `)` but found `Identifier`
   |
 3 | (the following is a syntax error  ^^ ! )
   |      ~~~~~~~~~
-    at file:///[WILDCARD]error_syntax.js:3:6
+    at [WILDCARD]/error_syntax.js:3:6

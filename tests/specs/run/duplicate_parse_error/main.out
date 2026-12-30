@@ -2,4 +2,4 @@ error: SyntaxError: Cannot assign to this expression
   |
 1 | for (console.log("a") of [1]);
   |      ~~~~~~~~~~~~~~~~
-    at file:///[WILDCARD]main.ts:1:6
+    at [WILDCARD]main.ts:1:6

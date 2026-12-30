@@ -2,4 +2,4 @@ error: SyntaxError: Unexpected token
   |
 4 | }
   | ~
-    at file:///[WILDCARD]swc_syntax_error.ts:4:1
+    at [WILDCARD]syntax_error.ts:4:1

@@ -1,8 +1,7 @@
 Error checking: [WILDCARD]parse_error.ts
-  Expected `{` but found `EOF` at file:///[WILDCARD]parse_error.ts:3:1
-
-    class Test
-    ~~~~~~~~~~
-
-    ~
+  SyntaxError: Expected `{` but found `EOF`
+    |
+  2 | class Test
+    |           ~
+      at file:///[WILDCARD]parse_error.ts:2:11
 error: Found 1 not formatted file in 1 file
