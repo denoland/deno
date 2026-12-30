@@ -924,12 +924,74 @@ mod manifest {
   use std::path::PathBuf;
 
   use serde::Deserialize;
+  use serde::Deserializer;
   use serde::Serialize;
+  use serde::Serializer;
   use url::Url;
 
   use super::LocalCacheSubPath;
   use super::NOT_FOUND_CACHE_HEADER;
+  use super::legacy_path_serialization;
   use super::url_to_local_sub_path;
+
+  /// Spells a manifest key the way every CLI before `url` 2.5.9 serialized
+  /// it: a literal `^` and `` ` `` in the path instead of `%5E` and `%60`.
+  /// Keys are `Url`s, whose serialization follows the `url` crate version,
+  /// so without this a manifest written by a newer CLI cannot be read by an
+  /// older one (it looks the module up under the raw `^`). Only the path
+  /// part is touched; a query or fragment is left as written. URLs without
+  /// an authority (opaque paths) serialize the same in both spellings.
+  fn legacy_url_string(url: &Url) -> String {
+    let serialized = url.as_str();
+    let Some(authority_end) = serialized.find("://") else {
+      return serialized.to_string();
+    };
+    let Some(path_start) = serialized[authority_end + 3..]
+      .find('/')
+      .map(|i| authority_end + 3 + i)
+    else {
+      return serialized.to_string();
+    };
+    let path_end = serialized[path_start..]
+      .find(['?', '#'])
+      .map(|i| path_start + i)
+      .unwrap_or(serialized.len());
+    match legacy_path_serialization(&serialized[path_start..path_end]) {
+      std::borrow::Cow::Borrowed(_) => serialized.to_string(),
+      std::borrow::Cow::Owned(path) => {
+        let mut out = String::with_capacity(serialized.len());
+        out.push_str(&serialized[..path_start]);
+        out.push_str(&path);
+        out.push_str(&serialized[path_end..]);
+        out
+      }
+    }
+  }
+
+  fn serialize_url_keys<V: Serialize, S: Serializer>(
+    map: &BTreeMap<Url, V>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    let legacy: BTreeMap<String, &V> = map
+      .iter()
+      .map(|(url, value)| (legacy_url_string(url), value))
+      .collect();
+    legacy.serialize(serializer)
+  }
+
+  fn deserialize_url_keys<'de, V: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<BTreeMap<Url, V>, D::Error> {
+    let map = BTreeMap::<String, V>::deserialize(deserializer)?;
+    map
+      .into_iter()
+      .map(|(key, value)| {
+        Url::parse(&key)
+          .map(|url| (url, value))
+          .map_err(|err| serde::de::Error::custom(err.to_string()))
+      })
+      .collect()
+  }
 
   #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
   pub struct SerializedLocalCacheManifestDataModule {
@@ -951,12 +1013,16 @@ mod manifest {
   struct SerializedLocalCacheManifestData {
     #[serde(
       default = "BTreeMap::new",
-      skip_serializing_if = "BTreeMap::is_empty"
+      skip_serializing_if = "BTreeMap::is_empty",
+      serialize_with = "serialize_url_keys",
+      deserialize_with = "deserialize_url_keys"
     )]
     pub folders: BTreeMap<Url, String>,
     #[serde(
       default = "BTreeMap::new",
-      skip_serializing_if = "BTreeMap::is_empty"
+      skip_serializing_if = "BTreeMap::is_empty",
+      serialize_with = "serialize_url_keys",
+      deserialize_with = "deserialize_url_keys"
     )]
     pub modules: BTreeMap<Url, SerializedLocalCacheManifestDataModule>,
   }
@@ -1169,6 +1235,47 @@ mod test {
         _temp: temp,
       }
     }
+  }
+
+  #[test]
+  fn test_manifest_keys_use_legacy_path_spelling() {
+    use super::manifest::LocalCacheManifestData;
+    use super::manifest::SerializedLocalCacheManifestDataModule;
+
+    // url >= 2.5.9 serializes a literal `^` in the path as `%5E`; the
+    // manifest keys must keep the literal spelling older CLIs wrote, so a
+    // vendor folder written by one version can be read by the other.
+    let url = Url::parse("https://esm.sh/zod@^3.22.4?target=denonext").unwrap();
+    assert_eq!(url.path(), "/zod@%5E3.22.4");
+    let sub_path = url_to_local_sub_path(&url, None).unwrap();
+    let mut data = LocalCacheManifestData::new(None, false);
+    data.insert(
+      url.clone(),
+      &sub_path,
+      SerializedLocalCacheManifestDataModule {
+        headers: BTreeMap::from([(
+          "content-type".to_string(),
+          "text/typescript".to_string(),
+        )]),
+      },
+    );
+    data.add_directory(url.clone(), sub_path.parts.join("/"));
+    let json = data.as_json();
+    assert!(
+      json.contains("https://esm.sh/zod@^3.22.4?target=denonext"),
+      "manifest keys should use the legacy path spelling:\n{json}"
+    );
+    assert!(
+      !json.contains("%5E"),
+      "manifest should not contain %5E:\n{json}"
+    );
+    // The written manifest loads back, and so does the same manifest
+    // spelled with `%5E` by a CLI on url >= 2.5.9.
+    let loaded = LocalCacheManifestData::new(Some(&json), false);
+    assert!(loaded.get(&url).is_some());
+    let explicit = json.replace('^', "%5E");
+    let loaded = LocalCacheManifestData::new(Some(&explicit), false);
+    assert!(loaded.get(&url).is_some());
   }
 
   #[test]
