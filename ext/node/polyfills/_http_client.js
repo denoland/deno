@@ -1543,12 +1543,20 @@ function listenSocketTimeout(req) {
 }
 
 ClientRequest.prototype.onSocket = function onSocket(socket, err) {
-  if (socket && !err && socket.destroyed && socket.errored) {
-    err = socket.errored;
-  }
+  // Attach the error listener synchronously so that any errors emitted on
+  // the socket before onSocketNT runs (e.g. from a blocklist check) are
+  // forwarded to the request and can be caught by the user's error handler.
+  // This includes a socket that was destroyed before it was handed to us:
+  // its 'error' is still queued for the next tick.
   if (socket && !err) {
     socket._httpMessage = this;
     socket.on("error", socketErrorListener);
+    // Pass the error on in case the socket never emits it. If it does,
+    // socketErrorListener sets socket._hadError and onSocketNT doesn't
+    // emit it again.
+    if (socket.destroyed && socket.errored) {
+      err = socket.errored;
+    }
   }
   nextTick(onSocketNT, this, socket, err);
 };

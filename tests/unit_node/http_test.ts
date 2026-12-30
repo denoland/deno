@@ -16,7 +16,7 @@ import http, {
 import url from "node:url";
 import https from "node:https";
 import zlib from "node:zlib";
-import net, { type AddressInfo, Socket } from "node:net";
+import net, { type AddressInfo, type LookupFunction, Socket } from "node:net";
 import fs from "node:fs";
 import process from "node:process";
 import type { Duplex } from "node:stream";
@@ -2337,6 +2337,47 @@ Deno.test("[node/http] an error with DNS propagates to request object", async ()
     resolve();
   });
   await promise;
+});
+
+Deno.test("[node/http] blockList refusal after a sync lookup emits only the request error", async () => {
+  const server = http.createServer((_req, res) => res.end());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+
+  // A lookup that answers synchronously (as a caching resolver does) makes
+  // the blockList destroy the socket before http.get() returns.
+  const lookup: LookupFunction = (_hostname, options, callback) => {
+    if (options.all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
+    else callback(null, "127.0.0.1", 4);
+  };
+  const blockList = new net.BlockList();
+  blockList.addAddress("127.0.0.1");
+
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: Error & { code?: string }) => {
+    uncaught.push(err.code);
+  };
+  process.on("uncaughtException", onUncaught);
+  try {
+    const errors: unknown[] = [];
+    const { promise, resolve } = Promise.withResolvers<void>();
+    // `blockList` is passed on to net.createConnection().
+    const req = http.get(
+      { host: "example.test", port, lookup, blockList } as RequestOptions,
+    );
+    req.on("error", (err: Error & { code?: string }) => errors.push(err.code));
+    req.on("close", () => resolve());
+    await promise;
+    // Give a socket error with no listener the chance to surface.
+    await new Promise((done) => setImmediate(done));
+    assertEquals(errors, ["ERR_IP_BLOCKED"]);
+    assertEquals(uncaught, []);
+  } finally {
+    process.off("uncaughtException", onUncaught);
+    server.close();
+    await once(server, "close");
+  }
 });
 
 Deno.test("[node/http] supports proxy http request", async () => {
