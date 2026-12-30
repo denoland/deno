@@ -4,13 +4,13 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::rc::Rc;
+use std::task::Poll;
 
 use deno_core::CancelFuture;
 use deno_core::CancelHandle;
 use deno_core::DetachedBuffer;
 use deno_core::JsBuffer;
 use deno_core::OpState;
-use deno_core::RcRef;
 use deno_core::Resource;
 use deno_core::ResourceId;
 use deno_core::TransferredResource;
@@ -54,6 +54,9 @@ pub enum Transferable {
 type MessagePortMessage = (DetachedBuffer, Vec<Transferable>);
 
 pub struct MessagePort {
+  // A Node readiness wait may observe a message before JavaScript chooses
+  // between synchronous reception, event delivery, and transferring the port.
+  pending: RefCell<Option<MessagePortMessage>>,
   pub rx: RefCell<UnboundedReceiver<MessagePortMessage>>,
   pub tx: RefCell<Option<UnboundedSender<MessagePortMessage>>>,
 }
@@ -86,6 +89,9 @@ impl MessagePort {
     let rx = &self.rx;
 
     let maybe_data = poll_fn(|cx| {
+      if let Some(message) = self.pending.take() {
+        return Poll::Ready(Some(message));
+      }
       let mut rx = rx.borrow_mut();
       rx.poll_recv(cx)
     })
@@ -116,8 +122,11 @@ impl MessagePort {
     &self,
     state: &mut OpState,
   ) -> Result<Option<JsMessageData>, MessagePortError> {
-    let mut rx = self.rx.borrow_mut();
-    match rx.try_recv() {
+    let message = self.pending.take().map_or_else(
+      || self.rx.borrow_mut().try_recv(),
+      Ok,
+    );
+    match message {
       Ok((data, transferables)) => {
         let js_transferables = if transferables.is_empty() {
           vec![]
@@ -147,11 +156,13 @@ pub fn create_entangled_message_port() -> (MessagePort, MessagePort) {
   let (port2_tx, port1_rx) = unbounded_channel::<MessagePortMessage>();
 
   let port1 = MessagePort {
+    pending: RefCell::default(),
     rx: RefCell::new(port1_rx),
     tx: RefCell::new(Some(port1_tx)),
   };
 
   let port2 = MessagePort {
+    pending: RefCell::default(),
     rx: RefCell::new(port2_rx),
     tx: RefCell::new(Some(port2_tx)),
   };
@@ -161,7 +172,7 @@ pub fn create_entangled_message_port() -> (MessagePort, MessagePort) {
 
 pub struct MessagePortResource {
   port: MessagePort,
-  cancel: CancelHandle,
+  cancel: Rc<CancelHandle>,
 }
 
 impl Resource for MessagePortResource {
@@ -187,7 +198,7 @@ impl TransferredResource for MessagePort {
   fn receive(self: Box<Self>) -> Rc<dyn Resource> {
     Rc::new(MessagePortResource {
       port: *self,
-      cancel: CancelHandle::new(),
+      cancel: CancelHandle::new_rc(),
     })
   }
 }
@@ -200,12 +211,12 @@ pub fn op_message_port_create_entangled(
 
   let port1_id = state.resource_table.add(MessagePortResource {
     port: port1,
-    cancel: CancelHandle::new(),
+    cancel: CancelHandle::new_rc(),
   });
 
   let port2_id = state.resource_table.add(MessagePortResource {
     port: port2,
-    cancel: CancelHandle::new(),
+    cancel: CancelHandle::new_rc(),
   });
 
   (port1_id, port2_id)
@@ -376,8 +387,42 @@ pub async fn op_message_port_recv_message(
       Err(_) => return Ok(None),
     }
   };
-  let cancel = RcRef::map(resource.clone(), |r| &r.cancel);
+  let cancel = resource.cancel.clone();
   resource.port.recv(state).or_cancel(cancel).await?
+}
+
+/// Wait for readability without handing ownership of a message to JavaScript.
+/// Only hold the resource while polling: a port with a pending wait can move
+/// to another isolate together with its buffered message.
+#[op2]
+pub async fn op_message_port_wait_readable(
+  state: Rc<RefCell<OpState>>,
+  #[smi] rid: ResourceId,
+) -> Result<bool, MessagePortError> {
+  let (resource, cancel) = {
+    let state = state.borrow();
+    let Ok(port) = state.resource_table.get::<MessagePortResource>(rid) else {
+      return Ok(false);
+    };
+    (Rc::downgrade(&port), port.cancel.clone())
+  };
+  let readable = poll_fn(|cx| {
+    let Some(resource) = resource.upgrade() else {
+      return Poll::Ready(false);
+    };
+    let port = &resource.port;
+    if port.pending.borrow().is_some() {
+      return Poll::Ready(true);
+    }
+    port.rx.borrow_mut().poll_recv(cx).map(|message| {
+      let ready = message.is_some();
+      port.pending.replace(message);
+      ready
+    })
+  })
+  .or_cancel(cancel)
+  .await?;
+  Ok(readable)
 }
 
 #[op2]

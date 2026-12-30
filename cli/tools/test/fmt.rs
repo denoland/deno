@@ -395,6 +395,7 @@ pub const OP_DETAILS: phf::Map<&'static str, [&'static str; 2]> = phf_map! {
   "op_http_write" => ["write HTTP response body", "awaiting `Deno.HttpEvent#respondWith`"],
   "op_http_write_headers" => ["write HTTP response headers", "awaiting `Deno.HttpEvent#respondWith`"],
   "op_message_port_recv_message" => ["receive a message from a MessagePort", "awaiting the result of not closing a `MessagePort`"],
+  "op_message_port_wait_readable" => ["wait for a readable MessagePort", "awaiting the result of not closing a `MessagePort`"],
   "op_net_accept_tcp" => ["accept a TCP stream", "closing a `Deno.Listener`"],
   "op_net_accept_tls" => ["accept a TLS stream", "closing a `Deno.TlsListener`"],
   "op_net_accept_unix" => ["accept a Unix stream", "closing a `Deno.Listener`"],

@@ -23,6 +23,11 @@
       // Note: successful exit asserts that the test passed
       "exitCode": 0
     },
+    "message_port_listener_gap": {
+      "args": "run message_port_listener_gap.mjs",
+      "output": "",
+      "exitCode": 0
+    },
     "message_port_dedupe": {
       // Test for https://github.com/denoland/deno/issues/33373
       "args": "run message_port_dedupe.mjs",
