@@ -13,6 +13,7 @@ const {
   op_message_port_post_message,
   op_message_port_post_message_raw,
   op_message_port_recv_message,
+  op_message_port_recv_message_lazy,
   op_message_port_recv_message_sync,
 } = core.ops;
 const {
@@ -394,14 +395,19 @@ class MessagePort extends _MessagePortBase {
     if (this[_enabled]) return;
     (async () => {
       this[_enabled] = true;
+      // The first receive is lazy, so a message that is already queued stays
+      // on the channel until the event loop runs and `receiveMessageOnPort()`
+      // can still take it, as in Node.
+      let first = true;
       while (true) {
         const portId = getMessagePortId(this);
         if (portId === null) break;
         let data;
         try {
-          this[_dataPromise] = op_message_port_recv_message(
-            portId,
-          );
+          this[_dataPromise] = first
+            ? op_message_port_recv_message_lazy(portId)
+            : op_message_port_recv_message(portId);
+          first = false;
           if (
             typeof this[nodeWorkerThreadCloseCb] === "function" &&
             !this[_refed]

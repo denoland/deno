@@ -364,10 +364,9 @@ pub fn op_message_port_post_message(
   resource.port.send(state, data)
 }
 
-#[op2]
-pub async fn op_message_port_recv_message(
+async fn recv_message(
   state: Rc<RefCell<OpState>>,
-  #[smi] rid: ResourceId,
+  rid: ResourceId,
 ) -> Result<Option<RecvMessageData>, MessagePortError> {
   let resource = {
     let state = state.borrow();
@@ -378,6 +377,27 @@ pub async fn op_message_port_recv_message(
   };
   let cancel = RcRef::map(resource.clone(), |r| &r.cancel);
   resource.port.recv(state).or_cancel(cancel).await?
+}
+
+#[op2]
+pub async fn op_message_port_recv_message(
+  state: Rc<RefCell<OpState>>,
+  #[smi] rid: ResourceId,
+) -> Result<Option<RecvMessageData>, MessagePortError> {
+  recv_message(state, rid).await
+}
+
+/// The first receive after `start()`. An eager first poll would take a message
+/// that is already queued off the channel right away, before the event loop
+/// delivers it, so a `receiveMessageOnPort()` (Node) in between would find the
+/// port empty. Later receives stay eager: a lazy op costs an event loop turn per
+/// message, which a flood of messages pays for in throughput.
+#[op2(async(lazy), fast)]
+pub async fn op_message_port_recv_message_lazy(
+  state: Rc<RefCell<OpState>>,
+  #[smi] rid: ResourceId,
+) -> Result<Option<RecvMessageData>, MessagePortError> {
+  recv_message(state, rid).await
 }
 
 #[op2]
