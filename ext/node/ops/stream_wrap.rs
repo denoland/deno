@@ -886,6 +886,16 @@ pub(crate) fn call_fatal_exception(
   scope: &mut v8::PinScope,
   exception: v8::Local<v8::Value>,
 ) {
+  if deno_core::error::has_dispatched_exception(scope) {
+    // An uncaught exception was already reported and terminated execution,
+    // but the event loop hasn't surfaced it yet. Keep that one: `exception`
+    // is `null` if the termination is what interrupted the callback, and
+    // reporting it would turn the error into "Uncaught null". Renew the
+    // termination request, which interrupting the callback consumed.
+    scope.terminate_execution();
+    return;
+  }
+
   let global = scope.get_current_context().global(scope);
   let key = v8::String::new(scope, "reportError").unwrap();
   if let Some(report_fn_val) = global.get(scope, key.into())

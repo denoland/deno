@@ -1,0 +1,9 @@
+{
+  "tests": {
+    "net_data_listener_throw": {
+      "args": "run --allow-net main.ts",
+      "output": "error: Uncaught Error: data listener call 1\n[WILDCARD]",
+      "exitCode": 1
+    }
+  }
+}

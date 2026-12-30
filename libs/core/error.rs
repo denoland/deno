@@ -469,6 +469,12 @@ pub fn dispatch_exception<'s, 'i>(
   scope.terminate_execution();
 }
 
+/// Returns `true` if an exception was dispatched with [`dispatch_exception`]
+/// and the event loop hasn't surfaced it yet.
+pub fn has_dispatched_exception(scope: &mut v8::PinScope) -> bool {
+  JsRealm::exception_state_from_scope(scope).has_dispatched_exception()
+}
+
 #[inline(always)]
 pub(crate) fn call_site_evals_key<'s, 'i>(
   scope: &mut v8::PinScope<'s, 'i>,
