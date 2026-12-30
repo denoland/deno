@@ -80,11 +80,21 @@ pub type PackageJsonResolverRc<TSys> =
 pub struct PackageJsonResolver<TSys: FsRead + FsMetadata> {
   sys: TSys,
   loader_cache: Option<PackageJsonCacheRc>,
+  search_root: Option<PathBuf>,
 }
 
 impl<TSys: FsRead + FsMetadata> PackageJsonResolver<TSys> {
   pub fn new(sys: TSys, loader_cache: Option<PackageJsonCacheRc>) -> Self {
-    Self { sys, loader_cache }
+    Self {
+      sys,
+      loader_cache,
+      search_root: None,
+    }
+  }
+
+  pub fn with_search_root(mut self, root: PathBuf) -> Self {
+    self.search_root = Some(root);
+    self
   }
 
   pub fn get_closest_package_json(
@@ -103,6 +113,10 @@ impl<TSys: FsRead + FsMetadata> PackageJsonResolver<TSys> {
     ClosestPackageJsonsIterator {
       current_path: file_path,
       resolver: self,
+      stop_dir: self
+        .search_root
+        .as_deref()
+        .filter(|root| file_path.starts_with(root)),
     }
   }
 
@@ -128,6 +142,7 @@ impl<TSys: FsRead + FsMetadata> PackageJsonResolver<TSys> {
 pub struct ClosestPackageJsonsIterator<'a, TSys: FsRead + FsMetadata> {
   current_path: &'a Path,
   resolver: &'a PackageJsonResolver<TSys>,
+  stop_dir: Option<&'a Path>,
 }
 
 impl<'a, TSys: FsRead + FsMetadata> Iterator
@@ -136,7 +151,8 @@ impl<'a, TSys: FsRead + FsMetadata> Iterator
   type Item = Result<PackageJsonRc, PackageJsonLoadError>;
 
   fn next(&mut self) -> Option<Self::Item> {
-    while let Some(parent) = self.current_path.parent() {
+    while Some(self.current_path) != self.stop_dir {
+      let parent = self.current_path.parent()?;
       self.current_path = parent;
       let package_json_path = parent.join("package.json");
       match self.resolver.load_package_json(&package_json_path) {
