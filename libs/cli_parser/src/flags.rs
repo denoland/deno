@@ -737,6 +737,7 @@ pub struct CleanFlags {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BundleFlags {
+  pub define: Vec<(String, String)>,
   pub entrypoints: Vec<String>,
   pub output_path: Option<String>,
   pub output_dir: Option<String>,
@@ -756,6 +757,7 @@ pub struct BundleFlags {
 impl From<BundleOptions> for BundleFlags {
   fn from(value: BundleOptions) -> Self {
     Self {
+      define: Vec::new(),
       entrypoints: value.entrypoints,
       output_path: value.output_path,
       output_dir: value.output_dir,

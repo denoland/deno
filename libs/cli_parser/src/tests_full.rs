@@ -10021,6 +10021,40 @@ fn deploy_sandbox_subcommand() {
 }
 
 #[test]
+fn bundle_define_preserves_values_and_entrypoint() {
+  let flags = flags_from_vec(svec![
+    "deno",
+    "bundle",
+    "--define=DEBUG=true",
+    "--define",
+    r#"process.env.MODE="a=b,c""#,
+    "main.ts",
+  ])
+  .unwrap();
+  let DenoSubcommand::Bundle(bundle) = flags.subcommand else {
+    unreachable!()
+  };
+  assert_eq!(bundle.entrypoints, svec!["main.ts"]);
+  assert_eq!(
+    bundle.define,
+    vec![
+      ("DEBUG".to_string(), "true".to_string()),
+      ("process.env.MODE".to_string(), r#""a=b,c""#.to_string()),
+    ]
+  );
+}
+
+#[test]
+fn bundle_define_requires_key_and_value() {
+  for value in ["DEBUG", "=true", "DEBUG="] {
+    let err =
+      flags_from_vec(svec!["deno", "bundle", "--define", value, "main.ts"])
+        .unwrap_err();
+    assert!(err.to_string().contains("--define"));
+  }
+}
+
+#[test]
 fn bundle_sourcemap_bare_does_not_consume_entrypoint() {
   // `--sourcemap` takes an optional value that must be attached with `=`.
   // Regression test for a bug where it was defined as taking exactly one
