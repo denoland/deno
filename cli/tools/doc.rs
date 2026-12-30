@@ -713,7 +713,8 @@ fn print_docs_to_stdout(
     "{}",
     doc::DocPrinter::new(
       &documents_by_url,
-      colors::use_color(),
+      colors::use_color()
+        && (colors::force_color() || deno_terminal::is_stdout_tty()),
       doc_flags.private
     )
   );
