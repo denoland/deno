@@ -232,9 +232,8 @@ pub(crate) fn import_pkcs8(
   if variant_from_oid(&info.algorithm.oid) != Some(expected) {
     return Err(SlhDsaError::InvalidKeyData);
   }
-  let private_key = spki::der::asn1::OctetStringRef::from_der(info.private_key)
-    .map_err(|_| SlhDsaError::InvalidKeyData)?;
-  let private_key = private_key.as_bytes();
+  // RFC 9909, section 7: the privateKey OCTET STRING contains the raw key.
+  let private_key = info.private_key;
   if private_key.len() != params(expected).private_key_len {
     return Err(SlhDsaError::InvalidKeyData);
   }
@@ -270,16 +269,12 @@ pub(crate) fn export_pkcs8(
   if private_key.len() != p.private_key_len {
     return Err(SlhDsaError::InvalidKeyData);
   }
-  let inner = spki::der::asn1::OctetString::new(private_key)
-    .map_err(|_| SlhDsaError::InvalidKeyData)?
-    .to_der()
-    .map_err(|_| SlhDsaError::OperationFailed)?;
   let info = pkcs8::PrivateKeyInfo {
     algorithm: pkcs8::AlgorithmIdentifierRef {
       oid: p.oid,
       parameters: None,
     },
-    private_key: &inner,
+    private_key,
     public_key: None,
   };
   info.to_der().map_err(|_| SlhDsaError::OperationFailed)

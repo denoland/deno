@@ -3358,6 +3358,32 @@ Deno.test(async function slhDsaSignVerifyAndExportRoundTrips() {
   assert(await crypto.subtle.verify(params, derivedPublic, signature, data));
 });
 
+Deno.test(async function slhDsaPkcs8UsesRfc9909Encoding() {
+  const algorithm = "SLH-DSA-SHA2-128s";
+  // Example private key from RFC 9909, appendix C.2.
+  const pkcs8 = Uint8Array.fromBase64(
+    "MFICAQAwCwYJYIZIAWUDBAMUBECiJjvKRYYINlIxYASVI9YhZ3+tkNUetgZ6Mn4N" +
+      "HmSlASuBCex3fKpOHwJMz8+Ul9mRgFCSgPQlavKwevgCibSU",
+  );
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8,
+    algorithm,
+    true,
+    ["sign"],
+  );
+  const subtle = crypto.subtle as AnyAlg;
+  // The privateKey OCTET STRING holds the raw key, without inner wrapping.
+  assertEquals(
+    new Uint8Array(await subtle.exportKey("raw-private", key)),
+    pkcs8.slice(-64),
+  );
+  assertEquals(
+    new Uint8Array(await crypto.subtle.exportKey("pkcs8", key)),
+    pkcs8,
+  );
+});
+
 // https://github.com/denoland/deno/pull/35708
 // Exercise every "raw-*" KeyFormat variant through the *typed* `crypto.subtle`
 // API (no `as any`/`AnyAlg` cast on the `format` argument). This round-trips the
