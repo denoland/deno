@@ -1067,12 +1067,114 @@ fn number_display<'s>(
   }
 }
 
+/// Whether the `numericSeparator` option is truthy.
+fn use_numeric_separator<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  ctx: &Ctx<'s>,
+) -> bool {
+  ctx
+    .numeric_separator
+    .is_some_and(|v| v.boolean_value(scope))
+}
+
+/// Inserts `_` every three digits from the right of an integer string, after
+/// an optional leading `-`: `"-1234567"` becomes `"-1_234_567"`.
+fn add_numeric_separator(integer: &str) -> String {
+  let start = usize::from(integer.starts_with('-'));
+  let mut i = integer.len();
+  let mut result = String::new();
+  while i >= start + 4 {
+    result = format!("_{}{result}", &integer[i - 3..i]);
+    i -= 3;
+  }
+  if i == integer.len() {
+    integer.to_string()
+  } else {
+    format!("{}{result}", &integer[..i])
+  }
+}
+
+/// Inserts `_` every three digits from the left of a fraction's digits:
+/// `"0000123"` becomes `"000_012_3"`.
+fn add_numeric_separator_end(fraction: &str) -> String {
+  let mut i = 0;
+  let mut result = String::new();
+  while i + 3 < fraction.len() {
+    result.push_str(&fraction[i..i + 3]);
+    result.push('_');
+    i += 3;
+  }
+  if i == 0 {
+    fraction.to_string()
+  } else {
+    format!("{result}{}", &fraction[i..])
+  }
+}
+
+/// Formats a number the way Node.js does when `numericSeparator` is set.
+fn number_display_with_separator<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<'s, v8::Value>,
+) -> String {
+  let n = value.number_value(scope).unwrap_or(f64::NAN);
+  let num = v8::Number::new(scope, n);
+  let number_str = num.to_rust_string_lossy(scope);
+  if n.trunc() == n {
+    if !n.is_finite() || number_str.contains('e') {
+      return number_str;
+    }
+    return add_numeric_separator(&number_str);
+  }
+  if n.is_nan() {
+    return number_str;
+  }
+  // Like `String.prototype.slice()` with the index of `.`, which is -1 when
+  // there is none (for example `1e-7`).
+  let (integer_part, fraction_part) = match number_str.find('.') {
+    Some(i) => (&number_str[..i], &number_str[i + 1..]),
+    None => (
+      &number_str[..number_str.len().saturating_sub(1)],
+      number_str.as_str(),
+    ),
+  };
+  format!(
+    "{}.{}",
+    add_numeric_separator(integer_part),
+    add_numeric_separator_end(fraction_part)
+  )
+}
+
+fn number_display_for<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  ctx: &Ctx<'s>,
+  value: v8::Local<'s, v8::Value>,
+) -> String {
+  if use_numeric_separator(scope, ctx) {
+    number_display_with_separator(scope, value)
+  } else {
+    number_display(scope, value)
+  }
+}
+
+fn bigint_display_for<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  ctx: &Ctx<'s>,
+  value: v8::Local<'s, v8::Value>,
+) -> String {
+  let s = value.to_rust_string_lossy(scope);
+  if use_numeric_separator(scope, ctx) {
+    format!("{}n", add_numeric_separator(&s))
+  } else {
+    format!("{s}n")
+  }
+}
+
 pub fn format_number<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   ctx: &mut Ctx<'s>,
   value: v8::Local<'s, v8::Value>,
 ) -> R<String> {
-  let s = number_display(scope, value);
+  let s = number_display_for(scope, ctx, value);
   ctx.stylize(scope, &s, "number")
 }
 
@@ -1081,8 +1183,8 @@ pub fn format_bigint<'s>(
   ctx: &mut Ctx<'s>,
   value: v8::Local<'s, v8::Value>,
 ) -> R<String> {
-  let s = value.to_rust_string_lossy(scope);
-  ctx.stylize(scope, &format!("{s}n"), "bigint")
+  let s = bigint_display_for(scope, ctx, value);
+  ctx.stylize(scope, &s, "bigint")
 }
 
 /// `maybeQuoteSymbol`.
@@ -1181,11 +1283,11 @@ pub fn format_primitive<'s>(
     return Ok(style!(scope, quoted, "string")? + &trailer);
   }
   if value.is_number() {
-    let s = number_display(scope, value);
+    let s = number_display_for(scope, ctx, value);
     return style!(scope, s, "number");
   }
   if value.is_big_int() {
-    let s = format!("{}n", value.to_rust_string_lossy(scope));
+    let s = bigint_display_for(scope, ctx, value);
     return style!(scope, s, "bigint");
   }
   if value.is_boolean() {

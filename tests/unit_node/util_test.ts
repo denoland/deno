@@ -433,3 +433,35 @@ Deno.test("[util] transferableAbortSignal() throws on non-AbortSignal", () => {
   assertThrows(() => fn({}), TypeError);
   assertThrows(() => fn("signal"), TypeError);
 });
+
+Deno.test("[util] inspect() supports numericSeparator", () => {
+  const inspect = (value: unknown) =>
+    util.inspect(value, { numericSeparator: true });
+  assertEquals(inspect(1234567.891), "1_234_567.891");
+  assertEquals(inspect(-1234), "-1_234");
+  assertEquals(inspect(123), "123");
+  assertEquals(inspect(0.00001), "0.000_01");
+  assertEquals(inspect(-0.5), "-0.5");
+  assertEquals(inspect(-9876543.21), "-9_876_543.21");
+  assertEquals(inspect(1e21), "1e+21");
+  assertEquals(inspect(NaN), "NaN");
+  assertEquals(inspect(-1000n), "-1_000n");
+  assertEquals(inspect(new Number(12345)), "[Number: 12_345]");
+  assertEquals(inspect([1000, 2000]), "[ 1_000, 2_000 ]");
+  assertEquals(
+    inspect(new Uint32Array([1000000, 2])),
+    "Uint32Array(2) [ 1_000_000, 2 ]",
+  );
+  assertEquals(
+    util.formatWithOptions(
+      { numericSeparator: true },
+      "%d %i %d",
+      1234567,
+      7654321,
+      12345678901n,
+    ),
+    "1_234_567 7_654_321 12_345_678_901n",
+  );
+  // Off by default.
+  assertEquals(util.inspect(1234567), "1234567");
+});
