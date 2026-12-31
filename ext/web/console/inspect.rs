@@ -208,6 +208,9 @@ pub struct Ctx<'s> {
   pub quotes: Vec<String>,
   pub iterable_limit: f64,
   pub trailing_comma: bool,
+  /// Wrap symbol property keys in brackets (`[Symbol(foo)]: 1`), as
+  /// Node.js does. `Deno.inspect()` prints them bare.
+  pub bracket_symbol_keys: bool,
   pub indent_level: f64,
   pub str_abbreviate_size: Option<f64>,
 
@@ -1005,6 +1008,7 @@ pub fn materialize_ctx<'s, 'i>(
   set_num(scope, obj, "indentLevel", ctx.indent_level);
   set_bool(scope, obj, "escapeSequences", ctx.escape_sequences);
   set_bool(scope, obj, "trailingComma", ctx.trailing_comma);
+  set_bool(scope, obj, "bracketSymbolKeys", ctx.bracket_symbol_keys);
   set_num(scope, obj, "iterableLimit", ctx.iterable_limit);
   if let Some(n) = ctx.str_abbreviate_size {
     set_num(scope, obj, "strAbbreviateSize", n);
@@ -1855,6 +1859,7 @@ fn fork_ctx<'s>(ctx: &Ctx<'s>) -> Ctx<'s> {
     quotes: ctx.quotes.clone(),
     iterable_limit: ctx.iterable_limit,
     trailing_comma: ctx.trailing_comma,
+    bracket_symbol_keys: ctx.bracket_symbol_keys,
     indent_level: ctx.indent_level,
     str_abbreviate_size: ctx.str_abbreviate_size,
     indentation_lvl: ctx.indentation_lvl,
@@ -3684,7 +3689,12 @@ fn format_property<'s, 'i>(
   if key.is_symbol() {
     let sym = v8::Local::<v8::Symbol>::try_from(key).unwrap();
     let tmp = quote::escape_meta_chars(&symbol_to_string(scope, sym));
-    name = ctx.stylize(scope, &tmp, "symbol")?;
+    let styled = ctx.stylize(scope, &tmp, "symbol")?;
+    name = if ctx.bracket_symbol_keys {
+      format!("[{styled}]")
+    } else {
+      styled
+    };
   } else {
     let key_str = key.to_rust_string_lossy(scope);
     if quote::is_identifier_like(&key_str) {
@@ -3700,7 +3710,10 @@ fn format_property<'s, 'i>(
     }
   }
 
-  let name = if !enumerable {
+  // A bracketed symbol key is not bracketed again when it is non-enumerable,
+  // matching Node.js: `[Symbol(foo)]`, not `[[Symbol(foo)]]`.
+  let bracketed_symbol = ctx.bracket_symbol_keys && key.is_symbol();
+  let name = if !enumerable && !bracketed_symbol {
     format!("[{name}]")
   } else {
     name
