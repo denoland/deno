@@ -378,14 +378,24 @@ function parseContentDisposition(value) {
 
     let paramValue;
     if (value[i] === '"') {
-      const closingQuoteIndex = StringPrototypeIndexOf(value, '"', i + 1);
-      if (closingQuoteIndex === -1) {
-        paramValue = StringPrototypeSlice(value, i + 1);
-        i = -1;
-      } else {
-        paramValue = StringPrototypeSlice(value, i + 1, closingQuoteIndex);
-        i = StringPrototypeIndexOf(value, ";", closingQuoteIndex + 1);
+      // A quoted value ends at the first unescaped quote. `\"` and `\\` are
+      // quoted pairs; any other backslash is kept, as in Windows paths.
+      paramValue = "";
+      let j = i + 1;
+      let segmentStart = j;
+      while (j < value.length && value[j] !== '"') {
+        if (
+          value[j] === "\\" && (value[j + 1] === '"' || value[j + 1] === "\\")
+        ) {
+          paramValue += StringPrototypeSlice(value, segmentStart, j);
+          segmentStart = j + 1;
+          j += 2;
+        } else {
+          j++;
+        }
       }
+      paramValue += StringPrototypeSlice(value, segmentStart, j);
+      i = j < value.length ? StringPrototypeIndexOf(value, ";", j + 1) : -1;
     } else {
       const end = StringPrototypeIndexOf(value, ";", i);
       paramValue = StringPrototypeTrim(
