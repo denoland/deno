@@ -1491,3 +1491,23 @@ Deno.test({
     assertEquals(buf.lastIndexOf(0x61, 4.9), 3);
   },
 });
+
+Deno.test({
+  name: "[node/buffer] swap16/32/64 throw ERR_INVALID_BUFFER_SIZE",
+  fn() {
+    for (
+      const [method, size, bits] of [
+        ["swap16", 3, "16-bits"],
+        ["swap32", 6, "32-bits"],
+        ["swap64", 12, "64-bits"],
+      ] as const
+    ) {
+      const err = assertThrows(
+        () => Buffer.alloc(size)[method](),
+        RangeError,
+        `Buffer size must be a multiple of ${bits}`,
+      );
+      assertEquals((err as { code?: string }).code, "ERR_INVALID_BUFFER_SIZE");
+    }
+  },
+});

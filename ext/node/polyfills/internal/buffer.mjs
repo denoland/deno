@@ -134,6 +134,7 @@ const {
 } = core.loadExtScript("ext:deno_node/internal/util/types.ts");
 const {
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_BUFFER_SIZE,
   ERR_INVALID_STATE,
   genericNodeError,
 } = core.loadExtScript("ext:deno_node/internal/errors.ts");
@@ -688,7 +689,7 @@ function swap(b, n, m) {
 Buffer.prototype.swap16 = function swap16() {
   const len = this.length;
   if (len % 2 !== 0) {
-    throw new RangeError("Buffer size must be a multiple of 16-bits");
+    throw new ERR_INVALID_BUFFER_SIZE("16-bits");
   }
   for (let i = 0; i < len; i += 2) {
     swap(this, i, i + 1);
@@ -699,7 +700,7 @@ Buffer.prototype.swap16 = function swap16() {
 Buffer.prototype.swap32 = function swap32() {
   const len = this.length;
   if (len % 4 !== 0) {
-    throw new RangeError("Buffer size must be a multiple of 32-bits");
+    throw new ERR_INVALID_BUFFER_SIZE("32-bits");
   }
   for (let i = 0; i < len; i += 4) {
     swap(this, i, i + 3);
@@ -711,7 +712,7 @@ Buffer.prototype.swap32 = function swap32() {
 Buffer.prototype.swap64 = function swap64() {
   const len = this.length;
   if (len % 8 !== 0) {
-    throw new RangeError("Buffer size must be a multiple of 64-bits");
+    throw new ERR_INVALID_BUFFER_SIZE("64-bits");
   }
   for (let i = 0; i < len; i += 8) {
     swap(this, i, i + 7);
