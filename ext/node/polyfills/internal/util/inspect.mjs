@@ -188,6 +188,7 @@ const inspectDefaultOptions = {
   maxArrayLength: 100,
   maxStringLength: 10000, // deno: strAbbreviateSize: 100
   customInspect: true,
+  numericSeparator: false,
 
   // deno only
   /** You can override the quotes preference in inspectString.
