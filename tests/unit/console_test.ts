@@ -367,11 +367,15 @@ Deno.test(function consoleTestStringifyCircular() {
   );
   assertEquals(
     stringify({ str: 1, [Symbol.for("sym")]: 2, [Symbol.toStringTag]: "TAG" }),
-    `Object [TAG] {
-  str: 1,
-  Symbol(sym): 2,
-  Symbol(Symbol.toStringTag): "TAG"
-}`,
+    `{ str: 1, Symbol(sym): 2, Symbol(Symbol.toStringTag): "TAG" }`,
+  );
+  // A non-enumerable own tag is not printed as a key, so it stays in the
+  // prefix.
+  assertEquals(
+    stringify(
+      Object.defineProperty({ a: 1 }, Symbol.toStringTag, { value: "TAG" }),
+    ),
+    `Object [TAG] { a: 1 }`,
   );
   // test inspect is working the same
   assertEquals(stripAnsiCode(Deno.inspect(nestedObj)), nestedObjExpected);

@@ -1962,6 +1962,23 @@ fn format_raw<'s, 'i>(
         tag = tag_value.to_rust_string_lossy(scope);
       }
     }
+    // Only list the tag if it is not an own property that gets printed
+    // anyway. Otherwise it would be shown twice.
+    if !tag.is_empty() {
+      v8::tc_scope!(tc, scope);
+      let shown_as_key = value_obj
+        .get_own_property_descriptor(tc, tag_symbol.into())
+        .and_then(|desc| v8::Local::<v8::Object>::try_from(desc).ok())
+        .is_some_and(|desc| {
+          ctx.show_hidden || {
+            let key = v8_str(tc, "enumerable");
+            desc.get(tc, key.into()).is_some_and(|v| v.is_true())
+          }
+        });
+      if shown_as_key {
+        tag.clear();
+      }
+    }
   }
 
   let mut base = String::new();
