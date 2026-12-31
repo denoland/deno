@@ -225,6 +225,13 @@ impl ReplSessionState {
 
     let message: serde_json::Value = match serde_json::from_str(&msg.content) {
       Ok(v) => v,
+      Err(error)
+        if error.is_syntax()
+          && let Some(result) =
+            Self::unpaired_surrogate_result(&msg.content) =>
+      {
+        serde_json::json!({ "id": msg_id, "result": { "result": result } })
+      }
       Err(error) => match error.classify() {
         serde_json::error::Category::Syntax => serde_json::json!({
           "id": msg_id,
@@ -257,6 +264,38 @@ impl ReplSessionState {
       return;
     };
     let _ = sender.send(message);
+  }
+
+  // V8 can return a JS string containing a lone UTF-16 surrogate, which
+  // serde_json can't decode into a Rust String. Keep the quoted JSON string
+  // intact so Runtime.callFunctionOn can pass it back to V8 losslessly.
+  fn unpaired_surrogate_result(content: &str) -> Option<Value> {
+    #[derive(serde::Deserialize)]
+    struct Message<T> {
+      result: T,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Evaluation<'a> {
+      #[serde(borrow)]
+      result: RemoteString<'a>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RemoteString<'a> {
+      #[serde(rename = "type")]
+      kind: &'a str,
+      value: &'a serde_json::value::RawValue,
+    }
+
+    let message: Message<Evaluation> = serde_json::from_str(content).ok()?;
+    let result = message.result.result;
+    let value = result.value.get();
+    if result.kind != "string" || !value.starts_with('"') {
+      return None;
+    }
+    Some(serde_json::json!({ "type": "string", "unserializableValue": value }))
   }
 
   async fn wait_for_response(&self, msg_id: i32) -> serde_json::Value {

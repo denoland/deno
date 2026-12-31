@@ -102,12 +102,25 @@ fn pty_unpaired_braces() {
   }
 }
 
-#[test(flaky)]
-fn pty_bad_input() {
-  util::with_pty(&["repl"], |mut console| {
-    console.write_line("'\\u{1f3b5}'[0]");
-    console.expect("Unterminated string literal");
-  });
+#[test]
+fn unpaired_surrogates() {
+  let (out, err) = util::run_and_collect_output_with_args(
+    true,
+    vec!["repl", "--quiet"],
+    Some(vec![
+      "let calls = 0;",
+      r"(calls++, '\u{1f3b5}'[0])",
+      "[_.charCodeAt(0), calls, _error]",
+      r"'\ude00'",
+      "[_.charCodeAt(0), _error]",
+    ]),
+    Some(vec![("NO_COLOR".to_owned(), "1".to_owned())]),
+    false,
+  );
+  assert!(err.is_empty(), "{err}");
+  assert_not_contains!(out, "Unterminated string literal");
+  assert_contains!(out, "[ 55356, 1, undefined ]");
+  assert_contains!(out, "[ 56832, undefined ]");
 }
 
 #[test(flaky)]

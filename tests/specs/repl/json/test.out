@@ -1,5 +1,6 @@
 { type: "RunSuccess", output: null }
 hello
-{ type: "RunSuccess", output: "2" }
+{"type":"RunSuccess","output":"2"}
+{"type":"RunSuccess","output":"\ude00"}
 { type: "RunFailure", text: "Uncaught" }
 0

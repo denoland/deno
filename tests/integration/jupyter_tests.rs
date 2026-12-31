@@ -599,6 +599,30 @@ async fn jupyter_execute_request() -> Result<()> {
   Ok(())
 }
 
+#[test]
+async fn jupyter_execute_unpaired_surrogate() -> Result<()> {
+  let (_ctx, client, _process) = setup().await;
+  client
+    .send(
+      Shell,
+      "execute_request",
+      json!({ "silent": false, "code": r"'prefix-\ude00'" }),
+    )
+    .await?;
+  let reply = client.recv(Shell).await?;
+  assert_eq!(reply.content["status"], "ok");
+
+  loop {
+    let msg = client.recv(IoPub).await?;
+    assert_ne!(msg.content["execution_state"], "idle");
+    if msg.header.msg_type == "execute_result" {
+      let text = msg.content["data"]["text/plain"].as_str().unwrap();
+      assert!(text.contains("prefix-"), "{text}");
+      return Ok(());
+    }
+  }
+}
+
 // Regression test for denoland/deno#35290: a cell that throws must report the
 // error. The JS-kernel rewrite (#34083) read the evaluate result under a bogus
 // `.value` wrapper that the Rust op never sends, so `exceptionDetails` was
