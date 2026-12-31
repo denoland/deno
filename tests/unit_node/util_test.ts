@@ -433,3 +433,12 @@ Deno.test("[util] transferableAbortSignal() throws on non-AbortSignal", () => {
   assertThrows(() => fn({}), TypeError);
   assertThrows(() => fn("signal"), TypeError);
 });
+
+Deno.test("[util] types.isExternal()", () => {
+  // FFI pointers are V8 External values.
+  assertEquals(util.types.isExternal(Deno.UnsafePointer.create(1n)), true);
+  assertEquals(util.types.isExternal({}), false);
+  assertEquals(util.types.isExternal(Object.create(null)), false);
+  assertEquals(util.types.isExternal(null), false);
+  assertEquals(util.types.isExternal(1), false);
+});

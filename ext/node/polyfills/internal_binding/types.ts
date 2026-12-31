@@ -25,7 +25,6 @@
 const { core } = __bootstrap;
 
 const {
-  // isExternal,
   isAnyArrayBuffer,
   isArgumentsObject,
   isArrayBuffer,
@@ -35,6 +34,7 @@ const {
   isBoxedPrimitive,
   isDataView,
   isDate,
+  isExternal,
   isGeneratorFunction,
   isGeneratorObject,
   isMap,
@@ -65,6 +65,7 @@ return {
   isBoxedPrimitive,
   isDataView,
   isDate,
+  isExternal,
   isGeneratorFunction,
   isGeneratorObject,
   isMap,

@@ -87,6 +87,7 @@ builtin_ops! {
   ops_builtin_types::op_is_date,
   ops_builtin_types::op_is_generator_function,
   ops_builtin_types::op_is_generator_object,
+  ops_builtin_types::op_is_external,
   ops_builtin_types::op_is_map,
   ops_builtin_types::op_is_map_iterator,
   ops_builtin_types::op_is_module_namespace_object,

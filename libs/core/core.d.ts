@@ -339,6 +339,7 @@ export namespace core {
   function isGeneratorObject(value: unknown): value is Generator;
   function isMap(value: unknown): value is Map<unknown, unknown>;
   function isMapIterator(value: unknown): value is IterableIterator<unknown>;
+  function isExternal(value: unknown): value is object;
   function isModuleNamespaceObject(value: unknown): value is object;
   function isNativeError(value: unknown): value is Error;
   function isNumberObject(value: unknown): value is Number;
