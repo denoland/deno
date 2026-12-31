@@ -253,6 +253,9 @@ function inspect(value, opts) {
   }
   if (ctx.maxArrayLength === null) ctx.maxArrayLength = Infinity;
   if (ctx.maxStringLength === null) ctx.maxStringLength = Infinity;
+  // The formatter limits Set and Map entries with `iterableLimit`. Node.js
+  // uses `maxArrayLength` for them too.
+  ctx.iterableLimit = ctx.maxArrayLength;
   return formatValue(ctx, value, 0);
 }
 const customInspectSymbol = SymbolFor("nodejs.util.inspect.custom");
