@@ -78,6 +78,40 @@ Deno.test(
   },
 );
 
+// Regression test for https://github.com/denoland/deno/issues/37475
+Deno.test(
+  { ignore: Deno.build.os !== "linux" },
+  async function watchFsPreservesPosixLocks() {
+    const { DatabaseSync } = await import("node:sqlite");
+    const testDir = await makeTempDir();
+    try {
+      const path = `${testDir}/db.sqlite`;
+      using db = new DatabaseSync(path);
+      db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(x)");
+
+      const { ino } = Deno.statSync(path);
+      const hasLock = () => {
+        return Deno.readTextFileSync("/proc/locks").split("\n").some((line) => {
+          const [, type, , , pid, file] = line.split(/\s+/);
+          return type === "POSIX" && pid === String(Deno.pid) &&
+            file.endsWith(`:${ino}`);
+        });
+      };
+      assert(hasLock(), "SQLite should hold a lock on the database");
+
+      // Force a write to the locked database itself, not just the WAL.
+      using watcher = Deno.watchFs(testDir);
+      db.exec("PRAGMA wal_checkpoint");
+      for await (const event of watcher) {
+        if (event.paths.includes(path)) break;
+      }
+      assert(hasLock(), "watchFs released SQLite's POSIX lock");
+    } finally {
+      Deno.removeSync(testDir, { recursive: true });
+    }
+  },
+);
+
 Deno.test(
   { permissions: { read: true, write: true } },
   async function watchFsRename() {

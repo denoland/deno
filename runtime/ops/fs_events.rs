@@ -34,6 +34,8 @@ use notify::event::AccessKind;
 use notify::event::AccessMode;
 use notify::event::Event as NotifyEvent;
 use notify::event::ModifyKind;
+#[cfg(not(unix))]
+use same_file::is_same_file;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -244,6 +246,21 @@ fn canonicalize_path(path: &Path) -> Option<PathBuf> {
   path.canonicalize().ok()
 }
 
+// Opening and closing either path would release any POSIX record locks
+// this process holds on that file (e.g. SQLite's database locks).
+#[cfg(unix)]
+#[allow(
+  clippy::disallowed_methods,
+  reason = "always using real fs with watcher"
+)]
+fn is_same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+  use std::os::unix::fs::MetadataExt;
+
+  let a = std::fs::metadata(a)?;
+  let b = std::fs::metadata(b)?;
+  Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
 /// Check if `event_path` (or its canonicalized form) matches one of the
 /// watched paths. The watched paths are pre-canonicalized to avoid
 /// repeated syscalls in the hot path.
@@ -255,7 +272,7 @@ fn event_matches_watched_paths(
   // Canonicalize the event path at most once per call.
   let canonical_event_path = canonicalize_path(event_path);
   for (path, canonical_path) in paths.iter().zip(canonical_paths.iter()) {
-    if same_file::is_same_file(event_path, path).unwrap_or(false) {
+    if is_same_file(event_path, path).unwrap_or(false) {
       return true;
     }
     if matches!(
