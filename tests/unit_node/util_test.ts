@@ -433,3 +433,22 @@ Deno.test("[util] transferableAbortSignal() throws on non-AbortSignal", () => {
   assertThrows(() => fn({}), TypeError);
   assertThrows(() => fn("signal"), TypeError);
 });
+
+Deno.test("[util] inspect() does not repeat an own Symbol.toStringTag", () => {
+  // An own enumerable tag is printed as a key, so it is left out of the
+  // prefix.
+  const own = util.inspect({ a: 1, [Symbol.toStringTag]: "Tag" });
+  assert(own.startsWith("{ a: 1, "), own);
+  const hidden = Object.defineProperty({ a: 1 }, Symbol.toStringTag, {
+    value: "Tag",
+  });
+  assertEquals(util.inspect(hidden), "Object [Tag] { a: 1 }");
+  const shown = util.inspect(hidden, { showHidden: true });
+  assert(shown.startsWith("{ a: 1, "), shown);
+  class Foo {
+    get [Symbol.toStringTag]() {
+      return "Bar";
+    }
+  }
+  assertEquals(util.inspect(new Foo()), "Foo [Bar] {}");
+});
