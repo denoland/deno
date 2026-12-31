@@ -13,6 +13,7 @@
 const DENO_CORE_PACKAGE_DIRS = [
   "libs/core_testing",
   "libs/core",
+  "libs/deno_v8",
   "libs/core/examples/snapshot",
   "libs/dcore",
   "libs/ops",
