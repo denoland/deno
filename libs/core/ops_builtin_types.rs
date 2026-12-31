@@ -67,6 +67,11 @@ pub fn op_is_generator_object(value: &v8::Value) -> bool {
 }
 
 #[op2(fast, no_side_effects)]
+pub fn op_is_external(value: &v8::Value) -> bool {
+  value.is_external()
+}
+
+#[op2(fast, no_side_effects)]
 pub fn op_is_map(value: &v8::Value) -> bool {
   value.is_map()
 }

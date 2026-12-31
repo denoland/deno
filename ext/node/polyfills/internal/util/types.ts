@@ -101,7 +101,6 @@ function isUint32Array(value: unknown): value is Uint32Array {
 }
 
 const {
-  // isExternal,
   isAnyArrayBuffer,
   isArgumentsObject,
   isArrayBuffer,
@@ -111,6 +110,7 @@ const {
   isBoxedPrimitive,
   isDataView,
   isDate,
+  isExternal,
   isGeneratorFunction,
   isGeneratorObject,
   isMap,
@@ -156,6 +156,7 @@ return {
   isBoxedPrimitive,
   isDataView,
   isDate,
+  isExternal,
   isGeneratorFunction,
   isGeneratorObject,
   isMap,
