@@ -6,6 +6,7 @@ const lazyUrl = core.createLazyLoader("node:url");
 const { validateObject } = core.loadExtScript(
   "ext:deno_node/internal/validators.mjs",
 );
+const webidl = core.loadExtScript("ext:deno_webidl/00_webidl.js");
 const {
   Boolean,
   Number,
@@ -55,6 +56,9 @@ function toPathIfFileURL(
 function urlToHttpOptions(url: URL): HttpOptions {
   validateObject(url, "url", { allowArray: true, allowFunction: true });
   const options: HttpOptions = {
+    // A null prototype keeps inherited properties, such as a polluted
+    // `Object.prototype.auth`, out of the options, as in Node.js.
+    __proto__: null,
     ...url, // In case the url object was extended by the user.
     protocol: url.protocol,
     hostname: typeof url.hostname === "string" &&
@@ -67,6 +71,8 @@ function urlToHttpOptions(url: URL): HttpOptions {
     path: `${url.pathname || ""}${url.search || ""}`,
     href: url.href,
   };
+  // The spread above also copies the brand that Deno stores on every URL.
+  delete options[webidl.brand];
   if (url.port !== "") {
     options.port = Number(url.port);
   }
