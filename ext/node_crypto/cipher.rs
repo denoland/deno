@@ -803,9 +803,11 @@ pub enum CipherError {
   InvalidIvLength,
   #[class(range)]
   #[error("Invalid key length")]
+  #[property("code" = "ERR_CRYPTO_INVALID_KEYLEN")]
   InvalidKeyLength,
   #[class(type)]
   #[error("Invalid initialization vector")]
+  #[property("code" = "ERR_CRYPTO_INVALID_IV")]
   InvalidInitializationVector,
   #[class(type)]
   #[error("bad decrypt")]
@@ -815,6 +817,7 @@ pub enum CipherError {
   UnknownCipher(String),
   #[class(type)]
   #[error("Invalid authentication tag length: {0}")]
+  #[property("code" = "ERR_CRYPTO_INVALID_AUTH_TAG")]
   InvalidAuthTag(usize),
 }
 
@@ -1240,9 +1243,12 @@ impl DecipherError {
       Self::InvalidIvLength => {
         deno_error::PropertyValue::String("ERR_CRYPTO_INVALID_IV_LENGTH".into())
       }
-      Self::InvalidKeyLength => deno_error::PropertyValue::String(
-        "ERR_CRYPTO_INVALID_KEY_LENGTH".into(),
-      ),
+      Self::InvalidKeyLength => {
+        deno_error::PropertyValue::String("ERR_CRYPTO_INVALID_KEYLEN".into())
+      }
+      Self::InvalidInitializationVector => {
+        deno_error::PropertyValue::String("ERR_CRYPTO_INVALID_IV".into())
+      }
       Self::InvalidAuthTag(_) => {
         deno_error::PropertyValue::String("ERR_CRYPTO_INVALID_AUTH_TAG".into())
       }

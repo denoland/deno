@@ -1473,3 +1473,31 @@ Deno.test({
     );
   },
 });
+
+Deno.test({
+  name: "createCipheriv/createDecipheriv set Node error codes",
+  fn() {
+    const cases: [string, Uint8Array, Uint8Array, string][] = [
+      ["aes-128-cbc", zeros(5), zeros(16), "ERR_CRYPTO_INVALID_KEYLEN"],
+      ["aes-256-gcm", zeros(16), zeros(12), "ERR_CRYPTO_INVALID_KEYLEN"],
+      ["aes-128-cbc", zeros(16), zeros(5), "ERR_CRYPTO_INVALID_IV"],
+      ["aes-128-gcm", zeros(16), zeros(0), "ERR_CRYPTO_INVALID_IV"],
+    ];
+    for (const [algorithm, key, iv, code] of cases) {
+      for (const create of [crypto.createCipheriv, crypto.createDecipheriv]) {
+        // deno-lint-ignore no-explicit-any
+        const err = assertThrows(() => (create as any)(algorithm, key, iv));
+        // deno-lint-ignore no-explicit-any
+        assertEquals((err as any).code, code, `${create.name} ${algorithm}`);
+      }
+    }
+
+    const err = assertThrows(() =>
+      crypto.createCipheriv("aes-128-gcm", zeros(16), zeros(12), {
+        authTagLength: 3,
+      })
+    );
+    // deno-lint-ignore no-explicit-any
+    assertEquals((err as any).code, "ERR_CRYPTO_INVALID_AUTH_TAG");
+  },
+});
