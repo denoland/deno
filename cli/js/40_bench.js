@@ -238,10 +238,13 @@ function benchStats(
 // and cap the length so that we don't spend
 // too much time sorting
 const allMaxLength = 10_000_000;
-let all = new Array(allMaxLength);
+let all;
 const lowPrecisionThresholdInNs = 1e4;
 
 async function benchMeasure(fn, desc, context) {
+  // allocated on first use because `deno test` loads this file in every worker
+  all ??= new Array(allMaxLength);
+
   let n = 0;
   let avg = 0;
   let wavg = 0;
