@@ -433,3 +433,30 @@ Deno.test("[util] transferableAbortSignal() throws on non-AbortSignal", () => {
   assertThrows(() => fn({}), TypeError);
   assertThrows(() => fn("signal"), TypeError);
 });
+
+Deno.test("[util] inspect() applies maxArrayLength to Set and Map", () => {
+  assertEquals(
+    util.inspect(new Set([1, 2, 3]), { maxArrayLength: 1 }),
+    "Set(3) { 1, ... 2 more items }",
+  );
+  assertEquals(
+    util.inspect(new Map([[1, 1], [2, 2], [3, 3]]), { maxArrayLength: 1 }),
+    "Map(3) { 1 => 1, ... 2 more items }",
+  );
+  assertEquals(
+    util.inspect(new Set([1, 2, 3]), { maxArrayLength: 0 }),
+    "Set(3) { ... 3 more items }",
+  );
+  // Sets show up to 100 entries by default.
+  const set = new Set(Array.from({ length: 101 }, (_, i) => i));
+  assertEquals(
+    util.inspect(set, { breakLength: Infinity }).endsWith(
+      "99, ... 1 more item }",
+    ),
+    true,
+  );
+  assertEquals(
+    util.inspect(new Set([1, 2, 3]), { maxArrayLength: null }),
+    "Set(3) { 1, 2, 3 }",
+  );
+});
