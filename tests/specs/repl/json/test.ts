@@ -49,12 +49,12 @@ const readable = readableStreamForRid(pipeRid);
   reader.releaseLock();
 }
 
-{
+for (const code of ["console.log('hello'); a + 1", "'\\ude00'"]) {
   const writer = writable.getWriter();
   const buf = new TextEncoder().encode(
     JSON.stringify({
       type: "Run",
-      code: "console.log('hello'); a + 1",
+      code,
       output: true,
     }),
   );
@@ -63,15 +63,13 @@ const readable = readableStreamForRid(pipeRid);
   await writer.write(u32);
   await writer.write(buf);
   writer.releaseLock();
-}
 
-{
   const reader = readable.getReader({ mode: "byob" });
-  const { value: u32 } = await reader.read(new Uint8Array(4), { min: 4 });
+  const { value: size } = await reader.read(new Uint8Array(4), { min: 4 });
   const { value } = await reader.read(
-    new Uint8Array(new DataView(u32.buffer).getUint32(0, true)),
+    new Uint8Array(new DataView(size.buffer).getUint32(0, true)),
   );
-  console.log(JSON.parse(new TextDecoder().decode(value)));
+  console.log(JSON.stringify(JSON.parse(new TextDecoder().decode(value))));
   reader.releaseLock();
 }
 

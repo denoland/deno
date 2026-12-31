@@ -809,10 +809,7 @@ async function startJupyterKernel() {
         const result = evalResult?.result;
         if (result && !silent) {
           const arg0 = { value: executionCount };
-          const arg1 = result.objectId
-            ? { objectId: result.objectId }
-            : { value: result.value };
-          await op_jupyter_repl_call_function_on(arg0, arg1);
+          await op_jupyter_repl_call_function_on(arg0, result);
         }
 
         const replyFrames = await encodeMsg(

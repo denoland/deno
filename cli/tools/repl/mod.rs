@@ -278,6 +278,7 @@ pub async fn run(
 async fn run_json(mut repl_session: ReplSession) -> Result<i32, AnyError> {
   use bytes::Buf;
   use bytes::Bytes;
+  use deno_core::serde_json::value::RawValue;
   use deno_runtime::deno_io::BiPipe;
   use tokio::io::AsyncReadExt;
   use tokio::io::AsyncWriteExt;
@@ -287,7 +288,7 @@ async fn run_json(mut repl_session: ReplSession) -> Result<i32, AnyError> {
   #[serde(tag = "type")]
   enum ReplMessage {
     Run { code: String, output: bool },
-    RunSuccess { output: Option<String> },
+    RunSuccess { output: Option<Box<RawValue>> },
     RunFailure { text: String },
     Error { error: String },
   }
@@ -368,13 +369,22 @@ async fn run_json(mut repl_session: ReplSession) -> Result<i32, AnyError> {
                   &[result],
                 )
                 .await?;
-              let output = response
-                .result
-                .value
-                .map(|v| v.as_str().unwrap().to_string())
-                .or(response.result.description)
-                .unwrap_or_else(|| "something went wrong".into());
-              Some(output)
+              let result = response.result;
+              Some(
+                if result.kind == "string"
+                  && let Some(raw) = result.unserializable_value
+                {
+                  RawValue::from_string(raw)?
+                } else {
+                  let text = result
+                    .value
+                    .as_ref()
+                    .and_then(|v| v.as_str())
+                    .or(result.description.as_deref())
+                    .unwrap_or("something went wrong");
+                  serde_json::value::to_raw_value(text)?
+                },
+              )
             } else {
               None
             };
