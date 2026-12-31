@@ -214,6 +214,7 @@ fn default_ctx<'s>() -> Ctx<'s> {
     quotes: vec!["\"".to_string(), "'".to_string(), "`".to_string()],
     iterable_limit: 100.0,
     trailing_comma: false,
+    bracket_symbol_keys: false,
     indent_level: 0.0,
     str_abbreviate_size: None,
     indentation_lvl: 0,
@@ -373,6 +374,9 @@ fn apply_options<'s>(
         ctx.iterable_limit = coerce_number(scope, v);
       }
       "trailingComma" => ctx.trailing_comma = v.boolean_value(scope),
+      "bracketSymbolKeys" => {
+        ctx.bracket_symbol_keys = v.boolean_value(scope);
+      }
       "indentLevel" => {
         ctx.indent_level = coerce_number(scope, v);
       }

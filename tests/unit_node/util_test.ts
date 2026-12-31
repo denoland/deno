@@ -433,3 +433,15 @@ Deno.test("[util] transferableAbortSignal() throws on non-AbortSignal", () => {
   assertThrows(() => fn({}), TypeError);
   assertThrows(() => fn("signal"), TypeError);
 });
+
+Deno.test("[util] inspect() wraps symbol keys in brackets", () => {
+  const obj = { [Symbol("foo")]: 1, [Symbol()]: 2 };
+  assertEquals(util.inspect(obj), "{ [Symbol(foo)]: 1, [Symbol()]: 2 }");
+  Object.defineProperty(obj, Symbol("hidden"), { value: 3 });
+  assertEquals(
+    util.inspect(obj, { showHidden: true }),
+    "{ [Symbol(foo)]: 1, [Symbol()]: 2, [Symbol(hidden)]: 3 }",
+  );
+  // Deno.inspect() keeps printing symbol keys without brackets.
+  assertEquals(Deno.inspect({ [Symbol("foo")]: 1 }), "{ Symbol(foo): 1 }");
+});

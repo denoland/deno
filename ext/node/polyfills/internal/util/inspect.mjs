@@ -197,6 +197,8 @@ const inspectDefaultOptions = {
   quotes: ["'", '"', "`"],
   iterableLimit: Infinity, // similar to node's maxArrayLength, but doesn't only apply to arrays
   trailingComma: false,
+  // Print symbol keys as `[Symbol(foo)]: 1`, like Node.js.
+  bracketSymbolKeys: true,
 
   inspect,
 
