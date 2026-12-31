@@ -1,5 +1,5 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
-import { domainToASCII, format } from "node:url";
+import { domainToASCII, format, urlToHttpOptions } from "node:url";
 import { assertEquals, assertThrows } from "@std/assert";
 
 Deno.test({
@@ -128,6 +128,46 @@ Deno.test({
         () => format(u, value as never),
         TypeError,
       );
+    }
+  },
+});
+
+Deno.test({
+  name: "[node/url] urlToHttpOptions",
+  fn() {
+    const url = new URL("http://user:p%40ss@[::1]:8080/a/b?x=1#h");
+    const options = urlToHttpOptions(url);
+    assertEquals(Object.getPrototypeOf(options), null);
+    assertEquals(Object.getOwnPropertySymbols(options), []);
+    assertEquals({ ...options }, {
+      protocol: "http:",
+      hostname: "::1",
+      hash: "#h",
+      search: "?x=1",
+      pathname: "/a/b",
+      path: "/a/b?x=1",
+      href: "http://user:p%40ss@[::1]:8080/a/b?x=1#h",
+      port: 8080,
+      auth: "user:p@ss",
+    });
+
+    // Properties added by the user are kept.
+    const extended = Object.assign(new URL("http://example.com"), {
+      agent: false,
+    });
+    assertEquals(urlToHttpOptions(extended).agent, false);
+
+    // Inherited properties are not picked up.
+    // deno-lint-ignore no-explicit-any
+    (Object.prototype as any).auth = "polluted";
+    try {
+      assertEquals(
+        urlToHttpOptions(new URL("http://example.com")).auth,
+        undefined,
+      );
+    } finally {
+      // deno-lint-ignore no-explicit-any
+      delete (Object.prototype as any).auth;
     }
   },
 });
