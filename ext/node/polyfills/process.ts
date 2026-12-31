@@ -1328,11 +1328,11 @@ ObjectDefineProperty(process, "exitCode", {
         code === "" || !NumberIsFinite(Number(code)) ||
         !NumberIsInteger(Number(code))
       ) {
-        throw new ERR_INVALID_ARG_TYPE("code", "integer", code);
+        throw new ERR_INVALID_ARG_TYPE("code", "number", code);
       }
       parsedCode = Number(code);
     } else {
-      throw new ERR_INVALID_ARG_TYPE("code", "integer", code);
+      throw new ERR_INVALID_ARG_TYPE("code", "number", code);
     }
 
     denoOs.setExitCode(parsedCode);
