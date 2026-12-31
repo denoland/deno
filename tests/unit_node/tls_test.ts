@@ -43,6 +43,23 @@ for (const transport of ["tcp", "pipe"]) {
   });
 }
 
+// Regression test for https://github.com/denoland/deno/issues/37489
+Deno.test("tls refused connection does not leak TLSSocket or TLSWrap", async () => {
+  const command = new Deno.Command(Deno.execPath(), {
+    args: [
+      "run",
+      "--quiet",
+      "--allow-net=127.0.0.1",
+      "--v8-flags=--expose-gc",
+      "tests/unit_node/testdata/tls_refused_gc.ts",
+    ],
+    stdout: "piped",
+    stderr: "piped",
+  });
+  const { code, stderr } = await command.output();
+  assertEquals(code, 0, new TextDecoder().decode(stderr));
+});
+
 // Regression test for https://github.com/denoland/deno/issues/30724
 // TLS over a back-to-back Duplex pair (like native-duplexpair used by
 // tedious/mssql) previously panicked with "RefCell already borrowed"

@@ -543,7 +543,8 @@ tlsWrap.TLSWrap.prototype.close = function close(cb) {
   const self = this;
   const done = () => {
     self.cancelWrite();
-    if (ssl) {
+    self.destroySsl();
+    if (ssl && ssl !== self) {
       ssl.destroySsl();
     }
     // Close the native TCP handle to remove it from the event loop.
