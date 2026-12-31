@@ -145,6 +145,63 @@ Deno.test(
   },
 );
 
+// FormData: names and filenames containing ";" and "=" roundtrip
+Deno.test(async function bodyMultipartFormDataSeparatorsInNamesRoundtrip() {
+  for (const name of ["sales;2026.txt", "sales=2026.txt", "a; b=c"]) {
+    const inFormData = new FormData();
+    inFormData.append(name, "hello");
+    inFormData.append("file", new File(["hello"], name));
+
+    const formData = await buildBody(inFormData).formData();
+    assertEquals([...formData.keys()], [name, "file"]);
+    assertEquals(formData.get(name), "hello");
+    const file = formData.get("file");
+    assert(file instanceof File);
+    assertEquals(file.name, name);
+    assertEquals(await file.text(), "hello");
+  }
+});
+
+// FormData: quoted pairs in hand-written Content-Disposition headers
+Deno.test(async function bodyMultipartFormDataQuotedPairsInNames() {
+  const boundary = "AaB03x";
+  const payload = [
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="a\\"b"',
+    "",
+    "text",
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="file"; filename="a\\"b;c=d.txt"',
+    "Content-Type: text/plain",
+    "",
+    "one",
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="path"; filename="C:\\dir\\x\\\\.txt"',
+    "Content-Type: text/plain",
+    "",
+    "two",
+    `--${boundary}--`,
+  ].join("\r\n");
+
+  const body = buildBody(
+    new TextEncoder().encode(payload),
+    new Headers({
+      "Content-Type": `multipart/form-data; boundary=${boundary}`,
+    }),
+  );
+
+  const formData = await body.formData();
+  assertEquals([...formData.keys()], ['a"b', "file", "path"]);
+  assertEquals(formData.get('a"b'), "text");
+  const file = formData.get("file");
+  assert(file instanceof File);
+  assertEquals(file.name, 'a"b;c=d.txt');
+  assertEquals(await file.text(), "one");
+  const path = formData.get("path");
+  assert(path instanceof File);
+  assertEquals(path.name, "C:\\dir\\x\\.txt");
+});
+
 Deno.test(async function bodyMultipartFormDataEmptyFilenameIsFile() {
   const boundary = "AaB03x";
   const payload = [
