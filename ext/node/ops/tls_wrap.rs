@@ -1919,15 +1919,21 @@ impl TLSWrapInner {
     // a TLS alert via enc_out_uv before tls_conn is set).
     self.alive.set(false);
 
-    if self.tls_conn.is_none() {
-      return;
-    }
-
+    // Always release strong V8 Global handles and deferred TLS state even
+    // when `tls_conn` was never created (e.g. ECONNREFUSED, destroy() before
+    // connect, or acceptor failure before finish_accept). Otherwise
+    // `js_handle` keeps the TLSWrap -> TLSSocket graph permanently rooted.
     self.tls_conn = None;
     self.js_handle = None;
     self.onread = None;
     self.stream_base_state = None;
     self.current_write_obj = None;
+    self.user_buffer = None;
+    self.acceptor = None;
+    self.accepted = None;
+    self.pending_client_config = None;
+    self.pending_server_config = None;
+    self.pending_server_name = None;
   }
 
   // NOTE: The JS callback methods (emit_read, emit_error, emit_handshake_done,
@@ -2126,7 +2132,7 @@ impl TLSWrap {
     let inner = unsafe { self.inner.as_mut() };
 
     if inner.tls_conn.is_none() {
-      if !inner.started {
+      if !inner.started && inner.alive.get() {
         // TLS connection not yet established (start() hasn't been called).
         // Buffer the data so it's sent after the handshake completes.
         inner.current_write_obj = Some(v8::Global::new(scope, req_wrap_obj));
@@ -2368,6 +2374,9 @@ impl TLSWrap {
     scope: &mut v8::PinScope,
   ) {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    if !inner.alive.get() {
+      return;
+    }
     inner.js_handle = Some(v8::Global::new(scope, handle));
   }
 
@@ -2379,6 +2388,9 @@ impl TLSWrap {
     scope: &mut v8::PinScope,
   ) {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    if !inner.alive.get() {
+      return;
+    }
     inner.onread = Some(v8::Global::new(scope, onread));
   }
 
@@ -2394,6 +2406,9 @@ impl TLSWrap {
     scope: &mut v8::PinScope,
   ) {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    if !inner.alive.get() {
+      return;
+    }
     inner.user_buffer =
       crate::ops::stream_wrap::UserBuffer::from_view(scope, buffer);
   }
@@ -2405,6 +2420,9 @@ impl TLSWrap {
   #[reentrant]
   fn start(&self) -> i32 {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    if !inner.alive.get() {
+      return -1;
+    }
     if inner.started {
       // Already started — but the underlying stream may have just
       // connected.  Flush any buffered encrypted output (e.g. the
@@ -2505,6 +2523,9 @@ impl TLSWrap {
     scope: &mut v8::PinScope,
   ) -> i32 {
     let inner = unsafe { &mut *self.inner.as_mut_ptr() };
+    if !inner.alive.get() {
+      return UV_EBADF;
+    }
 
     // Get onread from the JS object
     let this_local = v8::Local::new(scope, &this);
@@ -5744,6 +5765,9 @@ mod tests {
   fn teardown_marks_dead_even_without_tls_conn() {
     let mut inner = TLSWrapInner::new(Kind::Server, None);
     assert!(inner.tls_conn.is_none());
+    inner.pending_server_name =
+      rustls::pki_types::ServerName::try_from("example.com".to_string()).ok();
+    inner.acceptor = Some(rustls::server::Acceptor::default());
     // The clone held by an in-flight EncryptedWriteReq.
     let write_req_alive = inner.alive.clone();
 
@@ -5753,6 +5777,8 @@ mod tests {
       !write_req_alive.get(),
       "teardown must set alive=false even when tls_conn is None"
     );
+    assert!(inner.pending_server_name.is_none());
+    assert!(inner.acceptor.is_none());
   }
 
   /// End-to-end check of the guard in enc_write_cb: when the owning
