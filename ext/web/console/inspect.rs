@@ -1135,49 +1135,44 @@ pub fn format_primitive<'s>(
     };
   }
   if value.is_string() {
-    let mut s = value.to_rust_string_lossy(scope);
+    // Work on UTF-16 code units, like JS, so unpaired surrogates survive
+    // truncation and quoting instead of turning into U+FFFD.
+    let mut units = js_string_units(scope, value);
     let mut trailer = String::new();
-    let utf16_len = v8::Local::<v8::String>::try_from(value)
-      .map(|s| s.length())
-      .unwrap_or(s.chars().count());
+    let utf16_len = units.len();
     if (utf16_len as f64) > ctx.max_string_length {
       let max = ctx.max_string_length as usize;
       let remaining = utf16_len - max;
-      s = slice_utf16(&s, 0, max);
+      units.truncate(max);
       trailer = format!(
         "... {} more character{}",
         remaining,
         if remaining > 1 { "s" } else { "" }
       );
     }
-    let s_utf16_len = utf16_length(&s);
+    let s_utf16_len = units.len();
     if !ctx.compact.is_true()
       && s_utf16_len > K_MIN_LINE_LENGTH
       && (s_utf16_len as f64)
         > ctx.break_length - ctx.indentation_lvl as f64 - 4.0
     {
       // Split on lookahead-after-\n; each piece keeps its trailing \n.
-      let mut parts: Vec<String> = Vec::new();
-      let mut cur = String::new();
-      for c in s.chars() {
-        cur.push(c);
-        if c == '\n' {
-          parts.push(std::mem::take(&mut cur));
-        }
-      }
-      if !cur.is_empty() || parts.is_empty() {
-        parts.push(cur);
+      let mut parts: Vec<&[u16]> = units
+        .split_inclusive(|&unit| unit == u16::from(b'\n'))
+        .collect();
+      if parts.is_empty() {
+        parts.push(&[]);
       }
       let mut out_parts = Vec::with_capacity(parts.len());
-      for line in &parts {
+      for line in parts {
         let quoted =
-          quote::quote_string(line, &ctx.quotes, ctx.escape_sequences);
+          quote::quote_utf16(line, &ctx.quotes, ctx.escape_sequences);
         out_parts.push(style!(scope, quoted, "string")?);
       }
       let joiner = format!(" +\n{}", " ".repeat(ctx.indentation_lvl + 2));
       return Ok(out_parts.join(&joiner) + &trailer);
     }
-    let quoted = quote::quote_string(&s, &ctx.quotes, ctx.escape_sequences);
+    let quoted = quote::quote_utf16(&units, &ctx.quotes, ctx.escape_sequences);
     return Ok(style!(scope, quoted, "string")? + &trailer);
   }
   if value.is_number() {
@@ -1202,25 +1197,18 @@ pub fn format_primitive<'s>(
 }
 
 /// Slice a Rust string by UTF-16 code-unit indices (JS string semantics).
-fn slice_utf16(s: &str, start: usize, end: usize) -> String {
-  let mut out = String::new();
-  let mut idx = 0usize;
-  for c in s.chars() {
-    let len = c.len_utf16();
-    if idx >= end {
-      break;
-    }
-    if idx >= start {
-      // A surrogate pair straddling the boundary gets dropped whole; JS
-      // would produce a lone surrogate, which can't be represented in a
-      // Rust string. This only affects truncation mid-pair.
-      if idx + len <= end {
-        out.push(c);
-      }
-    }
-    idx += len;
-  }
-  out
+/// Returns the UTF-16 code units of a JS string value, including any unpaired
+/// surrogates.
+fn js_string_units<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<'s, v8::Value>,
+) -> Vec<u16> {
+  let Ok(string) = v8::Local::<v8::String>::try_from(value) else {
+    return value.to_rust_string_lossy(scope).encode_utf16().collect();
+  };
+  let mut units = vec![0; string.length()];
+  string.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
+  units
 }
 
 pub fn utf16_length(s: &str) -> usize {
@@ -3694,8 +3682,9 @@ fn format_property<'s, 'i>(
         ctx.stylize(scope, &key_str, "name")?
       };
     } else {
+      let units = js_string_units(scope, key);
       let quoted =
-        quote::quote_string(&key_str, &ctx.quotes, ctx.escape_sequences);
+        quote::quote_utf16(&units, &ctx.quotes, ctx.escape_sequences);
       name = ctx.stylize(scope, &quoted, "string")?;
     }
   }

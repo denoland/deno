@@ -175,6 +175,14 @@ Deno.test(function consoleTestStringifyQuotes() {
   assertEquals(stringify(["\\,\",',`"]), `[ "\\\\,\\",',\`" ]`);
 });
 
+Deno.test(function consoleTestStringifyLoneSurrogates() {
+  assertEquals(stringify(["\ud83d"]), `[ "\\ud83d" ]`);
+  assertEquals(stringify(["a\udc00b"]), `[ "a\\udc00b" ]`);
+  assertEquals(stringify({ "\ud83d": 1 }), `{ "\\ud83d": 1 }`);
+  // Valid surrogate pairs are printed as is.
+  assertEquals(stringify(["\ud83d\ude00"]), `[ "\ud83d\ude00" ]`);
+});
+
 Deno.test(function consoleTestStringifyLongStrings() {
   const veryLongString = "a".repeat(10_100);
   // If we stringify an object containing the long string, it gets abbreviated.

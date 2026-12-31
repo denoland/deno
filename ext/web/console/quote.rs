@@ -136,22 +136,57 @@ pub fn quote_string(
   quotes: &[String],
   escape_sequences: bool,
 ) -> String {
-  let default_quote = "\"".to_string();
-  let quote = quotes
+  let quote = pick_quote(string, quotes);
+  quote_chars(string.chars().map(Ok), &quote, escape_sequences)
+}
+
+/// Like [`quote_string`], for a string given as UTF-16 code units, which can
+/// contain unpaired surrogates. With `escape_sequences`, an unpaired surrogate
+/// is written as `\uXXXX` (for example `'\ud83d'`), as Node.js does, instead
+/// of being replaced with U+FFFD.
+pub fn quote_utf16(
+  units: &[u16],
+  quotes: &[String],
+  escape_sequences: bool,
+) -> String {
+  let lossy = String::from_utf16_lossy(units);
+  let quote = pick_quote(&lossy, quotes);
+  let chars = char::decode_utf16(units.iter().copied())
+    .map(|r| r.map_err(|e| e.unpaired_surrogate()));
+  quote_chars(chars, &quote, escape_sequences)
+}
+
+fn pick_quote(string: &str, quotes: &[String]) -> String {
+  quotes
     .iter()
     .find(|q| !string.contains(q.as_str()))
     .or(quotes.first())
-    .unwrap_or(&default_quote)
-    .clone();
+    .cloned()
+    .unwrap_or_else(|| "\"".to_string())
+}
 
+/// Quotes a sequence of characters, where `Err` holds an unpaired surrogate.
+fn quote_chars(
+  chars: impl Iterator<Item = Result<char, u16>>,
+  quote: &str,
+  escape_sequences: bool,
+) -> String {
   // JS: insert "\\" before any position matching (?=[<quote>\\]).
-  let mut escaped = String::with_capacity(string.len());
+  let mut escaped = String::new();
   let quote_char = quote.chars().next();
-  for c in string.chars() {
-    if Some(c) == quote_char || c == '\\' {
-      escaped.push('\\');
+  for c in chars {
+    match c {
+      Ok(c) => {
+        if Some(c) == quote_char || c == '\\' {
+          escaped.push('\\');
+        }
+        escaped.push(c);
+      }
+      Err(unit) if escape_sequences => {
+        escaped.push_str(&format!("\\u{unit:04x}"));
+      }
+      Err(_) => escaped.push(char::REPLACEMENT_CHARACTER),
     }
-    escaped.push(c);
   }
   let escaped = if escape_sequences {
     replace_escape_sequences(&escaped)

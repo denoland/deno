@@ -433,3 +433,12 @@ Deno.test("[util] transferableAbortSignal() throws on non-AbortSignal", () => {
   assertThrows(() => fn({}), TypeError);
   assertThrows(() => fn("signal"), TypeError);
 });
+
+Deno.test("[util] inspect() escapes lone surrogates", () => {
+  assertEquals(util.inspect("\ud83d"), "'\\ud83d'");
+  assertEquals(util.inspect("a\udc00b"), "'a\\udc00b'");
+  assertEquals(util.inspect("\ud83d\ud83d"), "'\\ud83d\\ud83d'");
+  assertEquals(util.inspect(["\ud83d"]), "[ '\\ud83d' ]");
+  assertEquals(util.inspect({ "\ud83d": 1 }), "{ '\\ud83d': 1 }");
+  assertEquals(util.inspect("\ud83d\ude00"), "'\ud83d\ude00'");
+});
