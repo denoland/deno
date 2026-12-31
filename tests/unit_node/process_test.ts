@@ -1082,10 +1082,22 @@ Deno.test("process.exitCode", () => {
   assertEquals(process.exitCode, undefined);
   process.exitCode = 127;
   assertEquals(process.exitCode, 127);
-  assertThrows(() => {
-    // deno-lint-ignore no-explicit-any
-    (process.exitCode as any) = "asdf";
-  });
+  assertThrows(
+    () => {
+      // deno-lint-ignore no-explicit-any
+      (process.exitCode as any) = "asdf";
+    },
+    TypeError,
+    `The "code" argument must be of type number. Received type string ('asdf')`,
+  );
+  assertThrows(
+    () => {
+      // deno-lint-ignore no-explicit-any
+      (process.exitCode as any) = true;
+    },
+    TypeError,
+    `The "code" argument must be of type number. Received type boolean (true)`,
+  );
   // deno-lint-ignore no-explicit-any
   (process.exitCode as any) = "10";
   process.exitCode = undefined; // reset
