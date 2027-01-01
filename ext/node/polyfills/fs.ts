@@ -227,6 +227,7 @@ const {
   Number,
   NumberIsFinite,
   NumberIsNaN,
+  NumberIsSafeInteger,
   ObjectDefineProperty,
   ObjectPrototypeIsPrototypeOf,
   ObjectSetPrototypeOf,
@@ -2495,6 +2496,8 @@ function writeSync(
   validateStringAfterArrayBufferView(buffer, "buffer");
   validateEncoding(buffer, length);
   buffer = Buffer.from(buffer, length);
+  // For strings the signature is `writeSync(fd, string[, position[, encoding]])`.
+  position = NumberIsSafeInteger(offset) ? offset as number : null;
   return innerWriteSync(fd, buffer, 0, buffer.length, position);
 }
 
