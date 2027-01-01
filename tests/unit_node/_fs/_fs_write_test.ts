@@ -1,6 +1,13 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
-import { closeSync, openSync, write, writeSync } from "node:fs";
+import {
+  closeSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  write,
+  writeSync,
+} from "node:fs";
 import { open } from "node:fs/promises";
 import { assertEquals } from "@std/assert";
 import { Buffer } from "node:buffer";
@@ -257,5 +264,57 @@ Deno.test({
     assertEquals(decoder.decode(data2), "hello world");
 
     await Deno.remove(tempFile);
+  },
+});
+
+Deno.test({
+  name: "writeSync: string at position 0 after reading and truncating the fd",
+  fn() {
+    const tempFile: string = Deno.makeTempFileSync();
+    Deno.writeTextFileSync(tempFile, "old content");
+    const fd = openSync(tempFile, "r+");
+
+    assertEquals(readFileSync(fd, "utf8"), "old content");
+    ftruncateSync(fd, 0);
+    const bytesWritten = writeSync(fd, "new", 0, "utf8");
+
+    const data = Deno.readTextFileSync(tempFile);
+    closeSync(fd);
+    Deno.removeSync(tempFile);
+
+    assertEquals(bytesWritten, 3);
+    assertEquals(data, "new");
+  },
+});
+
+Deno.test({
+  name: "writeSync: string position argument",
+  fn() {
+    const tempFile: string = Deno.makeTempFileSync();
+    // deno-lint-ignore no-explicit-any
+    const cases: [any[], string][] = [
+      [["XY", 2], "01XY456789"],
+      [["XY", 2, "utf8"], "01XY456789"],
+      [["5859", 2, "hex"], "01XY456789"],
+      // These write at the current position.
+      [["XY"], "0123XY6789"],
+      [["XY", null, "utf8"], "0123XY6789"],
+      [["XY", undefined, "utf8"], "0123XY6789"],
+      [["XY", -1], "0123XY6789"],
+      [["XY", 2.5], "0123XY6789"],
+      [["XY", "utf8"], "0123XY6789"],
+    ];
+    for (const [args, expected] of cases) {
+      Deno.writeTextFileSync(tempFile, "0123456789");
+      const fd = openSync(tempFile, "r+");
+      writeSync(fd, "0123");
+      // deno-lint-ignore no-explicit-any
+      const bytesWritten = (writeSync as any)(fd, ...args);
+      closeSync(fd);
+
+      assertEquals(bytesWritten, 2);
+      assertEquals(Deno.readTextFileSync(tempFile), expected, `${args}`);
+    }
+    Deno.removeSync(tempFile);
   },
 });
