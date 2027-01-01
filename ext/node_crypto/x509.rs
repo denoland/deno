@@ -191,8 +191,7 @@ impl Certificate {
       .to_string()
       .replace("+00:00", "GMT");
 
-    let mut serial_number = cert.serial.to_str_radix(16);
-    serial_number.make_ascii_uppercase();
+    let serial_number = format_serial_number(cert);
 
     let fingerprint = self.fingerprint::<sha1::Sha1>().unwrap_or_default();
     let fingerprint256 = self.fingerprint::<sha2::Sha256>().unwrap_or_default();
@@ -534,7 +533,16 @@ pub fn op_node_x509_get_valid_to(#[cppgc] cert: &Certificate) -> String {
 #[string]
 pub fn op_node_x509_get_serial_number(#[cppgc] cert: &Certificate) -> String {
   let cert = cert.inner.get().deref();
+  format_serial_number(cert)
+}
+
+/// Matches OpenSSL's `BN_bn2hex`, which Node.js uses: two uppercase hex digits
+/// per byte, but a single `0` for zero.
+fn format_serial_number(cert: &X509Certificate) -> String {
   let mut s = cert.serial.to_str_radix(16);
+  if s.len() % 2 == 1 && s != "0" {
+    s.insert(0, '0');
+  }
   s.make_ascii_uppercase();
   s
 }
