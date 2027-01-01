@@ -134,7 +134,6 @@ impl<F: FnMut(Vec<u8>, bool) -> bool> TestStream<F> {
     poll_fn(|cx| self.poll_pipe(cx))
   }
 
-  /// Forward one chunk of output from the pipe.
   fn poll_pipe(&mut self, cx: &mut std::task::Context) -> Poll<()> {
     let mut buffer = [0_u8; BUFFER_SIZE];
     let mut buf = ReadBuf::new(&mut buffer);
