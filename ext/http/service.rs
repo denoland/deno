@@ -681,7 +681,17 @@ fn validate_request(req: &Request) -> bool {
     }
   }
 
-  !(req.method() == http::Method::CONNECT && req.uri().authority().is_none())
+  if req.method() == http::Method::CONNECT && req.uri().authority().is_none() {
+    return false;
+  }
+
+  // RFC 7230 §5.4: A server MUST respond with 400 Bad Request to any HTTP/1.1
+  // request message that lacks a Host header field.
+  if req.version() == http::Version::HTTP_11 && req.headers().get(http::header::HOST).is_none() {
+    return false;
+  }
+
+  true
 }
 
 pub(crate) async fn handle_request<F>(
