@@ -1176,6 +1176,35 @@ Deno.test("X509Certificate publicKey for P-521 cert", function () {
   assertEquals(pubkey.asymmetricKeyDetails, { namedCurve: "secp521r1" });
 });
 
+Deno.test("X509Certificate serialNumber keeps the leading zero", function () {
+  // Serial number 0x0A1B2C
+  const leadingZeroCert = "-----BEGIN CERTIFICATE-----\n" +
+    "MIIBBjCBuaADAgECAgMKGywwBQYDK2VwMBExDzANBgNVBAMMBnNlcmlhbDAgFw0y\n" +
+    "NzAxMDEwODQ5MTNaGA8yMTI2MTIwODA4NDkxM1owETEPMA0GA1UEAwwGc2VyaWFs\n" +
+    "MCowBQYDK2VwAyEAmL8Pn6U+nnhumgWyRNI6g6jnYg7Er6sSi5Dz7jgXKJqjMjAw\n" +
+    "MB0GA1UdDgQWBBT43v1QEtpJS/peKclk47LvK30CbTAPBgNVHRMBAf8EBTADAQH/\n" +
+    "MAUGAytlcANBAAOB8I16XYCUXmMaZIG9GjvgVRxRv9BMHJYmq+zicB3dTD4DNJrC\n" +
+    "ZaQBLPUUb87QiAlRtYr9cvEEYSXkMatjhQM=\n" +
+    "-----END CERTIFICATE-----\n";
+  // Serial number 0, which Node.js formats as "0" and not "00"
+  const zeroCert = "-----BEGIN CERTIFICATE-----\n" +
+    "MIIBBDCBt6ADAgECAgEAMAUGAytlcDARMQ8wDQYDVQQDDAZzZXJpYWwwIBcNMjcw\n" +
+    "MTAxMDg0OTEzWhgPMjEyNjEyMDgwODQ5MTNaMBExDzANBgNVBAMMBnNlcmlhbDAq\n" +
+    "MAUGAytlcAMhAFRNPQNAdhvTudhvYme4qRNop28Y6oJ4YH0xnZpVfbfuozIwMDAd\n" +
+    "BgNVHQ4EFgQUfXhXZNu1NHWBtKRuJy0575wrOWMwDwYDVR0TAQH/BAUwAwEB/zAF\n" +
+    "BgMrZXADQQDVIKfP4Ukbbt7qQHf8okxklfey798Q0V8g34tIkaMbgYjpxptA7HGF\n" +
+    "WMgLd+E/SBUCc5k7anHt7avUq7jff0oE\n" +
+    "-----END CERTIFICATE-----\n";
+
+  for (
+    const [pem, expected] of [[leadingZeroCert, "0A1B2C"], [zeroCert, "0"]]
+  ) {
+    const x509 = new X509Certificate(pem);
+    assertEquals(x509.serialNumber, expected);
+    assertEquals(x509.toLegacyObject().serialNumber, expected);
+  }
+});
+
 const certPem = `-----BEGIN CERTIFICATE-----
 MIID6DCCAtCgAwIBAgIUFH02wcL3Qgben6tfIibXitsApCYwDQYJKoZIhvcNAQEL
 BQAwejELMAkGA1UEBhMCVVMxCzAJBgNVBAgMAkNBMQswCQYDVQQHDAJTRjEPMA0G
