@@ -537,7 +537,10 @@ class ChannelWrap extends AsyncWrap implements ChannelWrapQuery {
               });
               break;
             case "CNAME":
-              ArrayPrototypePush(records, { type: "CNAME", value: data });
+              ArrayPrototypePush(records, {
+                type: "CNAME",
+                value: fqdnToHostname(data),
+              });
               break;
             case "NAPTR":
               ArrayPrototypePush(records, {
@@ -547,7 +550,7 @@ class ChannelWrap extends AsyncWrap implements ChannelWrapQuery {
                 flags: data.flags,
                 service: data.services,
                 regexp: data.regexp,
-                replacement: data.replacement,
+                replacement: fqdnToHostname(data.replacement),
               });
               break;
             case "SRV":
@@ -649,7 +652,12 @@ class ChannelWrap extends AsyncWrap implements ChannelWrapQuery {
       if (!SetPrototypeHas(this.#pendingQueries, req)) return;
       SetPrototypeDelete(this.#pendingQueries, req);
 
-      req.oncomplete(code, ret);
+      const records = ArrayPrototypeMap(
+        ret as string[],
+        (record) => fqdnToHostname(record),
+      );
+
+      req.oncomplete(code, records);
     });
 
     return 0;
@@ -689,7 +697,7 @@ class ChannelWrap extends AsyncWrap implements ChannelWrapQuery {
           flags,
           service: services,
           regexp,
-          replacement,
+          replacement: fqdnToHostname(replacement),
           order,
           preference,
         }),

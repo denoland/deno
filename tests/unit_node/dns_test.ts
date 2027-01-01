@@ -324,3 +324,82 @@ Deno.test("[node/dns] lookup of a missing host reports ENOTFOUND", async () => {
   assertEquals(err.syscall, "getaddrinfo");
   assertEquals(err.hostname, "nonexistent-host.invalid");
 });
+
+// Node.js returns domain names without the trailing dot of the root label.
+Deno.test("[node/dns] CNAME and NAPTR names have no trailing dot", async () => {
+  const CNAME = 5;
+  const NAPTR = 35;
+  const ANY = 255;
+  const encodeName = (name: string) => [
+    ...name.split(".").filter(Boolean).flatMap((label) => [
+      label.length,
+      ...new TextEncoder().encode(label),
+    ]),
+    0,
+  ];
+  // Name (pointer to the question), type, class IN, TTL 60, data.
+  const record = (
+    type: number,
+    data: number[],
+  ) => [0xc0, 12, 0, type, 0, 1, 0, 0, 0, 60, 0, data.length, ...data];
+  // Order, preference 100, empty flags, service and regexp, replacement.
+  const naptr = (order: number, replacement: string) =>
+    record(NAPTR, [0, order, 0, 100, 0, 0, 0, ...encodeName(replacement)]);
+  const cnames = [record(CNAME, encodeName("target.example.com"))];
+  const naptrs = [naptr(1, "_sip._tcp.example.com"), naptr(2, ".")];
+
+  const server = Deno.listenDatagram({
+    transport: "udp",
+    hostname: "127.0.0.1",
+    port: 0,
+  });
+  const serve = (async () => {
+    for await (const [query, from] of server) {
+      const questionEnd = query.indexOf(0, 12) + 5;
+      const type = query[questionEnd - 3];
+      const answers = type === CNAME
+        ? cnames
+        : type === NAPTR
+        ? naptrs
+        : type === ANY
+        ? [...cnames, ...naptrs]
+        : [];
+      await server.send(
+        new Uint8Array([
+          ...query.subarray(0, 2),
+          ...[0x85, 0x80, 0, 1, 0, answers.length, 0, 0, 0, 0],
+          ...query.subarray(12, questionEnd),
+          ...answers.flat(),
+        ]),
+        from,
+      );
+    }
+  })();
+
+  try {
+    const resolver = new dnsPromises.Resolver();
+    resolver.setServers([`127.0.0.1:${(server.addr as Deno.NetAddr).port}`]);
+
+    assertEquals(await resolver.resolveCname("example.com"), [
+      "target.example.com",
+    ]);
+    assertEquals(
+      (await resolver.resolveNaptr("example.com")).map((r) => r.replacement)
+        .sort(),
+      ["", "_sip._tcp.example.com"],
+    );
+    assertEquals(
+      // deno-lint-ignore no-explicit-any
+      (await resolver.resolveAny("example.com") as any[])
+        .map((r) => `${r.type} ${r.value ?? r.replacement}`).sort(),
+      [
+        "CNAME target.example.com",
+        "NAPTR ",
+        "NAPTR _sip._tcp.example.com",
+      ],
+    );
+  } finally {
+    server.close();
+    await serve;
+  }
+});
