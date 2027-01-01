@@ -1919,10 +1919,12 @@ impl TLSWrapInner {
     // a TLS alert via enc_out_uv before tls_conn is set).
     self.alive.set(false);
 
-    if self.tls_conn.is_none() {
-      return;
-    }
-
+    // Always release the v8::Global handles (js_handle, onread,
+    // stream_base_state, current_write_obj). When a TLS connection is
+    // refused (ECONNREFUSED), tls_conn is None and we would previously
+    // return early without clearing these handles, keeping the JS
+    // TLSWrap object alive through GC roots and leaking ~8.5 KB per
+    // refused connection (#37489).
     self.tls_conn = None;
     self.js_handle = None;
     self.onread = None;
