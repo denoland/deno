@@ -18,7 +18,6 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Stdio as StdStdio;
 use std::rc::Rc;
-#[cfg(windows)]
 use std::sync::Arc;
 
 use deno_core::AsyncMutFuture;
@@ -299,9 +298,8 @@ deno_core::extension!(deno_io,
         StdioPipeInner::Inherit => StdFileResourceInner::new(
           StdFileResourceKind::Stdin(stdin_state),
           stdio_fd(0),
-          None,
         ),
-        StdioPipeInner::File(pipe) => StdFileResourceInner::file(pipe, None),
+        StdioPipeInner::File(pipe, writer) => StdFileResourceInner::pipe(pipe, writer),
       });
       fd_table.register(0, stdin_file.clone());
       let rid = t.add(fs::FileResource::new(stdin_file, "stdin".to_string()));
@@ -317,14 +315,13 @@ deno_core::extension!(deno_io,
             Rc::new(StdFileResourceInner::new(
               StdFileResourceKind::Stdout,
               file,
-              None,
             )),
             child_handle,
           )
         }
-        StdioPipeInner::File(pipe) => {
+        StdioPipeInner::File(pipe, writer) => {
           let child_handle = pipe.try_clone().unwrap();
-          (Rc::new(StdFileResourceInner::file(pipe, None)), child_handle)
+          (Rc::new(StdFileResourceInner::pipe(pipe, writer)), child_handle)
         }
       };
       fd_table.register(1, stdout_file.clone());
@@ -339,14 +336,13 @@ deno_core::extension!(deno_io,
             Rc::new(StdFileResourceInner::new(
               StdFileResourceKind::Stderr,
               file,
-              None,
             )),
             child_handle,
           )
         }
-        StdioPipeInner::File(pipe) => {
+        StdioPipeInner::File(pipe, writer) => {
           let child_handle = pipe.try_clone().unwrap();
-          (Rc::new(StdFileResourceInner::file(pipe, None)), child_handle)
+          (Rc::new(StdFileResourceInner::pipe(pipe, writer)), child_handle)
         }
       };
       fd_table.register(2, stderr_file.clone());
@@ -380,16 +376,29 @@ impl StdioPipe {
 
   pub fn file(f: impl Into<StdFile>) -> Self {
     StdioPipe {
-      pipe: StdioPipeInner::File(f.into()),
+      pipe: StdioPipeInner::File(f.into(), None),
+    }
+  }
+
+  /// Route in-process writes from both Deno and Node to the same sink while
+  /// keeping the file available for child process inheritance.
+  pub fn file_with_writer(
+    f: impl Into<StdFile>,
+    write: impl Fn(&[u8]) -> io::Result<()> + Send + Sync + 'static,
+  ) -> Self {
+    StdioPipe {
+      pipe: StdioPipeInner::File(f.into(), Some(Arc::new(write))),
     }
   }
 }
+
+type StdioWriter = Arc<dyn Fn(&[u8]) -> io::Result<()> + Send + Sync>;
 
 #[derive(Default)]
 enum StdioPipeInner {
   #[default]
   Inherit,
-  File(StdFile),
+  File(StdFile, Option<StdioWriter>),
 }
 
 impl Clone for StdioPipe {
@@ -398,8 +407,8 @@ impl Clone for StdioPipe {
       StdioPipeInner::Inherit => Self {
         pipe: StdioPipeInner::Inherit,
       },
-      StdioPipeInner::File(pipe) => Self {
-        pipe: StdioPipeInner::File(pipe.try_clone().unwrap()),
+      StdioPipeInner::File(pipe, writer) => Self {
+        pipe: StdioPipeInner::File(pipe.try_clone().unwrap(), writer.clone()),
       },
     }
   }
@@ -573,7 +582,8 @@ pub struct WinTtyState {
 
 #[derive(Clone)]
 enum StdFileResourceKind {
-  File,
+  File(Option<PathBuf>),
+  Output(StdioWriter),
   // For stdout and stderr, we sometimes instead use std::io::stdout() directly,
   // because we get some Windows specific functionality for free by using Rust
   // std's wrappers. So we take a bit of a complexity hit in order to not
@@ -596,7 +606,6 @@ pub struct StdFileResourceInner {
   // to occur at a time
   cell_async_task_queue: Rc<TaskQueue>,
   handle: ResourceHandleFd,
-  maybe_path: Option<PathBuf>,
   maybe_resolved_path: Option<PathBuf>,
 }
 
@@ -622,7 +631,7 @@ impl Drop for StdFileResourceInner {
           }
         }
       }
-      StdFileResourceKind::File => {
+      StdFileResourceKind::File(_) | StdFileResourceKind::Output(_) => {
         // Regular files close normally via Drop
       }
     }
@@ -688,14 +697,17 @@ where
 
 impl StdFileResourceInner {
   pub fn file(fs_file: StdFile, maybe_path: Option<PathBuf>) -> Self {
-    StdFileResourceInner::new(StdFileResourceKind::File, fs_file, maybe_path)
+    Self::new(StdFileResourceKind::File(maybe_path), fs_file)
   }
 
-  fn new(
-    kind: StdFileResourceKind,
-    fs_file: StdFile,
-    maybe_path: Option<PathBuf>,
-  ) -> Self {
+  fn pipe(file: StdFile, writer: Option<StdioWriter>) -> Self {
+    match writer {
+      Some(write) => Self::new(StdFileResourceKind::Output(write), file),
+      None => Self::file(file, None),
+    }
+  }
+
+  fn new(kind: StdFileResourceKind, fs_file: StdFile) -> Self {
     // We know this will be an fd
     let handle = ResourceHandle::from_fd_like(&fs_file).as_fd_like().unwrap();
     StdFileResourceInner {
@@ -703,7 +715,6 @@ impl StdFileResourceInner {
       handle,
       cell: RefCell::new(Some(fs_file)),
       cell_async_task_queue: Default::default(),
-      maybe_path,
       maybe_resolved_path: None,
     }
   }
@@ -940,7 +951,10 @@ impl StdFileResourceInner {
 #[async_trait::async_trait(?Send)]
 impl crate::fs::File for StdFileResourceInner {
   fn maybe_path(&self) -> Option<&Path> {
-    self.maybe_path.as_deref()
+    match &self.kind {
+      StdFileResourceKind::File(path) => path.as_deref(),
+      _ => None,
+    }
   }
 
   fn maybe_resolved_path(&self) -> Option<&Path> {
@@ -955,7 +969,13 @@ impl crate::fs::File for StdFileResourceInner {
     // that we get solved for free by using Rust's stdio wrappers (see
     // std/src/sys/windows/stdio.rs in Rust's source code).
     match self.kind {
-      StdFileResourceKind::File => self.with_sync(|file| Ok(file.write(buf)?)),
+      StdFileResourceKind::Output(ref write) => {
+        write(buf)?;
+        Ok(buf.len())
+      }
+      StdFileResourceKind::File(_) => {
+        self.with_sync(|file| Ok(file.write(buf)?))
+      }
       StdFileResourceKind::Stdin(_) => {
         Err(Into::<std::io::Error>::into(ErrorKind::Unsupported).into())
       }
@@ -978,7 +998,9 @@ impl crate::fs::File for StdFileResourceInner {
 
   fn read_sync(self: Rc<Self>, buf: &mut [u8]) -> FsResult<usize> {
     match self.kind {
-      StdFileResourceKind::File => self.with_sync(|file| Ok(file.read(buf)?)),
+      StdFileResourceKind::File(_) | StdFileResourceKind::Output(_) => {
+        self.with_sync(|file| Ok(file.read(buf)?))
+      }
       StdFileResourceKind::Stdin(_) => {
         // Stdin may be set to non-blocking mode by Node's process.stdin
         // (via uv_pipe_open/uv_tty_init which set O_NONBLOCK on the fd).
@@ -1007,7 +1029,8 @@ impl crate::fs::File for StdFileResourceInner {
 
   fn write_all_sync(self: Rc<Self>, buf: &[u8]) -> FsResult<()> {
     match self.kind {
-      StdFileResourceKind::File => {
+      StdFileResourceKind::Output(ref write) => Ok(write(buf)?),
+      StdFileResourceKind::File(_) => {
         self.with_sync(|file| Ok(file.write_all(buf)?))
       }
       StdFileResourceKind::Stdin(_) => {
@@ -1031,7 +1054,8 @@ impl crate::fs::File for StdFileResourceInner {
   }
   async fn write_all(self: Rc<Self>, buf: BufView) -> FsResult<()> {
     match self.kind {
-      StdFileResourceKind::File => {
+      StdFileResourceKind::Output(ref write) => Ok(write(&buf)?),
+      StdFileResourceKind::File(_) => {
         self
           .with_inner_blocking_task(move |file| Ok(file.write_all(&buf)?))
           .await
@@ -1069,7 +1093,13 @@ impl crate::fs::File for StdFileResourceInner {
     view: BufView,
   ) -> FsResult<deno_core::WriteOutcome> {
     match self.kind {
-      StdFileResourceKind::File => {
+      StdFileResourceKind::Output(ref write) => {
+        write(&view)?;
+        Ok(deno_core::WriteOutcome::Full {
+          nwritten: view.len(),
+        })
+      }
+      StdFileResourceKind::File(_) => {
         self
           .with_inner_blocking_task(|file| {
             let nwritten = file.write(&view)?;
@@ -1107,7 +1137,9 @@ impl crate::fs::File for StdFileResourceInner {
 
   fn read_all_sync(self: Rc<Self>) -> FsResult<Cow<'static, [u8]>> {
     match self.kind {
-      StdFileResourceKind::File | StdFileResourceKind::Stdin(_) => {
+      StdFileResourceKind::File(_)
+      | StdFileResourceKind::Output(_)
+      | StdFileResourceKind::Stdin(_) => {
         let mut buf = Vec::new();
         self.with_sync(|file| Ok(file.read_to_end(&mut buf)?))?;
         Ok(Cow::Owned(buf))
@@ -1119,7 +1151,9 @@ impl crate::fs::File for StdFileResourceInner {
   }
   async fn read_all_async(self: Rc<Self>) -> FsResult<Cow<'static, [u8]>> {
     match self.kind {
-      StdFileResourceKind::File | StdFileResourceKind::Stdin(_) => {
+      StdFileResourceKind::File(_)
+      | StdFileResourceKind::Output(_)
+      | StdFileResourceKind::Stdin(_) => {
         self
           .with_inner_blocking_task(|file| {
             let mut buf = Vec::new();
@@ -1467,7 +1501,6 @@ impl crate::fs::File for StdFileResourceInner {
         cell: RefCell::new(Some(inner.try_clone()?)),
         cell_async_task_queue: Default::default(),
         handle: self.handle,
-        maybe_path: self.maybe_path.clone(),
         maybe_resolved_path: self.maybe_resolved_path.clone(),
       })),
       None => Err(FsError::FileBusy),
@@ -1476,10 +1509,11 @@ impl crate::fs::File for StdFileResourceInner {
 
   fn as_stdio(self: Rc<Self>) -> FsResult<StdStdio> {
     match self.kind {
-      StdFileResourceKind::File => self.with_sync(|file| {
-        let file = file.try_clone()?;
-        Ok(file.into())
-      }),
+      StdFileResourceKind::File(_) | StdFileResourceKind::Output(_) => self
+        .with_sync(|file| {
+          let file = file.try_clone()?;
+          Ok(file.into())
+        }),
       _ => Ok(StdStdio::inherit()),
     }
   }

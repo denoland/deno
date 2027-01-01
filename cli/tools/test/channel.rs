@@ -31,7 +31,6 @@ use super::TestEvent;
 /// 8-byte sync marker that is unlikely to appear in normal output. Equivalent
 /// to the string `"\u{200B}\0\u{200B}\0"`.
 const SYNC_MARKER: &[u8; 8] = &[226, 128, 139, 0, 226, 128, 139, 0];
-const HALF_SYNC_MARKER: &[u8; 4] = &[226, 128, 139, 0];
 
 const BUFFER_SIZE: usize = 4096;
 
@@ -104,42 +103,24 @@ impl TestEventReceiver {
   }
 }
 
-struct TestStream {
-  id: usize,
+struct TestStream<F> {
   read_opt: Option<AsyncPipeRead>,
-  sender: UnboundedSender<(usize, TestEvent)>,
+  send_output: F,
 }
 
-impl TestStream {
-  fn new(
-    id: usize,
-    pipe_reader: PipeRead,
-    sender: UnboundedSender<(usize, TestEvent)>,
-  ) -> std::io::Result<Self> {
+impl<F: FnMut(Vec<u8>, bool) -> bool> TestStream<F> {
+  fn new(pipe_reader: PipeRead, send_output: F) -> std::io::Result<Self> {
     // This may fail if the tokio runtime is shutting down
     let read_opt = Some(pipe_reader.into_async()?);
     Ok(Self {
-      id,
       read_opt,
-      sender,
+      send_output,
     })
   }
 
-  /// Send a buffer to the test event channel. If the channel no longer exists, shut down the stream
-  /// because we can't do anything.
-  #[must_use = "If this returns false, don't keep reading because we cannot send"]
-  fn send(&mut self, buffer: Vec<u8>) -> bool {
-    if buffer.is_empty() {
-      true
-    } else if self
-      .sender
-      .send((self.id, TestEvent::Output(buffer)))
-      .is_err()
-    {
+  fn send(&mut self, buffer: Vec<u8>, finish: bool) {
+    if (!buffer.is_empty() || finish) && !(self.send_output)(buffer, finish) {
       self.read_opt.take();
-      false
-    } else {
-      true
     }
   }
 
@@ -153,8 +134,7 @@ impl TestStream {
     poll_fn(|cx| self.poll_pipe(cx))
   }
 
-  /// Attempt to read from a given stream, pushing all of the data in it into the given
-  /// [`UnboundedSender`] before returning.
+  /// Forward one chunk of output from the pipe.
   fn poll_pipe(&mut self, cx: &mut std::task::Context) -> Poll<()> {
     let mut buffer = [0_u8; BUFFER_SIZE];
     let mut buf = ReadBuf::new(&mut buffer);
@@ -174,12 +154,12 @@ impl TestStream {
           self.read_opt.take();
         } else {
           // Attempt to send the buffer, marking as not alive if the channel is closed
-          _ = self.send(buf);
+          self.send(buf, false);
         }
       }
       Err(_) => {
         // Stream errored, so just return and mark this stream as not alive.
-        _ = self.send(buf.filled().to_vec());
+        self.send(buf.filled().to_vec(), false);
         self.read_opt.take();
       }
     }
@@ -187,7 +167,7 @@ impl TestStream {
   }
 
   /// Read and "block" until the sync markers have been read.
-  async fn read_until_sync_marker(&mut self) {
+  async fn read_until_sync_marker(&mut self, finish: bool) {
     let Some(file) = &mut self.read_opt else {
       return;
     };
@@ -201,35 +181,19 @@ impl TestStream {
           return;
         }
         Ok(read) => {
-          flush.extend(&buffer[0..read]);
-
-          // "ends_with" is cheaper, so check that first
-          if flush.ends_with(HALF_SYNC_MARKER) {
-            // We might have read the full sync marker.
-            if flush.ends_with(SYNC_MARKER) {
-              flush.truncate(flush.len() - SYNC_MARKER.len());
-            } else {
-              flush.truncate(flush.len() - HALF_SYNC_MARKER.len());
-            }
-            // Try to send our flushed buffer. If the channel is closed, this stream will
-            // be marked as not alive.
-            _ = self.send(flush);
-            return;
-          }
-
-          // If we don't end with the marker, then we need to search the bytes we read plus four bytes
-          // from before. There's still a possibility that the marker could be split because of a pipe
-          // buffer that fills up, forcing the flush to be written across two writes and interleaving
-          // data between, but that's a risk we take with this sync marker approach.
-          let start =
-            (flush.len() - read).saturating_sub(HALF_SYNC_MARKER.len());
+          // A read may split the marker or include output written after it.
+          let start = flush.len().saturating_sub(SYNC_MARKER.len() - 1);
+          flush.extend_from_slice(&buffer[..read]);
           if let Some(offset) =
-            memchr::memmem::find(&flush[start..], HALF_SYNC_MARKER)
+            memchr::memmem::find(&flush[start..], SYNC_MARKER)
           {
-            flush.truncate(offset);
-            // Try to send our flushed buffer. If the channel is closed, this stream will
-            // be marked as not alive.
-            _ = self.send(flush);
+            let marker = start + offset;
+            let rest = flush.split_off(marker + SYNC_MARKER.len());
+            flush.truncate(marker);
+            self.send(flush, finish);
+            if self.is_alive() && !rest.is_empty() {
+              self.send(rest, false);
+            }
             return;
           }
         }
@@ -248,14 +212,31 @@ pub struct TestEventSenderFactory {
 impl TestEventSenderFactory {
   /// Create a [`TestEventWorkerSender`], along with a stdout/stderr stream.
   pub fn worker(&self) -> TestEventWorkerSender {
+    self.worker_with_output(|id| {
+      std::array::from_fn(|_| {
+        let sender = self.sender.clone();
+        move |buffer, _| sender.send((id, TestEvent::Output(buffer))).is_ok()
+      })
+    })
+  }
+
+  /// Each output sink receives bytes and an end-of-output flag, and returns
+  /// false if its receiver has gone away.
+  pub fn worker_with_output<F>(
+    &self,
+    output: impl FnOnce(usize) -> [F; 2],
+  ) -> TestEventWorkerSender
+  where
+    F: FnMut(Vec<u8>, bool) -> bool + Send + 'static,
+  {
     let id = self.worker_id.fetch_add(1, Ordering::AcqRel);
     let (stdout_reader, stdout_writer) = pipe().unwrap();
     let (stderr_reader, stderr_writer) = pipe().unwrap();
     let (sync_sender, mut sync_receiver) =
-      tokio::sync::mpsc::unbounded_channel::<(SendMutex, SendMutex)>();
+      tokio::sync::mpsc::unbounded_channel::<(SendMutex, SendMutex, bool)>();
     let stdout = stdout_writer.try_clone().unwrap();
     let stderr = stderr_writer.try_clone().unwrap();
-    let sender = self.sender.clone();
+    let [send_stdout, send_stderr] = output(id);
 
     // Each worker spawns its own output monitoring and serialization task. This task will
     // poll the stdout/stderr streams and interleave that data with `TestEvents` generated
@@ -274,9 +255,8 @@ impl TestEventSenderFactory {
         .build()
         .unwrap();
       runtime.block_on(tokio::task::unconstrained(async move {
-        let mut test_stdout =
-          TestStream::new(id, stdout_reader, sender.clone())?;
-        let mut test_stderr = TestStream::new(id, stderr_reader, sender)?;
+        let mut test_stdout = TestStream::new(stdout_reader, send_stdout)?;
+        let mut test_stderr = TestStream::new(stderr_reader, send_stderr)?;
 
         // This ensures that the stdout and stderr streams in the select! loop below cannot starve each
         // other.
@@ -298,14 +278,14 @@ impl TestEventSenderFactory {
                 // If the channel closed, we assume that all important data from the streams was synced,
                 // so we just end this task immediately.
                 None => { break },
-                Some((mutex1, mutex2)) => {
+                Some((mutex1, mutex2, finish)) => {
                   // Two phase lock: mutex1 indicates that we are done our general read phase and are ready for
                   // the sync phase. mutex2 indicates that we have completed the sync phase. This prevents deadlock
                   // when the pipe is too full to accept the sync marker.
                   drop(mutex1);
                   for stream in [&mut test_stdout, &mut test_stderr] {
                     if stream.is_alive() {
-                      stream.read_until_sync_marker().await;
+                      stream.read_until_sync_marker(finish).await;
                     }
                   }
                   drop(mutex2);
@@ -390,7 +370,7 @@ pub struct TestEventWorkerSender {
 pub struct TestEventSender {
   pub id: usize,
   sender: UnboundedSender<(usize, TestEvent)>,
-  sync_sender: UnboundedSender<(SendMutex, SendMutex)>,
+  sync_sender: UnboundedSender<(SendMutex, SendMutex, bool)>,
   stdout_writer: PipeWrite,
   stderr_writer: PipeWrite,
 }
@@ -408,6 +388,15 @@ impl TestEventSender {
   /// Ensure that all output has been fully flushed by writing a sync marker into the
   /// stdout and stderr streams and waiting for it on the other side.
   pub fn flush(&mut self) -> Result<(), ChannelClosedError> {
+    self.sync_output(false)
+  }
+
+  /// Flush and finish any partial output held by the stream sinks.
+  pub fn finish_output(&mut self) -> Result<(), ChannelClosedError> {
+    self.sync_output(true)
+  }
+
+  fn sync_output(&mut self, finish: bool) -> Result<(), ChannelClosedError> {
     // Two phase lock: mutex1 indicates that we are done our general read phase and are ready for
     // the sync phase. mutex2 indicates that we have completed the sync phase. This prevents deadlock
     // when the pipe is too full to accept the sync marker.
@@ -415,9 +404,11 @@ impl TestEventSender {
     mutex1.lock();
     let mutex2 = parking_lot::RawMutex::INIT;
     mutex2.lock();
-    self
-      .sync_sender
-      .send((SendMutex(&mutex1 as _), SendMutex(&mutex2 as _)))?;
+    self.sync_sender.send((
+      SendMutex(&mutex1 as _),
+      SendMutex(&mutex2 as _),
+      finish,
+    ))?;
     if !mutex1.try_lock_for(Duration::from_secs(30)) {
       panic!(
         "Test flush deadlock 1, sender closed = {}",
@@ -445,6 +436,33 @@ mod tests {
 
   use super::*;
   use crate::tools::test::TestResult;
+
+  #[tokio::test]
+  async fn split_sync_marker() {
+    test_util::timeout!(60);
+    for split in 0..SYNC_MARKER.len() {
+      let (reader, mut writer) = pipe().unwrap();
+      let mut output = Vec::new();
+      let mut stream = TestStream::new(reader, |bytes, _| {
+        output.extend(bytes);
+        true
+      })
+      .unwrap();
+      let mut data = vec![b'x'; BUFFER_SIZE - split];
+      data.extend_from_slice(SYNC_MARKER);
+      data.extend_from_slice(b"after");
+      let write = spawn_blocking(move || writer.write_all(&data).unwrap());
+
+      stream.read_until_sync_marker(false).await;
+      while stream.is_alive() {
+        stream.pipe().await;
+      }
+      write.await.unwrap();
+      let mut expected = vec![b'x'; BUFFER_SIZE - split];
+      expected.extend_from_slice(b"after");
+      assert_eq!(output, expected);
+    }
+  }
 
   /// Test that output is correctly interleaved with messages.
   #[tokio::test]

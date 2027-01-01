@@ -522,10 +522,18 @@ class PubSocket {
   async send(frames) {
     const dead = [];
     for (const conn of this.conns) {
+      // A stalled subscriber must not hold up completion of the entire cell.
+      const timeout = setTimeout(() => {
+        try {
+          conn.close();
+        } catch { /**/ }
+      }, 30_000);
       try {
         await sendFrames(conn, frames);
       } catch {
         dead.push(conn);
+      } finally {
+        clearTimeout(timeout);
       }
     }
     for (const conn of dead) this.conns.delete(conn);
