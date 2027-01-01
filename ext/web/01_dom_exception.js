@@ -129,11 +129,14 @@ class DOMException {
 
     let name;
     if (options !== null && typeof options === "object") {
-      name = webidl.converters.DOMString(
-        options.name,
-        "Failed to construct 'DOMException'",
-        "Argument 2",
-      );
+      const optionsName = options.name;
+      name = optionsName === undefined
+        ? "Error"
+        : webidl.converters.DOMString(
+          optionsName,
+          "Failed to construct 'DOMException'",
+          "Argument 2",
+        );
       if (ReflectHas(options, "cause")) {
         ObjectDefineProperty(error, "cause", {
           __proto__: null,
