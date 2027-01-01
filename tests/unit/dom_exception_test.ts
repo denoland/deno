@@ -109,3 +109,53 @@ Deno.test(function quotaExceededErrorHasStack() {
   assert(typeof e.stack === "string");
   assertStringIncludes(e.stack, "QuotaExceededError");
 });
+
+Deno.test(function domExceptionOptionsObjectDefaultName() {
+  const e1 = new DOMException("m", {} as unknown as string);
+  assertEquals(e1.name, "Error");
+  assertEquals(e1.message, "m");
+  assertEquals(e1.code, 0);
+  assertEquals("cause" in e1, false);
+
+  const e2 = new DOMException("m", { cause: 7 } as unknown as string);
+  assertEquals(e2.name, "Error");
+  assertEquals(e2.code, 0);
+  assertEquals(e2.cause, 7);
+
+  const e3 = new DOMException(
+    "m",
+    { name: undefined, cause: 7 } as unknown as string,
+  );
+  assertEquals(e3.name, "Error");
+  assertEquals(e3.code, 0);
+  assertEquals(e3.cause, 7);
+
+  const e4 = new DOMException(
+    "m",
+    { name: "AbortError", cause: 7 } as unknown as string,
+  );
+  assertEquals(e4.name, "AbortError");
+  assertEquals(e4.code, 20);
+  assertEquals(e4.cause, 7);
+
+  const e5 = new DOMException("m", { name: null } as unknown as string);
+  assertEquals(e5.name, "null");
+  assertEquals(e5.code, 0);
+
+  const e6 = new DOMException("m", { name: "" } as unknown as string);
+  assertEquals(e6.name, "");
+  assertEquals(e6.code, 0);
+
+  let nameGetterCalls = 0;
+  const e7 = new DOMException(
+    "m",
+    {
+      get name() {
+        nameGetterCalls++;
+        return undefined;
+      },
+    } as unknown as string,
+  );
+  assertEquals(nameGetterCalls, 1);
+  assertEquals(e7.name, "Error");
+});
