@@ -526,6 +526,66 @@ async fn jupyter_kernel_info() -> Result<()> {
 }
 
 #[test]
+async fn jupyter_capture_stdio() -> Result<()> {
+  let (_ctx, client, _process) = setup().await;
+  let request = client
+    .send(
+      Shell,
+      "execute_request",
+      json!({
+        "code": r#"
+          const enc = new TextEncoder();
+          const out = enc.encode("hello 🦕");
+          const { writeSync } = await import("node:fs");
+          writeSync(1, out.subarray(0, 8));
+          console.error("note");
+          await Deno.stderr.write(enc.encode("warning\n"));
+          Deno.stdout.writeSync(out.subarray(8));
+          await Deno.jupyter.display({ "text/plain": "mid" }, { raw: true });
+          console.log("!");
+          void await new Deno.Command(Deno.execPath(), {
+            args: ["eval", "console.log('child')"],
+            stdout: "inherit",
+          }).output();
+        "#,
+      }),
+    )
+    .await?;
+  let reply = client.recv(Shell).await?;
+  assert_eq!(reply.content["status"], "ok");
+
+  let mut displayed = false;
+  let mut combined = String::new();
+  let mut stdout = String::new();
+  let mut stderr = String::new();
+  loop {
+    let msg = client.recv(IoPub).await?;
+    assert_eq!(msg.parent_header, request.header.to_json());
+    if msg.content["execution_state"] == "idle" {
+      break;
+    }
+    if msg.header.msg_type == "display_data" {
+      assert_eq!(stdout, "hello 🦕");
+      displayed = true;
+    }
+    if msg.header.msg_type == "stream" {
+      let text = msg.content["text"].as_str().unwrap();
+      combined.push_str(text);
+      match msg.content["name"].as_str().unwrap() {
+        "stdout" => stdout.push_str(text),
+        "stderr" => stderr.push_str(text),
+        name => panic!("unexpected stream: {name}"),
+      }
+    }
+  }
+  assert!(displayed);
+  assert_eq!(combined, "hello note\nwarning\n🦕!\nchild\n");
+  assert_eq!(stdout, "hello 🦕!\nchild\n");
+  assert_eq!(stderr, "note\nwarning\n");
+  Ok(())
+}
+
+#[test]
 async fn jupyter_execute_request() -> Result<()> {
   let (_ctx, client, _process) = setup().await;
   let request = client

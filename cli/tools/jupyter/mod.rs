@@ -1,5 +1,6 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use deno_core::anyhow::Context;
@@ -7,11 +8,13 @@ use deno_core::anyhow::anyhow;
 use deno_core::anyhow::bail;
 use deno_core::error::AnyError;
 use deno_core::located_script_name;
+use deno_core::parking_lot::Mutex;
 use deno_core::serde_json;
 use deno_core::url::Url;
 use deno_core::v8;
 use deno_path_util::resolve_url_or_path;
 use deno_runtime::WorkerExecutionMode;
+use deno_runtime::deno_io::PipeWrite;
 use deno_runtime::deno_io::Stdio;
 use deno_runtime::deno_io::StdioPipe;
 use deno_runtime::deno_permissions::PermissionsContainer;
@@ -32,11 +35,63 @@ use crate::ops::jupyter::KernelIopubReceiver;
 use crate::ops::jupyter::KernelIsolateHandle;
 use crate::ops::jupyter::KernelReplSender;
 use crate::ops::jupyter::PendingInputRequest;
+use crate::ops::jupyter::ReplIopubSender;
 use crate::tools::repl;
+use crate::tools::test::TestEventSender;
 use crate::tools::test::TestEventWorkerSender;
 use crate::tools::test::create_single_test_event_channel;
+use crate::tools::test::create_test_event_channel;
 
 mod install;
+
+#[derive(Clone)]
+struct NotebookStream {
+  name: &'static str,
+  tx: mpsc::UnboundedSender<IopubMessage>,
+  decoder: Arc<Mutex<encoding_rs::Decoder>>,
+}
+
+impl NotebookStream {
+  fn into_pipe(self, pipe: PipeWrite) -> StdioPipe {
+    StdioPipe::file_with_writer(pipe, move |bytes| {
+      if self.send(bytes, false) {
+        Ok(())
+      } else {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+      }
+    })
+  }
+
+  fn send(&self, mut bytes: &[u8], finish: bool) -> bool {
+    const MAX_CHUNK: usize = 64 * 1024;
+    let mut decoder = self.decoder.lock();
+    let capacity = decoder
+      .max_utf8_buffer_length(bytes.len())
+      .unwrap_or(MAX_CHUNK);
+    let mut text = String::with_capacity(capacity.min(MAX_CHUNK));
+    loop {
+      let (result, read, _) =
+        decoder.decode_to_string(bytes, &mut text, finish);
+      if !text.is_empty()
+        && self
+          .tx
+          .send(IopubMessage::stream(self.name, &text))
+          .is_err()
+      {
+        return false;
+      }
+      if result == encoding_rs::CoderResult::InputEmpty {
+        break;
+      }
+      bytes = &bytes[read..];
+      text.clear();
+    }
+    if finish {
+      *decoder = encoding_rs::UTF_8.new_decoder_without_bom_handling();
+    }
+    true
+  }
+}
 
 pub async fn kernel(
   flags: Arc<Flags>,
@@ -117,13 +172,25 @@ pub async fn kernel(
 
   let repl_thread = std::thread::spawn(move || {
     let fut = async move {
-      let (worker, test_event_receiver) = create_single_test_event_channel();
+      let streams = ["stdout", "stderr"].map(|name| NotebookStream {
+        name,
+        tx: repl_iopub_tx.clone(),
+        decoder: Arc::new(Mutex::new(
+          encoding_rs::UTF_8.new_decoder_without_bom_handling(),
+        )),
+      });
+      let (factory, test_event_receiver) = create_test_event_channel();
       let TestEventWorkerSender {
         sender: test_event_sender,
         stdout,
         stderr,
-      } = worker;
+      } = factory.worker_with_output(|_| {
+        streams.clone().map(|stream| {
+          move |bytes: Vec<u8>, finish| stream.send(&bytes, finish)
+        })
+      });
 
+      let [out, err] = streams;
       let mut worker = repl_worker_factory
         .create_custom_worker(
           WorkerExecutionMode::Jupyter,
@@ -137,8 +204,8 @@ pub async fn kernel(
           ],
           Stdio {
             stdin: StdioPipe::inherit(),
-            stdout: StdioPipe::file(stdout),
-            stderr: StdioPipe::file(stderr),
+            stdout: out.into_pipe(stdout),
+            stderr: err.into_pipe(stderr),
           },
           None,
         )
@@ -233,7 +300,7 @@ pub async fn kernel(
     let mut op_state = op_state_rc.borrow_mut();
     op_state.put(KernelReplSender { tx: repl_req_tx });
     op_state.put(KernelIopubReceiver {
-      rx: tokio::sync::Mutex::new(iopub_rx),
+      rx: Rc::new(tokio::sync::Mutex::new(iopub_rx)),
     });
     op_state.put(KernelInputState {
       rx: tokio::sync::Mutex::new(input_rx),
@@ -252,6 +319,7 @@ pub async fn kernel(
   )?;
   let mut kernel_main = kernel_worker.into_main_worker();
   kernel_main.run_event_loop(false).await?;
+  drop(kernel_main);
 
   // Wait for the REPL thread to finish.
   match repl_thread.join() {
@@ -273,6 +341,22 @@ struct JupyterReplSession {
 }
 
 impl JupyterReplSession {
+  async fn flush_output(&mut self) -> Result<(), AnyError> {
+    let (tx, rx) = oneshot::channel();
+    {
+      let state = self.repl_session.worker.js_runtime.op_state();
+      let mut state = state.borrow_mut();
+      state.borrow_mut::<TestEventSender>().finish_output()?;
+      state
+        .borrow::<ReplIopubSender>()
+        .tx
+        .send(IopubMessage::Flush(tx))?;
+    }
+    // Wait for the publisher before the kernel changes the parent cell.
+    rx.await?;
+    Ok(())
+  }
+
   async fn start(&mut self) {
     let mut poll_worker = true;
     loop {
@@ -310,6 +394,7 @@ impl JupyterReplSession {
           .repl_session
           .evaluate_line_with_object_wrapping(&line)
           .await;
+        self.flush_output().await?;
         let json = result.ok().and_then(|r| serde_json::to_value(r.value).ok());
         let _ = resp_tx.send(json);
       }
@@ -350,6 +435,7 @@ impl JupyterReplSession {
           .repl_session
           .call_function_on_args(function_declaration, &args)
           .await;
+        self.flush_output().await?;
         let _ = resp_tx
           .send(result.map(|r| serde_json::to_value(r).unwrap_or_default()));
       }
@@ -372,6 +458,7 @@ impl JupyterReplSession {
             })),
           )
           .await;
+        self.flush_output().await?;
         let json: Option<serde_json::Value> =
           serde_json::from_value(response).ok();
         let _ = resp_tx.send(json);

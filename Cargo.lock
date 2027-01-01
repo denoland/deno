@@ -2083,6 +2083,7 @@ dependencies = [
  "dprint-plugin-jupyter",
  "dprint-plugin-markdown",
  "dprint-plugin-typescript",
+ "encoding_rs",
  "esbuild_client",
  "eszip",
  "faster-hex",

@@ -12,14 +12,32 @@ use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
 use crate::cdp;
+use crate::tools::test::TestEventSender;
 
 // ------------------------------------------------------------------
 // Shared data types
 // ------------------------------------------------------------------
 
 /// An iopub message produced by the REPL thread to be published by the kernel.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct IopubMessage {
+#[derive(Debug)]
+pub enum IopubMessage {
+  Publish(IopubPayload),
+  Flush(oneshot::Sender<()>),
+}
+
+impl IopubMessage {
+  pub fn stream(name: &str, text: &str) -> Self {
+    Self::Publish(IopubPayload {
+      msg_type: format!("stream_{name}"),
+      content: serde_json::json!({ "name": name, "text": text }),
+      metadata: serde_json::Value::Object(Default::default()),
+      buffers: vec![],
+    })
+  }
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct IopubPayload {
   pub msg_type: String,
   pub content: serde_json::Value,
   pub metadata: serde_json::Value,
@@ -63,7 +81,7 @@ pub struct KernelReplSender {
 }
 
 pub struct KernelIopubReceiver {
-  pub rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<IopubMessage>>,
+  pub rx: Rc<tokio::sync::Mutex<mpsc::UnboundedReceiver<IopubMessage>>>,
 }
 
 pub struct KernelIsolateHandle {
@@ -308,18 +326,17 @@ pub fn op_jupyter_repl_cancel_interrupt(state: &mut OpState) {
 #[serde]
 pub async fn op_jupyter_recv_iopub(
   state: Rc<RefCell<OpState>>,
-) -> Result<Option<IopubMessage>, JsErrorBox> {
-  let rx_ref = {
-    let s = state.borrow();
-    // SAFETY: We only call this from one JS async context at a time.
-    let recv = s.borrow::<KernelIopubReceiver>();
-    // We need a pointer trick since we can't hold the borrow across await.
-    recv as *const KernelIopubReceiver as usize
-  };
-  // SAFETY: The KernelIopubReceiver lives as long as op_state.
-  let rx = unsafe { &*(rx_ref as *const KernelIopubReceiver) };
-  let mut guard = rx.rx.lock().await;
-  Ok(guard.recv().await)
+) -> Result<Option<IopubPayload>, JsErrorBox> {
+  let rx = state.borrow().borrow::<KernelIopubReceiver>().rx.clone();
+  let mut guard = rx.lock().await;
+  while let Some(msg) = guard.recv().await {
+    match msg {
+      IopubMessage::Publish(payload) => return Ok(Some(payload)),
+      // The JS drainer requests the next message after publishing the last.
+      IopubMessage::Flush(done) => _ = done.send(()),
+    }
+  }
+  Ok(None)
 }
 
 /// Awaits the next REPL-originated input_request. Returns `{ prompt, password }`
@@ -432,30 +449,22 @@ pub fn op_jupyter_broadcast(
   #[serde] metadata: serde_json::Value,
   #[serde] buffers: Vec<deno_core::JsBuffer>,
 ) -> Result<(), JupyterBroadcastError> {
+  _ = state.borrow_mut::<TestEventSender>().flush();
   let sender = state.borrow::<ReplIopubSender>();
-  sender.tx.send(IopubMessage {
+  sender.tx.send(IopubMessage::Publish(IopubPayload {
     msg_type: message_type,
     content,
     metadata,
     buffers: buffers.into_iter().map(|b| b.to_vec()).collect(),
-  })?;
+  }))?;
   Ok(())
 }
 
 #[op2(fast)]
 pub fn op_print(state: &mut OpState, #[string] msg: &str, is_err: bool) {
   let sender = state.borrow::<ReplIopubSender>();
-  let msg_type = if is_err {
-    "stream_stderr"
-  } else {
-    "stream_stdout"
-  };
-  let _ = sender.tx.send(IopubMessage {
-    msg_type: msg_type.into(),
-    content: serde_json::json!({ "name": if is_err { "stderr" } else { "stdout" }, "text": msg }),
-    metadata: serde_json::Value::Object(Default::default()),
-    buffers: vec![],
-  });
+  let name = if is_err { "stderr" } else { "stdout" };
+  let _ = sender.tx.send(IopubMessage::stream(name, msg));
 }
 
 #[op2]
