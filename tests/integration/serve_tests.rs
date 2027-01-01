@@ -407,3 +407,66 @@ async fn deno_run_serve_with_duplicate_env_addr() {
   child.kill().unwrap();
   child.wait().unwrap();
 }
+
+#[test]
+async fn deno_serve_requires_host_header_on_http11() {
+  use tokio::io::AsyncReadExt;
+  use tokio::io::AsyncWriteExt;
+  use tokio::net::TcpStream;
+
+  let mut child = util::deno_cmd()
+    .current_dir(util::testdata_path())
+    .arg("run")
+    .arg("--allow-net")
+    .arg("./serve/run_serve.ts")
+    .env("DENO_SERVE_ADDRESS", "tcp:127.0.0.1:0")
+    .stderr_piped()
+    .spawn()
+    .unwrap();
+
+  let stderr = BufReader::new(child.stderr.as_mut().unwrap());
+  let msg = stderr.lines().next().unwrap().unwrap();
+
+  let port_regex = Regex::new(r"http:\/\/127\.0\.0\.1:(\d+)").unwrap();
+  let port = port_regex
+    .captures(&msg)
+    .unwrap()
+    .get(1)
+    .unwrap()
+    .as_str();
+
+  // HTTP/1.1 request WITHOUT Host header -> should get 400 Bad Request
+  let mut conn = TcpStream::connect(format!("127.0.0.1:{port}"))
+    .await
+    .unwrap();
+  conn.write_all(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n")
+    .await
+    .unwrap();
+  let mut response = String::new();
+  conn.read_to_string(&mut response).await.unwrap();
+  assert!(
+    response.contains("400"),
+    "Expected 400 Bad Request for missing Host header, got: {}",
+    response
+  );
+
+  // HTTP/1.1 request WITH Host header -> should get 200 OK
+  let mut conn = TcpStream::connect(format!("127.0.0.1:{port}"))
+    .await
+    .unwrap();
+  conn.write_all(
+    b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+  )
+  .await
+  .unwrap();
+  let mut response = String::new();
+  conn.read_to_string(&mut response).await.unwrap();
+  assert!(
+    response.contains("200"),
+    "Expected 200 OK for request with Host header, got: {}",
+    response
+  );
+
+  child.kill().unwrap();
+  child.wait().unwrap();
+}
