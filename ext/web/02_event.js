@@ -19,6 +19,7 @@ const {
   Error,
   FunctionPrototypeCall,
   JSONStringify,
+  MapPrototypeDelete,
   MapPrototypeGet,
   MapPrototypeSet,
   ObjectCreate,
@@ -1648,20 +1649,31 @@ function defineEventHandler(
         value = null;
       }
 
+      const existing = this[_eventHandlers]
+        ? MapPrototypeGet(this[_eventHandlers], name)
+        : undefined;
+      if (value === null) {
+        // HTML specification section 8.1.7.1: setting an event handler to
+        // null removes its event listener.
+        if (existing) {
+          MapPrototypeDelete(this[_eventHandlers], name);
+          this.removeEventListener(name, existing);
+        }
+        return;
+      }
+      if (existing) {
+        existing.handler = value;
+        return;
+      }
       if (!this[_eventHandlers]) {
         this[_eventHandlers] = new SafeMap();
       }
-      let handlerWrapper = MapPrototypeGet(this[_eventHandlers], name);
-      if (handlerWrapper) {
-        handlerWrapper.handler = value;
-      } else if (value !== null) {
-        handlerWrapper = makeWrappedHandler(
-          value,
-          isSpecialErrorEventHandler,
-        );
-        this.addEventListener(name, handlerWrapper);
-        init?.(this);
-      }
+      const handlerWrapper = makeWrappedHandler(
+        value,
+        isSpecialErrorEventHandler,
+      );
+      this.addEventListener(name, handlerWrapper);
+      init?.(this);
       MapPrototypeSet(this[_eventHandlers], name, handlerWrapper);
     },
     configurable: true,
