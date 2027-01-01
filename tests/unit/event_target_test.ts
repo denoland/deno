@@ -417,3 +417,42 @@ Deno.test(function eventTargetBrandChecking() {
     TypeError,
   );
 });
+
+Deno.test(function eventHandlerAttributeNullRemovesListener() {
+  const controller = new AbortController();
+  let called = 0;
+  controller.signal.onabort = () => {
+    called++;
+  };
+  controller.signal.onabort = null;
+  assertEquals(controller.signal.onabort, null);
+  controller.abort();
+  assertEquals(called, 0);
+});
+
+Deno.test(function eventHandlerAttributeCanBeReassignedAfterNull() {
+  const controller = new AbortController();
+  let called = 0;
+  controller.signal.onabort = () => {
+    called++;
+  };
+  controller.signal.onabort = null;
+  controller.signal.onabort = () => {
+    called += 10;
+  };
+  controller.abort();
+  assertEquals(called, 10);
+});
+
+Deno.test(function eventHandlerAttributeNonObjectTreatedAsNull() {
+  const controller = new AbortController();
+  let called = 0;
+  controller.signal.onabort = () => {
+    called++;
+  };
+  // @ts-expect-error non-object values are treated as null per Web IDL
+  controller.signal.onabort = 42;
+  assertEquals(controller.signal.onabort, null);
+  controller.abort();
+  assertEquals(called, 0);
+});

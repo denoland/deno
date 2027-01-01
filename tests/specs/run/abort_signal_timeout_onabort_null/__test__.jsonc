@@ -1,0 +1,9 @@
+{
+  "timeout": 10,
+  "tests": {
+    "clearing_onabort_unrefs_timer": {
+      "args": "run main.ts",
+      "output": "ok\n"
+    }
+  }
+}
