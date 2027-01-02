@@ -1,5 +1,5 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
-import { assert, assertEquals } from "./test_util.ts";
+import { assert, assertEquals, assertThrows } from "./test_util.ts";
 
 // Regression test: set/delete on a list with many entries that share a name
 // must run in linear time. A quadratic implementation would take many seconds
@@ -390,4 +390,46 @@ Deno.test(function urlSearchParamsInitUndefinedIsEmpty() {
 Deno.test(function urlSearchParamsInitNullIsStringified() {
   assertEquals(new URLSearchParams(null!).toString(), "null=");
   assertEquals(new URLSearchParams(null!).get("null"), "");
+});
+
+Deno.test(function urlSearchParamsBrandRejectsProxyAndObjectCreate() {
+  for (
+    const wrap of [
+      (value: URLSearchParams): URLSearchParams => new Proxy(value, {}),
+      (value: URLSearchParams): URLSearchParams => Object.create(value),
+    ]
+  ) {
+    const url = new URL("https://example.com/?a=1");
+    const params = url.searchParams;
+    const wrapped = wrap(params);
+    let converted = 0;
+    const spy = {
+      toString() {
+        converted++;
+        return "x";
+      },
+    };
+
+    assertThrows(
+      () => wrapped.append("b", spy as unknown as string),
+      TypeError,
+    );
+    assertThrows(() => wrapped.set("a", spy as unknown as string), TypeError);
+    assertThrows(() => wrapped.delete(spy as unknown as string), TypeError);
+    assertThrows(() => wrapped.sort(), TypeError);
+    assertThrows(() => wrapped.get("a"), TypeError);
+    assertThrows(() => wrapped.getAll("a"), TypeError);
+    assertThrows(() => wrapped.has("a"), TypeError);
+    assertThrows(() => void wrapped.size, TypeError);
+    assertThrows(() => wrapped.toString(), TypeError);
+    assertThrows(() => wrapped.entries(), TypeError);
+    assertThrows(() => wrapped.keys(), TypeError);
+    assertThrows(() => wrapped.values(), TypeError);
+    assertThrows(() => wrapped.forEach(() => {}), TypeError);
+
+    assertEquals(converted, 0);
+    assertEquals(params.toString(), "a=1");
+    assertEquals(url.search, "?a=1");
+    assertEquals(url.href, "https://example.com/?a=1");
+  }
 });

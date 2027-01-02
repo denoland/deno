@@ -88,7 +88,7 @@ class AbortSignal extends EventTarget {
     // iterables fall through to the sequence converter below.
     if (ArrayIsArray(signals)) {
       for (let i = 0; i < signals.length; i++) {
-        if (!ObjectPrototypeIsPrototypeOf(AbortSignalPrototype, signals[i])) {
+        if (!webidl.isBranded(signals[i], AbortSignalPrototype)) {
           const err = new TypeError(
             `signals[${i}] is not of type AbortSignal.`,
           );
@@ -322,8 +322,7 @@ class AbortSignal extends EventTarget {
     return inspect(
       createFilteredInspectProxy({
         object: this,
-        evaluate: ObjectPrototypeIsPrototypeOf(AbortSignalPrototype, this) &&
-          this[webidl.brand] === webidl.brand,
+        evaluate: webidl.isBranded(this, AbortSignalPrototype),
         keys: [
           "aborted",
           "reason",
@@ -360,9 +359,7 @@ class AbortController {
     return inspect(
       createFilteredInspectProxy({
         object: this,
-        evaluate:
-          ObjectPrototypeIsPrototypeOf(AbortControllerPrototype, this) &&
-          this[webidl.brand] === webidl.brand,
+        evaluate: webidl.isBranded(this, AbortControllerPrototype),
         keys: [
           "signal",
         ],

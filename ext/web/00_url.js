@@ -1191,6 +1191,7 @@ class URL {
 
   /** @return {URLSearchParams} */
   get searchParams() {
+    webidl.assertBranded(this, URLPrototype);
     if (this.#queryObject == null) {
       this.#queryObject = new URLSearchParams(this.search);
       this.#queryObject[_urlObject] = this;
