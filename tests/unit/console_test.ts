@@ -2363,6 +2363,36 @@ Deno.test(function inspectCompact() {
   );
 });
 
+Deno.test(function inspectDeep() {
+  const value = {
+    tree: { a: { b: { c: { d: { e: "hello" } } } } },
+    items: Array.from({ length: 101 }, (_, i) => i),
+    text: "x".repeat(10_001),
+  };
+  const defaults = {
+    colors: true,
+    depth: 20,
+    iterableLimit: 10_000,
+    strAbbreviateSize: 10_000_000,
+  };
+  assertEquals(Deno.inspect.deep(value), Deno.inspect(value, defaults));
+  assertEquals(
+    Deno.inspect.deep(value, { colors: false }),
+    Deno.inspect(value, { ...defaults, colors: false }),
+  );
+});
+
+Deno.test(function inspectDeepOverrides() {
+  const value = { tree: { a: { b: 1 } }, items: [1, 2, 3], text: "hello" };
+  const options = {
+    colors: false,
+    depth: 2,
+    iterableLimit: 1,
+    strAbbreviateSize: 3,
+  };
+  assertEquals(Deno.inspect.deep(value, options), Deno.inspect(value, options));
+});
+
 Deno.test(function inspectIterableLimit() {
   assertEquals(
     stripAnsiCode(Deno.inspect(["a", "b", "c"], { iterableLimit: 2 })),
