@@ -469,6 +469,17 @@ function inspect(
   return op_console_inspect(intrinsics, value, inspectOptions);
 }
 
+inspect.deep = function deep(value, options = EMPTY_OPTIONS) {
+  return inspect(value, {
+    __proto__: null,
+    colors: true,
+    depth: 20,
+    iterableLimit: 10_000,
+    strAbbreviateSize: 10_000_000,
+    ...options,
+  });
+};
+
 function cssToAnsi(css, prevCss = null) {
   return op_console_css_to_ansi(css, prevCss);
 }

@@ -4491,6 +4491,22 @@ declare namespace Deno {
    */
   export function inspect(value: unknown, options?: InspectOptions): string;
 
+  /** @category I/O */
+  export namespace inspect {
+    /** Like {@linkcode Deno.inspect}, with colors enabled, a depth of 20,
+     * an iterable limit of 10,000 and a string limit of 10,000,000 characters.
+     * Pass options to override these defaults.
+     *
+     * ```ts
+     * const tree = { a: { b: { c: { d: { e: "hello" } } } } };
+     * console.log(Deno.inspect.deep(tree, { colors: false }));
+     * ```
+     *
+     * @category I/O
+     */
+    export function deep(value: unknown, options?: InspectOptions): string;
+  }
+
   /** The name of a privileged feature which needs permission.
    *
    * @category Permissions
