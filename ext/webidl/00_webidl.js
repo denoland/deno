@@ -11,6 +11,7 @@ const { core, internals, primordials } = __bootstrap;
 const {
   isArrayBuffer,
   isDataView,
+  isProxy,
   isSharedArrayBuffer,
   isTypedArray,
 } = core;
@@ -1213,7 +1214,7 @@ function createRecordConverter(keyConverter, valueConverter) {
     }
     const result = { __proto__: null };
     // Fast path for common case (not a Proxy)
-    if (!core.isProxy(V)) {
+    if (!isProxy(V)) {
       for (const key in V) {
         if (!ObjectHasOwn(V, key)) {
           continue;
@@ -1272,9 +1273,20 @@ function invokeCallbackFunction(
 
 const brand = Symbol("[[webidl.brand]]");
 
+function isBranded(value, prototype) {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    !isProxy(value) &&
+    ObjectHasOwn(value, brand) &&
+    ObjectPrototypeIsPrototypeOf(prototype, value) &&
+    value[brand] === brand
+  );
+}
+
 function createInterfaceConverter(name, prototype) {
   return (V, prefix, context, _opts) => {
-    if (!ObjectPrototypeIsPrototypeOf(prototype, V) || V[brand] !== brand) {
+    if (!isBranded(V, prototype)) {
       throw makeException(
         TypeError,
         `is not of type ${name}`,
@@ -1294,9 +1306,7 @@ function createBranded(Type) {
 }
 
 function assertBranded(self, prototype, interfaceName) {
-  if (
-    !ObjectPrototypeIsPrototypeOf(prototype, self) || self[brand] !== brand
-  ) {
+  if (!isBranded(self, prototype)) {
     const message = interfaceName === undefined
       ? "Illegal invocation"
       : `Value of "this" must be of type ${interfaceName}`;
@@ -1337,6 +1347,17 @@ const _iteratorInternal = Symbol("iterator internal");
 const globalIteratorPrototype = ObjectGetPrototypeOf(ArrayIteratorPrototype);
 
 function mixinPairIterable(name, prototype, dataSymbol, keyKey, valueKey) {
+  function getIteratorInternal(self) {
+    if (
+      self === null ||
+      (typeof self !== "object" && typeof self !== "function") ||
+      isProxy(self) ||
+      !ObjectHasOwn(self, _iteratorInternal)
+    ) {
+      return undefined;
+    }
+    return self[_iteratorInternal];
+  }
   const iteratorPrototype = ObjectCreate(globalIteratorPrototype, {
     [SymbolToStringTag]: {
       __proto__: null,
@@ -1346,7 +1367,7 @@ function mixinPairIterable(name, prototype, dataSymbol, keyKey, valueKey) {
   });
   define(iteratorPrototype, {
     next() {
-      const internal = this == null ? undefined : this[_iteratorInternal];
+      const internal = getIteratorInternal(this);
       if (!internal) {
         const err = new TypeError(
           `Value of "this" must be of type ${name}Iterator`,
@@ -1380,7 +1401,7 @@ function mixinPairIterable(name, prototype, dataSymbol, keyKey, valueKey) {
     // 'b' }`). Picked up by Deno's `util.inspect` via the privateCustomInspect
     // path so `node:util.inspect` returns the same shape.
     [SymbolFor("Deno.privateCustomInspect")](inspect, inspectOptions) {
-      const internal = this == null ? undefined : this[_iteratorInternal];
+      const internal = getIteratorInternal(this);
       const label = `${name} Iterator`;
       if (!internal) return `${label} {}`;
       const { target, kind, index } = internal;
@@ -1682,6 +1703,7 @@ return {
   illegalConstructor,
   invokeCallbackFunction,
   isAsyncSequence,
+  isBranded,
   makeException,
   mixinPairIterable,
   requiredArguments,

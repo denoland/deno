@@ -521,6 +521,11 @@ declare module "ext:deno_webidl/00_webidl.js" {
   function createBranded(self: any): any;
 
   /**
+   * Check whether a value is a non-Proxy branded instance of the interface.
+   */
+  function isBranded(self: any, type: any): boolean;
+
+  /**
    * Assert that self is branded.
    */
   function assertBranded(self: any, type: any, interfaceName?: string): void;

@@ -598,3 +598,53 @@ Deno.test(function urlTakeURLObjectAsParameter() {
     "https://foo:bar@baz.qat:8000/qux/quux?foo=bar&baz=12#qat",
   );
 });
+
+Deno.test(function urlBrandRejectsProxyAndObjectCreate() {
+  const setters = [
+    "hash",
+    "host",
+    "hostname",
+    "href",
+    "password",
+    "pathname",
+    "port",
+    "protocol",
+    "search",
+    "username",
+  ] as const;
+
+  for (
+    const wrap of [
+      (value: URL): URL => new Proxy(value, {}),
+      (value: URL): URL => Object.create(value),
+    ]
+  ) {
+    const initial = "https://user:pass@example.com:8080/path?a=1#frag";
+    const url = new URL(initial);
+    const wrapped = wrap(url);
+    let converted = 0;
+    const spy = {
+      toString() {
+        converted++;
+        return "https://evil.example/";
+      },
+    };
+
+    for (const prop of setters) {
+      assertThrows(() => {
+        // @ts-ignore testing invalid receiver
+        wrapped[prop] = spy;
+      }, TypeError);
+      assertThrows(() => {
+        void wrapped[prop];
+      }, TypeError);
+    }
+
+    assertThrows(() => void wrapped.origin, TypeError);
+    assertThrows(() => void wrapped.searchParams, TypeError);
+    assertThrows(() => wrapped.toString(), TypeError);
+    assertThrows(() => wrapped.toJSON(), TypeError);
+    assertEquals(converted, 0);
+    assertEquals(url.href, initial);
+  }
+});

@@ -490,8 +490,7 @@ class Blob {
     return inspect(
       createFilteredInspectProxy({
         object: this,
-        evaluate: ObjectPrototypeIsPrototypeOf(BlobPrototype, this) &&
-          this[webidl.brand] === webidl.brand,
+        evaluate: webidl.isBranded(this, BlobPrototype),
         keys: [
           "size",
           "type",
@@ -610,8 +609,7 @@ class File extends Blob {
     return inspect(
       createFilteredInspectProxy({
         object: this,
-        evaluate: ObjectPrototypeIsPrototypeOf(FilePrototype, this) &&
-          this[webidl.brand] === webidl.brand,
+        evaluate: webidl.isBranded(this, FilePrototype),
         keys: [
           "name",
           "size",
@@ -896,7 +894,7 @@ URL.createObjectURL = createObjectURL;
 URL.revokeObjectURL = revokeObjectURL;
 
 function isBlob(obj) {
-  return ObjectPrototypeIsPrototypeOf(BlobPrototype, obj);
+  return webidl.isBranded(obj, BlobPrototype);
 }
 
 return {
