@@ -16,18 +16,20 @@ const {
   op_url_stringify_search_params,
 } = core.ops;
 const {
-  ArrayFrom,
   ArrayPrototypeJoin,
   ArrayPrototypeMap,
   ArrayPrototypePush,
   ArrayPrototypeSome,
   ArrayPrototypeSort,
   ArrayPrototypeSplice,
+  FunctionPrototypeCall,
+  MapPrototypeGet,
+  MapPrototypeSet,
   ObjectGetOwnPropertyDescriptor,
-  ObjectKeys,
   ObjectPrototypeIsPrototypeOf,
   ReflectOwnKeys,
   SafeArrayIterator,
+  SafeMap,
   StringPrototypeCharCodeAt,
   StringPrototypeSlice,
   StringPrototypeStartsWith,
@@ -117,6 +119,14 @@ function getSerialization(status, href, maybeBase) {
   }
 }
 
+function createInvalidTupleError() {
+  const err = new TypeError(
+    "Each query pair must be an iterable [name, value] tuple",
+  );
+  err.code = "ERR_INVALID_TUPLE";
+  return err;
+}
+
 class URLSearchParams {
   [_list];
   [_urlObject] = null;
@@ -147,63 +157,80 @@ class URLSearchParams {
         }
         // Sequence<sequence<USVString>>
         const pairs = [];
-        // deno-lint-ignore deno-internal/prefer-primordials
-        const iter = method.call(init);
-        if (iter == null || typeof iter.next !== "function") {
-          const err = new TypeError(
-            "Each query pair must be an iterable [name, value] tuple",
-          );
-          err.code = "ERR_INVALID_TUPLE";
-          throw err;
+        const iter = FunctionPrototypeCall(method, init);
+        if (
+          iter === null ||
+          (typeof iter !== "object" && typeof iter !== "function")
+        ) {
+          throw createInvalidTupleError();
+        }
+        const nextMethod = iter.next;
+        if (typeof nextMethod !== "function") {
+          throw createInvalidTupleError();
         }
         while (true) {
-          // deno-lint-ignore deno-internal/prefer-primordials
-          const res = iter.next();
-          if (res == null) {
-            const err = new TypeError(
-              "Each query pair must be an iterable [name, value] tuple",
-            );
-            err.code = "ERR_INVALID_TUPLE";
-            throw err;
+          const res = FunctionPrototypeCall(nextMethod, iter);
+          if (
+            res === null ||
+            (typeof res !== "object" && typeof res !== "function")
+          ) {
+            throw createInvalidTupleError();
           }
-          if (res.done === true) break;
+          if (res.done) break;
           const pair = res.value;
           if (
-            (typeof pair !== "object" && typeof pair !== "function") ||
             pair === null ||
-            typeof pair[SymbolIterator] !== "function"
+            (typeof pair !== "object" && typeof pair !== "function")
           ) {
-            const err = new TypeError(
-              "Each query pair must be an iterable [name, value] tuple",
-            );
-            err.code = "ERR_INVALID_TUPLE";
-            throw err;
+            throw createInvalidTupleError();
+          }
+          const pairMethod = pair[SymbolIterator];
+          if (typeof pairMethod !== "function") {
+            throw createInvalidTupleError();
+          }
+          const pairIter = FunctionPrototypeCall(pairMethod, pair);
+          if (
+            pairIter === null ||
+            (typeof pairIter !== "object" && typeof pairIter !== "function")
+          ) {
+            throw createInvalidTupleError();
+          }
+          const pairNext = pairIter.next;
+          if (typeof pairNext !== "function") {
+            throw createInvalidTupleError();
           }
           const entry = [];
-          for (const v of new SafeArrayIterator(ArrayFrom(pair))) {
+          while (true) {
+            const pairRes = FunctionPrototypeCall(pairNext, pairIter);
+            if (
+              pairRes === null ||
+              (typeof pairRes !== "object" && typeof pairRes !== "function")
+            ) {
+              throw createInvalidTupleError();
+            }
+            if (pairRes.done) break;
             ArrayPrototypePush(
               entry,
-              webidl.converters.USVString(v, undefined, undefined),
+              webidl.converters.USVString(pairRes.value, undefined, undefined),
             );
-          }
-          if (entry.length !== 2) {
-            const err = new TypeError(
-              "Each query pair must be an iterable [name, value] tuple",
-            );
-            err.code = "ERR_INVALID_TUPLE";
-            throw err;
           }
           ArrayPrototypePush(pairs, entry);
+        }
+        for (let i = 0; i < pairs.length; i++) {
+          if (pairs[i].length !== 2) {
+            throw createInvalidTupleError();
+          }
         }
         this[_list] = pairs;
         return;
       }
-      // Record<USVString, USVString>. We iterate own enumerable keys
-      // (including Symbol keys so USVString coercion throws on them, like
-      // Node does) and dedupe by the USVString-coerced name so that two keys
-      // collapsing to U+FFFD overwrite each other instead of appearing twice
-      // in the iterator output.
-      const result = { __proto__: null };
+      // Record<USVString, USVString>. Iterate own enumerable keys in
+      // [[OwnPropertyKeys]] order (including Symbol keys so USVString coercion
+      // throws on them, matching Web IDL and Node) and dedupe by the
+      // USVString-coerced name in insertion order so two keys collapsing to
+      // U+FFFD overwrite in place without reordering.
+      const list = [];
+      const indices = new SafeMap();
       const allKeys = ReflectOwnKeys(init);
       for (let i = 0; i < allKeys.length; i++) {
         const key = allKeys[i];
@@ -215,13 +242,14 @@ class URLSearchParams {
             undefined,
             undefined,
           );
-          result[name] = value;
+          const existingIdx = MapPrototypeGet(indices, name);
+          if (existingIdx !== undefined) {
+            list[existingIdx][1] = value;
+          } else {
+            MapPrototypeSet(indices, name, list.length);
+            ArrayPrototypePush(list, [name, value]);
+          }
         }
-      }
-      const list = [];
-      const resultKeys = ObjectKeys(result);
-      for (let i = 0; i < resultKeys.length; i++) {
-        ArrayPrototypePush(list, [resultKeys[i], result[resultKeys[i]]]);
       }
       this[_list] = list;
       return;
