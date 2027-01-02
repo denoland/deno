@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Minimal protobuf decoder for OTLP messages. Uses the JSON proto descriptor
 // (otlp_proto.json) as the schema. No external dependencies.

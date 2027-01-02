@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 // Exact first-entry tracer for functions in a local macOS arm64 Mach-O executable.
 //
 // Page-granularity tracing can only say that some function on a 16 KiB page ran. This

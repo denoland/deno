@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 //! Static command definitions for the Deno CLI.
 //!
 //! All definitions are `const` - they live in `.rodata` and cost zero

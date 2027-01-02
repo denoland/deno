@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 // Run one traced workload while the Deno-based generator is stopped.
 //
 // The generator's own V8 threads otherwise perturb concurrent first-touch

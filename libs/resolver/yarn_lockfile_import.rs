@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Translation from yarn's `yarn.lock` to a deno.lock v5 JSON string.
 //!

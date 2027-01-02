@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Replacements for the std `print!`, `println!`, `eprint!` and `eprintln!`
 //! macros that drop write errors instead of panicking, named after Cargo's

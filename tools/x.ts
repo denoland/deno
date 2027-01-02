@@ -1,6 +1,6 @@
 #!/usr/bin/env -S deno run --allow-all
 
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 /**
  * x - Developer CLI for contributing to Deno

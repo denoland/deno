@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // A minimal *legacy* V8/nan style native addon. Unlike an N-API addon it
 // registers itself through `node_module_register` (the `NODE_MODULE` macro)

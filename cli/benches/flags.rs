@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 //! Microbenchmark of the CLI flag-parsing entry point (`deno_cli_parser` plus
 //! the CLI-side bare-run fast path), built into the same binary (same profile /
 //! LTO) so the numbers are free of the runtime-startup and build confounders

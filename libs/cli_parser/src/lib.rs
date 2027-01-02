@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // `flags` holds the canonical flag type definitions (`Flags`,
 // `DenoSubcommand`, etc.), shared by this crate and re-exported by the Deno CLI.

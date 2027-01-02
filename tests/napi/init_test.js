@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 import { Buffer } from "node:buffer";
 import { assert, assertThrows, fromFileUrl, libSuffix } from "./common.js";

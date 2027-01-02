@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // WASI requires direct filesystem access for host operations.
 // The FileSystem trait doesn't provide the low-level primitives needed here.

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Regression test for https://github.com/denoland/deno/issues/25308
 // kv.listenQueue(...) (called without await) must not block subsequent

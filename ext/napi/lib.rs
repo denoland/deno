@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 #![allow(non_camel_case_types, reason = "matches Node-API naming conventions")]
 #![allow(

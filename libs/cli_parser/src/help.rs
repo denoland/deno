@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 //! Help text rendering for the Deno CLI parser.
 //!
 //! Walks a `CommandDef` and its `ArgDef` list to produce formatted help text.

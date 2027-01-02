@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Node.js interop helpers exposed as static methods on the `CryptoKey`
 //! cppgc class.

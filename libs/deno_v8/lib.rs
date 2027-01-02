@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 #[cfg(all(feature = "v8", feature = "quickjs"))]
 compile_error!("features `v8` and `quickjs` are mutually exclusive");

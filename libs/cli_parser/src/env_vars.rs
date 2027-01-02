@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 //! Environment variables documented in `deno --help`.
 
 #[derive(serde::Serialize)]

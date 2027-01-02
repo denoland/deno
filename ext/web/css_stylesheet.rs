@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Minimal native implementation of `CSSStyleSheet` to support CSS module
 //! scripts (`import sheet from "./a.css" with { type: "css" }`):

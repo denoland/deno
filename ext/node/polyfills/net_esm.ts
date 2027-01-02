@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 // Side-effect imports: net.ts uses `createLazyLoader` for these at module
 // top level, which requires them to already be loaded by the time net.ts
 // IIFE runs. Without this, eager importers of `node:net` (the `_http_*`

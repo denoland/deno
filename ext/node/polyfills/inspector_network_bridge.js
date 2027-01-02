@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Installs `internals.__inspectorNetwork`, the bridge that other
 // extensions (ext/fetch, http, websocket) use to emit `Network.*` CDP

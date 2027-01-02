@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // During this module's evaluation, lazy-load the sibling module B. When
 // `main.js` statically imports both A and B, V8 instantiates both during

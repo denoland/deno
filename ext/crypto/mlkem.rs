@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 use aws_lc_rs::kem;
 use deno_core::convert::Uint8Array;

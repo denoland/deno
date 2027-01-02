@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // JSON scanning adapted from the "stage 1" of https://github.com/simdjson/simdjson, though it diverges
 // to optimize for this specific use case.

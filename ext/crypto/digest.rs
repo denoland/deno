@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! `SubtleCrypto.digest()` — algorithm parsing, BufferSource coercion and
 //! the dispatch onto the `aws_lc_rs` / `sha3` backends. All of the logic

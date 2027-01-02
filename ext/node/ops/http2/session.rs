@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // On Windows MSVC, bindgen generates nghttp2 enum constants as i32 (C `int`),
 // while on Unix they are u32. Explicit `as` casts are needed for cross-platform

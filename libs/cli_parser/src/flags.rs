@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 #![allow(dead_code, reason = "types are used by the deno CLI crate")]
 
 // Flag types using real Deno dependencies. These are the canonical type

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Deno lint plugin that flags usage of `Deno.*` APIs in ext/node/polyfills.
 // The goal is to migrate Node.js polyfills away from depending on the Deno

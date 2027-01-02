@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Tiny IIFE-wrapped helper for `node:repl`'s inline preview path. Lives
 // here (rather than in `repl.ts`) because the deno_node ops we need are

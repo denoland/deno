@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 #![allow(clippy::needless_range_loop, reason = "bench code")]
 #![allow(clippy::undocumented_unsafe_blocks, reason = "bench code")]

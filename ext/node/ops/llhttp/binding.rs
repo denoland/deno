@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // The C FFI callbacks require extensive unsafe for pointer dereferences.
 // All unsafe operations follow the same pattern: during execute(),
