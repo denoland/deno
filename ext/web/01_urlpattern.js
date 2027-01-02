@@ -228,7 +228,7 @@ class URLPattern {
         "Argument 2",
       );
       options = webidl.converters.URLPatternOptions(
-        maybeOptions !== undefined ? maybeOptions : { __proto: null },
+        maybeOptions !== undefined ? maybeOptions : { __proto__: null },
         prefix,
         "Argument 3",
       );

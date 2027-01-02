@@ -74,6 +74,18 @@ Deno.test(function urlPatternIgnoreCase() {
   assert(p.test("/TeSt", "http://localhost"));
 });
 
+Deno.test(function urlPatternDefaultOptionsIgnorePrototype() {
+  const proto = Object.prototype as Record<string, unknown>;
+  proto.ignoreCase = true;
+  try {
+    const p = new URLPattern("/foo", "https://example.com");
+    assert(p.test("/foo", "https://example.com"));
+    assert(!p.test("/FOO", "https://example.com"));
+  } finally {
+    delete proto.ignoreCase;
+  }
+});
+
 Deno.test(function urlPatternInvalidNameError() {
   // A ":" not followed by a valid group name (e.g. file-router syntax such as
   // `[:slug]` expanding to `::slug`) should produce an actionable error that
