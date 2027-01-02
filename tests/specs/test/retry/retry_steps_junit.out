@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="deno test" tests="3" failures="0" errors="0" time="[WILDCARD]">
+    <testsuite name="./retry_steps.ts" tests="3" disabled="0" errors="0" failures="0">
+        <testcase name="steps with retry" classname="./retry_steps.ts" time="[WILDCARD]" line="3" col="6">
+        </testcase>
+        <testcase name="steps with retry &gt; first" classname="./retry_steps.ts" time="[WILDCARD]" line="8" col="13">
+        </testcase>
+        <testcase name="steps with retry &gt; second" classname="./retry_steps.ts" time="[WILDCARD]" line="9" col="13">
+        </testcase>
+    </testsuite>
+</testsuites>

@@ -729,6 +729,8 @@ fn get_test_reporter(options: &TestSpecifiersOptions) -> Box<dyn TestReporter> {
     TestReporterConfig::Tap => Box::new(TapTestReporter::new(
       options.cwd.clone(),
       options.concurrent_jobs > NonZeroUsize::new(1).unwrap(),
+      options.specifier.retry,
+      options.specifier.repeats,
       failure_format_options,
     )),
   };

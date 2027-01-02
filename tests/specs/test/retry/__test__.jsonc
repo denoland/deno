@@ -26,6 +26,16 @@
       "exitCode": 0,
       "output": "retry_steps.out"
     },
+    "retry_steps_junit": {
+      "args": "test --quiet --reporter=junit --repeats=1 retry_steps.ts",
+      "exitCode": 0,
+      "output": "retry_steps_junit.out"
+    },
+    "retry_steps_tap": {
+      "args": "test --quiet --reporter=tap --repeats=1 retry_steps.ts",
+      "exitCode": 0,
+      "output": "retry_steps_tap.out"
+    },
     "repeats_steps": {
       "args": "test --quiet repeats_steps.ts",
       "exitCode": 0,
