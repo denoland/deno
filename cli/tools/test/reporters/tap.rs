@@ -16,6 +16,8 @@ const VERSION_HEADER: &str = "TAP version 14";
 pub struct TapTestReporter {
   cwd: Url,
   is_concurrent: bool,
+  default_retry: u32,
+  default_repeats: u32,
   header: bool,
   planned: usize,
   n: usize,
@@ -28,11 +30,15 @@ impl TapTestReporter {
   pub fn new(
     cwd: Url,
     is_concurrent: bool,
+    default_retry: u32,
+    default_repeats: u32,
     failure_format_options: TestFailureFormatOptions,
   ) -> TapTestReporter {
     TapTestReporter {
       cwd,
       is_concurrent,
+      default_retry,
+      default_repeats,
       header: false,
       planned: 0,
       n: 0,
@@ -160,10 +166,9 @@ impl TestReporter for TapTestReporter {
     result: &TestResult,
     _elapsed: Duration,
   ) {
-    if self.is_concurrent {
-      let results = self.step_results.remove(&description.id);
-      for (desc, result) in results.iter().flat_map(|v| v.iter()) {
-        self.print_step_result(desc, result);
+    if let Some(results) = self.step_results.remove(&description.id) {
+      for (desc, result) in results {
+        self.print_step_result(&desc, &result);
       }
     }
 
@@ -193,6 +198,19 @@ impl TestReporter for TapTestReporter {
     }
   }
 
+  fn report_retry(
+    &mut self,
+    description: &TestDescription,
+    _attempt: u32,
+    _failure: &TestFailure,
+  ) {
+    self.step_results.remove(&description.id);
+  }
+
+  fn report_repeat(&mut self, description: &TestDescription, _repetition: u32) {
+    self.step_results.remove(&description.id);
+  }
+
   fn report_uncaught_error(&mut self, _origin: &str, _errorr: Box<JsError>) {}
 
   fn report_step_register(&mut self, _description: &TestStepDescription) {}
@@ -207,12 +225,16 @@ impl TestReporter for TapTestReporter {
     desc: &TestStepDescription,
     result: &TestStepResult,
     _elapsed: Duration,
-    _tests: &IndexMap<usize, TestDescription>,
+    tests: &IndexMap<usize, TestDescription>,
     _test_steps: &IndexMap<usize, TestStepDescription>,
   ) {
-    if self.is_concurrent {
-      // All subtests must be reported immediately before the parent test.
-      // So during concurrent execution we need to defer printing the results.
+    // TAP cannot retract a step once the parent retries or repeats.
+    if self.is_concurrent
+      || tests.get(&desc.root_id).is_some_and(|test| {
+        test.retry.unwrap_or(self.default_retry) > 0
+          || test.repeats.unwrap_or(self.default_repeats) > 0
+      })
+    {
       // TODO(SyrupThinker) This only outputs one level of subtests, it could support multiple.
       self
         .step_results

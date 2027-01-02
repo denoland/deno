@@ -1,0 +1,8 @@
+TAP version 14
+# ./retry_steps.ts
+# Subtest: steps with retry
+    ok 1 - first
+    ok 2 - second
+    1..2
+ok 1 - steps with retry
+1..1

@@ -14,6 +14,8 @@ pub struct JunitTestReporter {
   output_path: String,
   // Stores TestCases (i.e. Tests) by the Test ID
   cases: IndexMap<usize, JunitTestCase>,
+  // Registration index where each retried or repeated test's current attempt starts.
+  step_start: HashMap<usize, usize>,
   // Stores nodes representing test cases in such a way that can be traversed
   // from child to parent to build the full test name that reflects the test
   // hierarchy.
@@ -31,6 +33,7 @@ impl JunitTestReporter {
       cwd,
       output_path,
       cases: IndexMap::new(),
+      step_start: HashMap::new(),
       test_name_tree: TestNameTree::new(),
       failure_format_options,
     }
@@ -147,6 +150,19 @@ impl TestReporter for JunitTestReporter {
     }
   }
 
+  fn report_retry(
+    &mut self,
+    description: &TestDescription,
+    _attempt: u32,
+    _failure: &TestFailure,
+  ) {
+    self.step_start.insert(description.id, self.cases.len());
+  }
+
+  fn report_repeat(&mut self, description: &TestDescription, _repetition: u32) {
+    self.step_start.insert(description.id, self.cases.len());
+  }
+
   fn report_uncaught_error(&mut self, _origin: &str, _error: Box<JsError>) {}
 
   fn report_step_register(&mut self, description: &TestStepDescription) {
@@ -248,10 +264,15 @@ impl TestReporter for JunitTestReporter {
     test_steps: &IndexMap<usize, TestStepDescription>,
   ) -> anyhow::Result<()> {
     let mut suites: IndexMap<String, JunitTestSuite> = IndexMap::new();
-    for (id, case) in &self.cases {
+    for (index, (id, case)) in self.cases.iter().enumerate() {
       let abs_filename = match (tests.get(id), test_steps.get(id)) {
         (Some(test), _) => &test.location.file_name,
-        (_, Some(step)) => &step.location.file_name,
+        (_, Some(step)) => {
+          if index < self.step_start.get(&step.root_id).copied().unwrap_or(0) {
+            continue;
+          }
+          &step.location.file_name
+        }
         (None, None) => {
           unreachable!("Unknown test ID '{id}' provided");
         }
