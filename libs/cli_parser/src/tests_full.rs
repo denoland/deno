@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 #![allow(
   clippy::useless_vec,
   reason = "svec! macro creates Vec<String> for test inputs"

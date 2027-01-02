@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 // Exact first-entry tracer for functions in a local ELF executable.
 //
 // The generator supplies linker-visible STT_FUNC addresses from the

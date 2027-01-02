@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Implements the `NavigatorUAData` interface (the User-Agent Client Hints API)
 // exposed via `navigator.userAgentData`. This is shared between the window and

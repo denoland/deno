@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. All rights reserved. MIT license.
+// Copyright 2018-2027 the Deno authors. All rights reserved. MIT license.
 
 // Regression test: sending multiple datagrams that exceed the incoming
 // high-water mark (default 1) must not cause an infinite loop.

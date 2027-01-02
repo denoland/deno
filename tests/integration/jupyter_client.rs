@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Jupyter integration-test client backed by the real `zeromq` crate, a
 //! spec-compliant ZMTP implementation. Using a real ZMTP stack (rather than a

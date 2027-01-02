@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 import { strictEqual, throws } from "node:assert/strict";
 import { Duplex } from "node:stream";

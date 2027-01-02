@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Lets Deno stand in for `node` when no real Node.js binary is available.
 //!

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 Deno.env.set("DENO_CRON_TEST_SCHEDULE_OFFSET", "100");
 

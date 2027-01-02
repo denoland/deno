@@ -1,5 +1,5 @@
 // deno-lint-ignore-file
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 // This file is derived from the original SonicBoom module
 // MIT License
 // Copyright (c) 2017 Matteo Collina

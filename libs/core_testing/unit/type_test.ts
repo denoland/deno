@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 import * as module from "checkin:testing";
 import { assert, test } from "checkin:testing";
 

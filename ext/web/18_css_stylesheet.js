@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // JS glue for the native `CSSStyleSheet` / `CSSRule` implementation in
 // css_stylesheet.rs (CSS module scripts, `with { type: "css" }`). The classes

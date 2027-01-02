@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // gRPC test server that sends grpc-status in HTTP/2 trailers (normal form)
 // instead of initial response headers (Trailers-Only form). This exercises

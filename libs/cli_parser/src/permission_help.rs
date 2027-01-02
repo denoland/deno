@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 //! The "Permission options" section shown at the end of `--help` for every
 //! command that accepts permission flags.
 //!

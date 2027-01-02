@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Tests for tools/lint_plugins/prefer_primordials.ts
 // Ported from deno_lint's prefer_primordials rule.

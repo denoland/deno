@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 import { assertCallbackErrorUncaught } from "../_test_utils.ts";
 import { O_CREAT, O_RDONLY } from "node:constants";
 import { existsSync, promises, readFile, readFileSync } from "node:fs";

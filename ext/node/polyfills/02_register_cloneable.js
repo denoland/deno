@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Eagerly register structured-clone deserializers for node host objects
 // (crypto KeyObject/X509Certificate, perf_hooks histograms).

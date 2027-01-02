@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 //! Microbenchmarks for the hand-written CLI parser, isolated from runtime
 //! startup so we can see the actual per-invocation parse cost.
 

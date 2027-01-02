@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! `SubtleCrypto.verify()` body in Rust — symmetric mirror of
 //! [`crate::subtle_sign`]. The per-algorithm parameter dictionary

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Discovery of npm packages that need to ship in the binary built by
 //! `deno compile --bundle`. Two complementary signals:

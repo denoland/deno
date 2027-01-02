@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 //
 // Tests that node:fs returns real OS file descriptors and that all
 // fd-based operations work correctly on them.

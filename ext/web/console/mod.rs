@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Rust implementation of the console/inspect machinery that used to live
 //! in `ext/web/01_console.js`. The JS file is now a thin shim over the ops

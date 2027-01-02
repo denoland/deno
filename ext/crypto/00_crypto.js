@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // This module is intentionally thin: every WebCrypto algorithm body
 // (`SubtleCrypto.{digest,encrypt,decrypt,sign,verify,deriveBits,deriveKey,

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 /// Bind to an ephemeral TCP port on the loopback interface and return the
 /// number assigned by the kernel. The listener is dropped before returning,

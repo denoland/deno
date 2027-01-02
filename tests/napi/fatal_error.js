@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // This script is run as a subprocess by the integration test.
 // It calls napi_fatal_error which aborts the process.

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 use deno_semver::StackString;
 use deno_semver::jsr::JsrDepPackageReqParseError;

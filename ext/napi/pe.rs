@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Detects Windows `.node` addons that link *directly* against the Node.js
 //! binary (`node.exe`) via a regular import.

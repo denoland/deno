@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! WebCrypto `CryptoKey` as a cppgc-wrapped Rust object.
 //!

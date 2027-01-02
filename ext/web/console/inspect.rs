@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Value inspection engine ported from `01_console.js` (`formatValue`,
 //! `formatRaw` and friends). The goal is byte-for-byte identical output with

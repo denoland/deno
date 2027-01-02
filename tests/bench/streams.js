@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Benchmarks exercising the hot paths optimized in ext/web/06_streams.js:
 //   - Write request queue (writableStreamAddWriteRequest /

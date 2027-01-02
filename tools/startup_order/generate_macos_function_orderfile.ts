@@ -1,5 +1,5 @@
 #!/usr/bin/env -S deno run --v8-flags=--jitless --allow-env --allow-read --allow-run --allow-write
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 // deno-lint-ignore-file no-console camelcase
 /**
  * Generate a macOS arm64 linker order from exact first function entries.

@@ -1,5 +1,5 @@
 #!/usr/bin/env -S deno run --allow-read --allow-run
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 // deno-lint-ignore-file no-console camelcase
 
 import { join, resolve } from "node:path";

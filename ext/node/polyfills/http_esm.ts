@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 import { core } from "ext:core/mod.js";
 // Re-export `globalAgent` from `_http_agent` so consumers of `node:http` get
 // the live binding, matching Node's behavior where `http.globalAgent` updates

@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Rust FFI bindings for llhttp — the HTTP/1.1 parser used by Node.js.
 //!

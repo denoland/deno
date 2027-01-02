@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! Translation from pnpm's `pnpm-lock.yaml` to a deno.lock v5 JSON string.
 //!

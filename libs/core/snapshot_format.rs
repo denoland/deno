@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! A tiny, hand-rolled, borrow-first serialization format for the snapshot
 //! sidecar data.

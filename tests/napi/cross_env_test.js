@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 // Tests that napi_wrap/napi_unwrap uses a per-isolate Private key,
 // matching Node.js behavior. Objects wrapped by one native addon

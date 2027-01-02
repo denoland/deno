@@ -1,4 +1,4 @@
-// Copyright 2018-2026 the Deno authors. MIT license.
+// Copyright 2018-2027 the Deno authors. MIT license.
 
 //! `WebIdlConverter` that extracts every field a `SubtleCrypto` method
 //! needs from a `CryptoKey` argument, eagerly and synchronously, so the
